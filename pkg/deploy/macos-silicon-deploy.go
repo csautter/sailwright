@@ -60,6 +60,11 @@ func RunUtmDeployOnMacOS(config alchemy_build.VirtualMachineConfig) error {
 	if networkMode != "" {
 		args = append(args, "--network", strings.ToLower(networkMode))
 	}
+	if networkMode == "Bridged" {
+		// create runs this only after its guest-security guard accepted the
+		// planned Bridged network with the image's default credentials.
+		args = append(args, "--allow-insecure-credentials")
+	}
 	bundlePath, err := utmVirtualMachinePath(config)
 	if err != nil {
 		return err

@@ -29,9 +29,13 @@ loopback bindings. Other bindings produce `unknown`. See the
 
 UTM templates default to **Shared (NAT)** networking (`Shared`, classified as
 `nat`). To opt into LAN/Bridged networking for a newly created UTM VM, set
-`SAILWRIGHT_UTM_NETWORK_MODE=bridged` (or pass `--network bridged` when invoking
-`deployments/utm/create-utm-vm.sh` directly). The planned mode is reflected by
-`sailwright create list` and remains subject to the guest-security guard below.
+`SAILWRIGHT_UTM_NETWORK_MODE=bridged` and run `sailwright create`. The planned
+mode is reflected by `sailwright create list` and remains subject to the
+guest-security guard below. The helper `deployments/utm/create-utm-vm.sh` does
+not run that guard: invoked directly with `--network bridged` or the variable,
+it refuses to create a Bridged bundle unless you also pass
+`--allow-insecure-credentials`. `sailwright create` passes that flag only after
+its guard accepted the risk.
 Unrecognized values for `SAILWRIGHT_UTM_NETWORK_MODE` classify as `unknown` and
 are rejected before creating a VM. Existing UTM VMs are always inspected from
 their on-disk `config.plist`, regardless of `SAILWRIGHT_UTM_NETWORK_MODE`.

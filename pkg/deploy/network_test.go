@@ -528,6 +528,9 @@ func TestRunUtmDeployOnMacOSNetworkMode(t *testing.T) {
 		if idx < 0 || idx+1 >= len(gotArgs) || gotArgs[idx+1] != "bridged" {
 			t.Fatalf("expected --network bridged in %v", gotArgs)
 		}
+		if !slices.Contains(gotArgs, "--allow-insecure-credentials") {
+			t.Fatalf("guarded create must pass its risk decision to the helper: %v", gotArgs)
+		}
 	})
 
 	t.Run("shared passes --network shared", func(t *testing.T) {
@@ -544,6 +547,9 @@ func TestRunUtmDeployOnMacOSNetworkMode(t *testing.T) {
 		idx := slices.Index(gotArgs, "--network")
 		if idx < 0 || idx+1 >= len(gotArgs) || gotArgs[idx+1] != "shared" {
 			t.Fatalf("expected --network shared in %v", gotArgs)
+		}
+		if slices.Contains(gotArgs, "--allow-insecure-credentials") {
+			t.Fatalf("shared create must not accept the credential risk: %v", gotArgs)
 		}
 	})
 
@@ -639,9 +645,29 @@ func TestCreateUtmVmScriptNetworkModes(t *testing.T) {
 		t.Fatal("existing UTM config.plist was modified on re-run")
 	}
 
-	// Explicit --network bridged produces Bridged.
+	// Direct Bridged invocation without the credential-risk acknowledgement is
+	// refused before any bundle is created, from the flag or the variable.
+	for _, tc := range []struct {
+		name string
+		env  []string
+		args []string
+	}{
+		{"flag", nil, []string{"--network", "bridged"}},
+		{"environment", []string{UtmNetworkModeEnvVar + "=bridged"}, nil},
+	} {
+		refusedDir := t.TempDir()
+		out, err := runScript(refusedDir, tc.env, tc.args...)
+		if err == nil || !strings.Contains(out, "--allow-insecure-credentials") {
+			t.Fatalf("unacknowledged Bridged via %s was not refused: %v\n%s", tc.name, err, out)
+		}
+		if entries, _ := os.ReadDir(refusedDir); len(entries) != 0 {
+			t.Fatalf("refused Bridged via %s left files: %v", tc.name, entries)
+		}
+	}
+
+	// Explicit --network bridged with the acknowledgement produces Bridged.
 	bridgedFlagDir := t.TempDir()
-	if out, err := runScript(bridgedFlagDir, nil, "--network", "bridged"); err != nil {
+	if out, err := runScript(bridgedFlagDir, nil, "--network", "bridged", "--allow-insecure-credentials"); err != nil {
 		t.Fatalf("--network bridged failed: %v\n%s", err, out)
 	}
 	bridgedData, err := os.ReadFile(filepath.Join(bridgedFlagDir, "ubuntu-server-arm64-dev-alchemy.utm", "config.plist"))
@@ -654,7 +680,7 @@ func TestCreateUtmVmScriptNetworkModes(t *testing.T) {
 
 	// Explicit SAILWRIGHT_UTM_NETWORK_MODE=bridged produces Bridged.
 	bridgedEnvDir := t.TempDir()
-	if out, err := runScript(bridgedEnvDir, []string{UtmNetworkModeEnvVar + "=bridged"}); err != nil {
+	if out, err := runScript(bridgedEnvDir, []string{UtmNetworkModeEnvVar + "=bridged"}, "--allow-insecure-credentials"); err != nil {
 		t.Fatalf("env bridged failed: %v\n%s", err, out)
 	}
 	bridgedEnvData, err := os.ReadFile(filepath.Join(bridgedEnvDir, "ubuntu-server-arm64-dev-alchemy.utm", "config.plist"))
@@ -724,7 +750,7 @@ func TestCreateUtmVmScriptNetworkModes(t *testing.T) {
 				t.Fatal(err)
 			}
 			utmDir := t.TempDir()
-			cmd := exec.Command("bash", overrideScript, "--arch", "arm64", "--os", "ubuntu-server", "--network", tc.request)
+			cmd := exec.Command("bash", overrideScript, "--arch", "arm64", "--os", "ubuntu-server", "--network", tc.request, "--allow-insecure-credentials")
 			cmd.Env = append(os.Environ(), "PATH="+pathEnv, "DEV_ALCHEMY_CACHE_DIR="+cacheDir, "SAILWRIGHT_UTM_VM_DIR="+utmDir, UtmNetworkModeEnvVar+"=")
 			out, err := cmd.CombinedOutput()
 			bundleConfig := filepath.Join(utmDir, "ubuntu-server-arm64-dev-alchemy.utm", "config.plist")

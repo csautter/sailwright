@@ -8,6 +8,7 @@ arch="arm64"
 os="windows11"
 instance_name=""
 network_mode="${SAILWRIGHT_UTM_NETWORK_MODE:-}"
+allow_insecure_credentials=0
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -47,6 +48,12 @@ while [[ $# -gt 0 ]]; do
 		fi
 		network_mode="$2"
 		shift 2
+		;;
+	--allow-insecure-credentials)
+		# Bridged guests keep the image's default credentials. `sailwright create`
+		# passes this only after its guest-security guard accepted the risk.
+		allow_insecure_credentials=1
+		shift
 		;;
 	--verbose)
 		set -x
@@ -99,6 +106,11 @@ if [[ "$os" == ubuntu* ]]; then
 fi
 
 vm_name="$os-$arch${instance_name:+-$instance_name}-dev-alchemy"
+if [ "$network_mode_plist" = "Bridged" ] && [ "$allow_insecure_credentials" != 1 ] &&
+	[ ! -f "$utm_vm_dir/$vm_name.utm/config.plist" ]; then
+	echo "Refusing to create a Bridged UTM VM with the image's default guest credentials: use Shared networking, run \`sailwright create\` so its guest-security guard applies, or pass --allow-insecure-credentials to accept the risk." >&2
+	exit 1
+fi
 mkdir -p "$utm_vm_dir/$vm_name.utm/Data"
 
 if [ "$os" = "Windows11" ] && [ ! -f "$qemu_img" ]; then
