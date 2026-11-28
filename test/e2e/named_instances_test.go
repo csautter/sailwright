@@ -54,7 +54,19 @@ func TestNamedVMInstances(t *testing.T) {
 			return err
 		}
 		if result.IsError {
-			return fmt.Errorf("%s failed", tool)
+			var text []string
+			for _, c := range result.Content {
+				if tc, ok := c.(*mcp.TextContent); ok {
+					// Error diagnostics can contain CLI output. Omit text that
+					// could carry a password field, including nested inventory.
+					if strings.Contains(strings.ToLower(tc.Text), "password") {
+						text = append(text, "[credential diagnostic omitted]")
+						continue
+					}
+					text = append(text, tc.Text)
+				}
+			}
+			return fmt.Errorf("%s failed: %s", tool, strings.Join(text, " | "))
 		}
 		data, err := json.Marshal(result.StructuredContent)
 		if err != nil {
