@@ -46,6 +46,15 @@ statuses are reported in lowercase, including `paused` and `unregistered`
 (the VM bundle exists but is not registered in UTM). Consumers should treat
 unrecognized states as not running.
 
+When a target cannot be inspected, for example because UTM does not answer
+within the listing's time budget, its row reports `unknown` in `fields.state`
+and in the action field (such as `fields.start` or `fields.destroy`), prints a
+warning, and the listing still exits 0. `unknown` means that Sailwright could not
+tell whether the VM exists or runs: it is neither safe to start nor absent.
+When discovery of named instances fails as a whole, the CLI warns
+`cannot discover named VM instances` and lists only the default targets; such a
+listing is incomplete, and the Agent Gateway rejects it.
+
 ## VM connection details and identity
 
 `sailwright vm info <os> [--type T] [--arch A] [--name N]` shows how to reach a running

@@ -143,7 +143,11 @@ exact instance name and machine ID in `/var/lib/sailwright/instance-identity`.
 On Windows it waits for confirmation of the configured and active computer name,
 including after any required reboot.
 Named `start` allows up to three minutes for bundle UUID lookup, guest-agent
-readiness, and identity verification together.
+readiness, and identity verification together. It then waits up to another
+90 seconds for the guest address and for its SSH or WinRM port to accept a
+connection; the two phases run one after the other. A hostname DHCP lease is
+used only when the VM's MAC address owns that address. Ordinary address
+discovery, as used by `vm info` and provisioning, allows 30 seconds.
 
 On QEMU/UTM, named Linux guests also receive a fresh persistent machine ID on
 their first managed start, including clones of older cached images. The guest
