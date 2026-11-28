@@ -16,7 +16,7 @@ import (
 
 const (
 	utmAutomationCommandTimeout = time.Minute
-	utmQueryCommandTimeout      = 2 * time.Second
+	utmQueryCommandTimeout      = 15 * time.Second
 	utmQueryRetryInterval       = 250 * time.Millisecond
 	utmQueryAttempts            = 3
 	utmGracefulStopTimeout      = 45 * time.Second
@@ -324,6 +324,8 @@ func runUtmAppleScriptQuery(lines []string) (string, error) {
 	return runUtmAutomationQuery(utmAppleScriptArgs(lines))
 }
 
+// Each attempt allows time for a cold UTM launch. Three 15-second attempts and
+// two 250 ms backoffs give each query a 45.5-second timeout budget.
 func runUtmAutomationQuery(args []string) (string, error) {
 	projectDir := alchemy_build.GetDirectoriesInstance().ProjectDir
 	for attempt := 1; ; attempt++ {

@@ -53,14 +53,18 @@ func TestUtmAppleScriptPersistentError(t *testing.T) {
 		name         string
 		run          func([]string) (string, error)
 		wantAttempts int
+		wantTimeout  time.Duration
 	}{
-		{"query", runUtmAppleScriptQuery, utmQueryAttempts},
-		{"mutation", runUtmAppleScript, 1},
+		{"query", runUtmAppleScriptQuery, utmQueryAttempts, 15 * time.Second},
+		{"mutation", runUtmAppleScript, 1, utmAutomationCommandTimeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls, sleeps := 0, 0
-			stubUtmAutomation(t, func(string, time.Duration, string, []string) (string, error) {
+			stubUtmAutomation(t, func(_ string, timeout time.Duration, _ string, _ []string) (string, error) {
 				calls++
+				if timeout != tc.wantTimeout {
+					t.Fatalf("attempt %d used timeout %s, want %s", calls, timeout, tc.wantTimeout)
+				}
 				return "execution error: (-600)", transient
 			}, func(time.Duration) { sleeps++ })
 			_, err := tc.run([]string{"script"})
