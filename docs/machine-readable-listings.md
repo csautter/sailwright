@@ -39,6 +39,13 @@ The `build` field of `build list` is one of:
 Treat values you do not know as not usable; new values may be added within
 schema version `2`.
 
+Lifecycle listings such as `start list` and `stop list` report VM state in
+`fields.state`. Common values are `running`, `stopped`, and `missing`.
+UTM reports `started`, `starting`, and `resuming` as `running`. Other UTM
+statuses are reported in lowercase, including `paused` and `unregistered`
+(the VM bundle exists but is not registered in UTM). Consumers should treat
+unrecognized states as not running.
+
 ## VM connection details and identity
 
 `sailwright vm info <os> [--type T] [--arch A] [--name N]` shows how to reach a running

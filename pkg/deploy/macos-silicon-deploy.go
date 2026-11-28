@@ -226,7 +226,7 @@ func inspectUtmStartTarget(config alchemy_build.VirtualMachineConfig) (StartTarg
 	return StartTargetState{
 		Exists:  true,
 		Running: utmStatusIndicatesRunning(status),
-		State:   status,
+		State:   utmDisplayState(status),
 	}, nil
 }
 
@@ -290,6 +290,13 @@ func utmStatusIndicatesRunning(status string) bool {
 	default:
 		return false
 	}
+}
+
+func utmDisplayState(status string) string {
+	if utmStatusIndicatesRunning(status) {
+		return "running"
+	}
+	return strings.ToLower(status)
 }
 
 func waitForUtmStop(config alchemy_build.VirtualMachineConfig, timeout time.Duration) error {

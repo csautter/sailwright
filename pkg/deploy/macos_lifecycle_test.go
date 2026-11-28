@@ -388,6 +388,46 @@ func TestTartInstanceIdentityRejectsEscapingPaths(t *testing.T) {
 	}
 }
 
+func TestUtmDisplayState(t *testing.T) {
+	for _, tt := range []struct {
+		status string
+		want   string
+	}{
+		{"started", "running"},
+		{"starting", "running"},
+		{"RESUMING", "running"},
+		{"stopped", "stopped"},
+		{"Paused", "paused"},
+		{"pausing", "pausing"},
+		{"stopping", "stopping"},
+		{"unregistered", "unregistered"},
+		{"missing", "missing"},
+		{"", ""},
+	} {
+		t.Run(tt.status, func(t *testing.T) {
+			if got := utmDisplayState(tt.status); got != tt.want {
+				t.Errorf("utmDisplayState(%q) = %q, want %q", tt.status, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestInspectUtmStartTargetReportsRunning(t *testing.T) {
+	vm, bundle, state := mockMacOSLifecycle(t)
+	writeMacFixture(t, filepath.Join(bundle, "config.plist"), newUtmID)
+	writeMacFixture(t, filepath.Join(state, "ids"), newUtmID)
+	writeMacFixture(t, filepath.Join(state, "status"), "started")
+
+	got, err := inspectUtmStartTarget(vm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := StartTargetState{Exists: true, Running: true, State: "running"}
+	if got != want {
+		t.Errorf("inspectUtmStartTarget() = %+v, want %+v", got, want)
+	}
+}
+
 func TestUtmIdentityAndInspectionDoNotRegisterOrStart(t *testing.T) {
 	vm, bundle, state := mockMacOSLifecycle(t)
 	writeMacFixture(t, filepath.Join(bundle, "config.plist"), newUtmID)
