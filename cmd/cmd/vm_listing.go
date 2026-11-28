@@ -197,3 +197,12 @@ func displayVirtualMachineType(vm alchemy_build.VirtualMachineConfig) string {
 	}
 	return vm.UbuntuType
 }
+
+func warnListingInspection(command string, vm alchemy_build.VirtualMachineConfig, err error) {
+	name := vm.Name
+	if name == "" {
+		name = "default"
+	}
+	fmt.Fprintf(os.Stderr, "warning: failed to inspect %s target %q (OS=%s, type=%s, arch=%s, engine=%s): %v\n",
+		command, name, vm.OS, vm.UbuntuType, vm.Arch, vm.VirtualizationEngine, err)
+}

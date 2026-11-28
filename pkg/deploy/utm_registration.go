@@ -92,9 +92,9 @@ func utmPersistentRegistrationIDs(config alchemy_build.VirtualMachineConfig) ([]
  });
  JSON.stringify(matches);
  `, utmVirtualMachineName(config), vmPath)
-	output, err := runCommandWithCombinedOutput(alchemy_build.GetDirectoriesInstance().ProjectDir, utmAutomationCommandTimeout, "osascript", []string{"-l", "JavaScript", "-e", script})
+	output, err := runUtmAutomationQuery([]string{"-l", "JavaScript", "-e", script})
 	if err != nil {
-		return nil, fmt.Errorf("inspect persistent UTM registrations: %w; output: %s", err, strings.TrimSpace(output))
+		return nil, fmt.Errorf("inspect persistent UTM registrations: %w", err)
 	}
 	var ids []string
 	if err := json.Unmarshal([]byte(output), &ids); err != nil || ids == nil {
@@ -110,7 +110,7 @@ func utmPersistentRegistrationIDs(config alchemy_build.VirtualMachineConfig) ([]
 }
 
 func utmScriptableRegistrationIDs(config alchemy_build.VirtualMachineConfig) ([]string, error) {
-	output, err := runUtmAppleScript([]string{
+	output, err := runUtmAppleScriptQuery([]string{
 		`tell application "UTM"`,
 		fmt.Sprintf(`set matches to every virtual machine whose name is %q`, utmVirtualMachineName(config)),
 		`set resultText to ""`,
@@ -137,7 +137,7 @@ func utmScriptableRegistrationIDs(config alchemy_build.VirtualMachineConfig) ([]
 	return ids, nil
 }
 
-func runUtmBundleAppleScript(config alchemy_build.VirtualMachineConfig, lines []string) (string, error) {
+func runUtmBundleAppleScript(config alchemy_build.VirtualMachineConfig, run func([]string) (string, error), lines []string) (string, error) {
 	id, exists, err := inspectUtmInstanceID(config)
 	if err != nil {
 		return "", err
@@ -151,7 +151,7 @@ func runUtmBundleAppleScript(config alchemy_build.VirtualMachineConfig, lines []
 	for i := range lines {
 		lines[i] = strings.ReplaceAll(lines[i], "__SAILWRIGHT_UUID__", id)
 	}
-	return runUtmAppleScript(lines)
+	return run(lines)
 }
 
 // removeUtmRegistrations removes only registrations at our managed bundle path.
@@ -225,7 +225,7 @@ func stopUtmRegistration(id string) error {
 	}
 	deadline := time.Now().Add(utmGracefulStopTimeout)
 	for time.Now().Before(deadline) {
-		output, err := runUtmAppleScript([]string{`tell application "UTM"`, fmt.Sprintf(`return (status of virtual machine id %q) as text`, id), `end tell`})
+		output, err := runUtmAppleScriptQuery([]string{`tell application "UTM"`, fmt.Sprintf(`return (status of virtual machine id %q) as text`, id), `end tell`})
 		if err != nil {
 			return err
 		}
@@ -335,7 +335,7 @@ func ensureUtmRegistration(config alchemy_build.VirtualMachineConfig) error {
 // registry through Foundation as a compatibility fallback; never edit defaults.
 // Resolve bookmarks so a moved VM cannot be deleted based on an outdated Path.
 func utmRegistrationPath(id string) (string, error) {
-	output, err := runUtmAppleScript([]string{`tell application "UTM"`, fmt.Sprintf(`return POSIX path of (file of virtual machine id %q)`, id), `end tell`})
+	output, err := runUtmAppleScriptQuery([]string{`tell application "UTM"`, fmt.Sprintf(`return POSIX path of (file of virtual machine id %q)`, id), `end tell`})
 	if err == nil {
 		return strings.TrimSpace(output), nil
 	}
@@ -347,9 +347,9 @@ func utmRegistrationPath(id string) (string, error) {
 		filepath.Join(home, "Library", "Containers", "com.utmapp.UTM", "Data", "Library", "Preferences", "com.utmapp.UTM.plist"),
 		filepath.Join(home, "Library", "Preferences", "com.utmapp.UTM.plist"),
 	})
-	output, err = runCommandWithCombinedOutput(alchemy_build.GetDirectoriesInstance().ProjectDir, utmAutomationCommandTimeout, "osascript", []string{"-l", "JavaScript", "-e", script})
+	output, err = runUtmAutomationQuery([]string{"-l", "JavaScript", "-e", script})
 	if err != nil {
-		return "", fmt.Errorf("resolve UTM registry bookmark: %w; output: %s", err, strings.TrimSpace(output))
+		return "", fmt.Errorf("resolve UTM registry bookmark: %w", err)
 	}
 	result := strings.TrimSpace(output)
 	if !filepath.IsAbs(result) {

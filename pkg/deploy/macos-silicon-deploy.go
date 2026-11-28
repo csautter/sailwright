@@ -1,6 +1,8 @@
 package deploy
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -14,11 +16,18 @@ import (
 
 const (
 	utmAutomationCommandTimeout = time.Minute
+	utmQueryCommandTimeout      = 2 * time.Second
+	utmQueryRetryInterval       = 250 * time.Millisecond
+	utmQueryAttempts            = 3
 	utmGracefulStopTimeout      = 45 * time.Second
 	utmGracefulStopPollInterval = 2 * time.Second
 )
 
-var runUtmDeployCommandWithEnv = runCommandWithStreamingLogsWithEnv
+var (
+	runUtmDeployCommandWithEnv = runCommandWithStreamingLogsWithEnv
+	runUtmAutomationCommand    = runCommandWithCombinedOutput
+	sleepBeforeUtmQueryRetry   = time.Sleep
+)
 
 func RunUtmDeployOnMacOS(config alchemy_build.VirtualMachineConfig) error {
 	if err := alchemy_build.ValidateInstance(config); err != nil {
@@ -116,7 +125,7 @@ func RunUtmStartOnMacOS(config alchemy_build.VirtualMachineConfig) error {
 		return nil
 	}
 
-	if _, err := runUtmBundleAppleScript(config,
+	if _, err := runUtmBundleAppleScript(config, runUtmAppleScript,
 		[]string{
 			`tell application "UTM"`,
 			`set targetVM to virtual machine id "__SAILWRIGHT_UUID__"`,
@@ -152,7 +161,7 @@ func RunUtmStopOnMacOS(config alchemy_build.VirtualMachineConfig) error {
 		return nil
 	}
 
-	if _, err := runUtmBundleAppleScript(config,
+	if _, err := runUtmBundleAppleScript(config, runUtmAppleScript,
 		[]string{
 			`tell application "UTM"`,
 			`set targetVM to virtual machine id "__SAILWRIGHT_UUID__"`,
@@ -170,7 +179,7 @@ func RunUtmStopOnMacOS(config alchemy_build.VirtualMachineConfig) error {
 
 	log.Printf("UTM VM %q did not stop after graceful shutdown request; forcing stop", utmVirtualMachineName(config))
 
-	if _, err := runUtmBundleAppleScript(config,
+	if _, err := runUtmBundleAppleScript(config, runUtmAppleScript,
 		[]string{
 			`tell application "UTM"`,
 			`set targetVM to virtual machine id "__SAILWRIGHT_UUID__"`,
@@ -259,7 +268,7 @@ func utmVirtualMachinePath(config alchemy_build.VirtualMachineConfig) (string, e
 }
 
 func utmVirtualMachineStatus(config alchemy_build.VirtualMachineConfig) (string, error) {
-	output, err := runUtmBundleAppleScript(config,
+	output, err := runUtmBundleAppleScript(config, runUtmAppleScriptQuery,
 		[]string{
 			`tell application "UTM"`,
 			`set targetVM to virtual machine id "__SAILWRIGHT_UUID__"`,
@@ -304,20 +313,45 @@ func waitForUtmStop(config alchemy_build.VirtualMachineConfig, timeout time.Dura
 }
 
 func runUtmAppleScript(lines []string) (string, error) {
+	output, err := runUtmAutomationCommand(alchemy_build.GetDirectoriesInstance().ProjectDir, utmAutomationCommandTimeout, "osascript", utmAppleScriptArgs(lines))
+	if err != nil {
+		return "", fmt.Errorf("%w; output: %s", err, strings.TrimSpace(output))
+	}
+	return output, nil
+}
+
+func runUtmAppleScriptQuery(lines []string) (string, error) {
+	return runUtmAutomationQuery(utmAppleScriptArgs(lines))
+}
+
+func runUtmAutomationQuery(args []string) (string, error) {
+	projectDir := alchemy_build.GetDirectoriesInstance().ProjectDir
+	for attempt := 1; ; attempt++ {
+		output, err := runUtmAutomationCommand(projectDir, utmQueryCommandTimeout, "osascript", args)
+		if err == nil {
+			return output, nil
+		}
+		if attempt == utmQueryAttempts || !isTransientUtmQueryError(output, err) {
+			return "", fmt.Errorf("%w; output: %s", err, strings.TrimSpace(output))
+		}
+		sleepBeforeUtmQueryRetry(utmQueryRetryInterval)
+	}
+}
+
+func isTransientUtmQueryError(output string, err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	// osascript prints numeric error codes after the localized diagnostic.
+	output = strings.TrimSpace(output)
+	return strings.HasSuffix(output, "(-600)") || strings.HasSuffix(output, "(-609)") || strings.HasSuffix(output, "(-1712)")
+}
+
+func utmAppleScriptArgs(lines []string) []string {
 	args := make([]string, 0, len(lines)*2)
 	for _, line := range lines {
 		args = append(args, "-e", line)
 	}
 
-	output, err := runCommandWithCombinedOutput(
-		alchemy_build.GetDirectoriesInstance().ProjectDir,
-		utmAutomationCommandTimeout,
-		"osascript",
-		args,
-	)
-	if err != nil {
-		return "", fmt.Errorf("%w; output: %s", err, strings.TrimSpace(output))
-	}
-
-	return output, nil
+	return args
 }
