@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,6 +14,120 @@ import (
 	alchemy_deploy "github.com/csautter/dev-alchemy/pkg/deploy"
 	"github.com/spf13/cobra"
 )
+
+func TestLifecycleListsKeepFailedTarget(t *testing.T) {
+	fakeGuestSecurity(t, "nat", true, false)
+	previousStart, previousStop, previousDestroy := inspectStartTarget, inspectStopTarget, inspectDestroyTargetExists
+	previousDiscovery, previousJSON := discoverNamedInstances, listOutputJSON
+	t.Cleanup(func() {
+		inspectStartTarget, inspectStopTarget, inspectDestroyTargetExists = previousStart, previousStop, previousDestroy
+		discoverNamedInstances, listOutputJSON = previousDiscovery, previousJSON
+	})
+	target := alchemy_build.VirtualMachineConfig{
+		OS: "ubuntu", UbuntuType: "server", Arch: "arm64", Name: "retry-failed",
+		HostOs: alchemy_build.HostOsDarwin, VirtualizationEngine: alchemy_build.VirtualizationEngineUtm,
+	}
+	healthy := target
+	healthy.Name = "healthy"
+	discoverNamedInstances = func([]alchemy_build.VirtualMachineConfig) ([]alchemy_build.VirtualMachineConfig, error) {
+		return []alchemy_build.VirtualMachineConfig{target, healthy}, nil
+	}
+	inspectionError := errors.New("execution error: (-600)")
+	inspect := func(vm alchemy_build.VirtualMachineConfig) (alchemy_deploy.VirtualMachineState, error) {
+		if vm.Name == target.Name {
+			return alchemy_deploy.VirtualMachineState{}, inspectionError
+		}
+		return alchemy_deploy.VirtualMachineState{Exists: true, Running: true, State: "running"}, nil
+	}
+	inspectStartTarget, inspectStopTarget = inspect, inspect
+	inspectDestroyTargetExists = func(vm alchemy_build.VirtualMachineConfig) (bool, error) {
+		state, err := inspect(vm)
+		return state.Exists, err
+	}
+
+	for _, tc := range []struct {
+		name      string
+		list      *cobra.Command
+		state     string
+		readiness string
+	}{
+		{"start", startListCmd, "running", "already running"},
+		{"stop", stopListCmd, "running", "ready to stop"},
+		{"destroy", destroyListCmd, "exists", "ready to destroy"},
+	} {
+		for _, format := range []string{"json", "table"} {
+			t.Run(tc.name+"/"+format, func(t *testing.T) {
+				dir := t.TempDir()
+				stdout, err := os.Create(filepath.Join(dir, "stdout"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stdout.Close()
+				stderr, err := os.Create(filepath.Join(dir, "stderr"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stderr.Close()
+				previousStdout, previousStderr := os.Stdout, os.Stderr
+				defer func() { os.Stdout, os.Stderr = previousStdout, previousStderr }()
+				os.Stdout, os.Stderr = stdout, stderr
+
+				parent := &cobra.Command{Use: tc.name}
+				list := &cobra.Command{Use: tc.list.Use, Args: tc.list.Args, RunE: tc.list.RunE}
+				addListJSONFlag(list)
+				parent.AddCommand(list)
+				args := []string{"list"}
+				if format == "json" {
+					args = append(args, "--json")
+				}
+				parent.SetArgs(args)
+				if err := parent.Execute(); err != nil {
+					t.Fatalf("list returned an error: %v", err)
+				}
+				diagnostic, err := os.ReadFile(stderr.Name())
+				if err != nil {
+					t.Fatal(err)
+				}
+				warning := fmt.Sprintf("warning: failed to inspect %s target %q", tc.name, target.Name)
+				if !strings.Contains(string(diagnostic), warning) || !strings.Contains(string(diagnostic), inspectionError.Error()) {
+					t.Fatalf("missing inspection warning in stderr: %s", diagnostic)
+				}
+				output, err := os.ReadFile(stdout.Name())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(output), inspectionError.Error()) {
+					t.Fatalf("inspection warning appeared in stdout: %s", output)
+				}
+				if format == "json" {
+					var listing vmListingJSON
+					if err := json.Unmarshal(output, &listing); err != nil {
+						t.Fatalf("stdout is not a JSON listing: %v\n%s", err, output)
+					}
+					fields := map[string]map[string]string{}
+					for _, vm := range listing.Targets {
+						fields[vm.Name] = vm.Fields
+					}
+					failedFields, healthyFields := fields[target.Name], fields[healthy.Name]
+					if listing.SchemaVersion != vmListingSchemaVersion || failedFields["state"] != "unknown" || failedFields[tc.name] != "unknown" ||
+						healthyFields["state"] != tc.state || healthyFields[tc.name] != tc.readiness {
+						t.Fatalf("unexpected listing: %s", output)
+					}
+					return
+				}
+				lines := strings.Split(string(output), "\n")
+				for i, line := range lines {
+					lines[i] = strings.Join(strings.Fields(line), " ")
+				}
+				table := strings.Join(lines, "\n")
+				if !strings.Contains(table, " unknown unknown "+target.Name+" ") ||
+					!strings.Contains(table, " "+tc.state+" "+tc.readiness+" "+healthy.Name+" ") {
+					t.Fatalf("unexpected table: %s", output)
+				}
+			})
+		}
+	}
+}
 
 func TestPrintVirtualMachineCombinationTableGroupsBySortedEngine(t *testing.T) {
 	vms := []alchemy_build.VirtualMachineConfig{

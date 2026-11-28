@@ -2,104 +2,12 @@ package cmd
 
 import (
 	"bytes"
-	"encoding/json"
-	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	alchemy_build "github.com/csautter/dev-alchemy/pkg/build"
 	alchemy_deploy "github.com/csautter/dev-alchemy/pkg/deploy"
-	"github.com/spf13/cobra"
 )
-
-func TestStartListKeepsFailedTarget(t *testing.T) {
-	previousInspector, previousDiscovery, previousJSON := inspectStartTarget, discoverNamedInstances, listOutputJSON
-	t.Cleanup(func() {
-		inspectStartTarget, discoverNamedInstances, listOutputJSON = previousInspector, previousDiscovery, previousJSON
-	})
-	target := alchemy_build.VirtualMachineConfig{
-		OS: "ubuntu", UbuntuType: "server", Arch: "arm64", Name: "retry-failed",
-		HostOs: alchemy_build.HostOsDarwin, VirtualizationEngine: alchemy_build.VirtualizationEngineUtm,
-	}
-	healthy := target
-	healthy.Name = "healthy"
-	discoverNamedInstances = func([]alchemy_build.VirtualMachineConfig) ([]alchemy_build.VirtualMachineConfig, error) {
-		return []alchemy_build.VirtualMachineConfig{target, healthy}, nil
-	}
-	inspectStartTarget = func(vm alchemy_build.VirtualMachineConfig) (alchemy_deploy.StartTargetState, error) {
-		if vm.Name == target.Name {
-			return alchemy_deploy.StartTargetState{}, errors.New("execution error: (-600)")
-		}
-		return alchemy_deploy.StartTargetState{Exists: true, Running: true, State: "running"}, nil
-	}
-
-	for _, format := range []string{"json", "table"} {
-		t.Run(format, func(t *testing.T) {
-			dir := t.TempDir()
-			stdout, err := os.Create(filepath.Join(dir, "stdout"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer stdout.Close()
-			stderr, err := os.Create(filepath.Join(dir, "stderr"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer stderr.Close()
-			previousStdout, previousStderr := os.Stdout, os.Stderr
-			defer func() { os.Stdout, os.Stderr = previousStdout, previousStderr }()
-			os.Stdout, os.Stderr = stdout, stderr
-
-			start := &cobra.Command{Use: "start"}
-			list := &cobra.Command{Use: "list", RunE: startListCmd.RunE}
-			addListJSONFlag(list)
-			start.AddCommand(list)
-			args := []string{"list"}
-			if format == "json" {
-				args = append(args, "--json")
-			}
-			start.SetArgs(args)
-			if err := start.Execute(); err != nil {
-				t.Fatal(err)
-			}
-			diagnostic, err := os.ReadFile(stderr.Name())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(diagnostic), `warning: failed to inspect start target "retry-failed"`) ||
-				!strings.Contains(string(diagnostic), "(-600)") {
-				t.Fatalf("missing inspection warning in stderr: %s", diagnostic)
-			}
-			output, err := os.ReadFile(stdout.Name())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if format == "json" {
-				var listing vmListingJSON
-				if err := json.Unmarshal(output, &listing); err != nil {
-					t.Fatalf("stdout is not a JSON listing: %v\n%s", err, output)
-				}
-				states := map[string]string{}
-				for _, vm := range listing.Targets {
-					states[vm.Name] = vm.Fields["state"]
-				}
-				if listing.SchemaVersion != vmListingSchemaVersion || states[target.Name] != "unknown" || states[healthy.Name] != "running" {
-					t.Fatalf("unexpected listing: %s", output)
-				}
-				return
-			}
-			for _, line := range strings.Split(string(output), "\n") {
-				if strings.Contains(line, target.Name) && strings.Contains(line, "unknown") &&
-					strings.Contains(string(output), healthy.Name) && !strings.Contains(string(output), "(-600)") {
-					return
-				}
-			}
-			t.Fatalf("unexpected table: %s", output)
-		})
-	}
-}
 
 func TestRunStartReturnsErrorForUnsupportedEngine(t *testing.T) {
 	vm := alchemy_build.VirtualMachineConfig{
