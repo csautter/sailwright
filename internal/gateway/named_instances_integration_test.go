@@ -128,9 +128,20 @@ func TestDestroyNamedVMTwice(t *testing.T) {
 		}
 	}
 
+	// QEMU discovery lists libvirt domains only; an explicit destroy inspection
+	// of the name, which also covers the managed disk, confirms absence.
+	override := filepath.Join(h.FakeStateDir, "destroy-list-output")
+	if err := os.WriteFile(override, []byte(`{"schema_version":2,"targets":[`+
+		`{"os":"ubuntu","type":"server","arch":"amd64","engine":"qemu","fields":{"state":"missing","destroy":"already absent"}},`+
+		`{"os":"ubuntu","type":"server","arch":"amd64","engine":"qemu","name":"work","fields":{"state":"missing","destroy":"already absent"}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	before := len(h.Invocations(t))
 	var view gateway.JobView
 	mustCall(t, session, "vm_destroy", args, &view)
+	if err := os.Remove(override); err != nil {
+		t.Fatal(err)
+	}
 	if view.State != gateway.JobSucceeded || view.Tier != "safe" || view.ExitCode == nil || *view.ExitCode != 0 {
 		t.Fatalf("second destroy: %+v", view)
 	}
@@ -195,6 +206,8 @@ func TestNamedDestroyNeedsApprovalWithoutConfirmedAbsence(t *testing.T) {
 		{"non-zero listing exit", "destroy-list-exit", "1"},
 		{"malformed listing", "destroy-list-output", `{"schema_version":2,"targets":[`},
 		{"failed named discovery", "destroy-list-output", "warning: cannot discover named VM instances: provider unavailable\n" + absent},
+		// Domain-only discovery cannot exclude a leftover managed disk.
+		{"QEMU managed disk may be unlisted", "destroy-list-output", absent},
 		{"multiple documents", "destroy-list-output", absent + "\n" + absent},
 		{"unknown target", "destroy-list-output", `{"schema_version":2,"targets":[` + base + "," + unknown + `]}`},
 		{"duplicate base", "destroy-list-output", `{"schema_version":2,"targets":[` + base + "," + base + `]}`},

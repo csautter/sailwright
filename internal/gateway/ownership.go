@@ -469,9 +469,13 @@ func (g *Gateway) namedDestroyTargetAbsent(ctx context.Context, target VMTarget)
 		return false
 	}
 	switch base.Engine {
-	case "qemu", "hyperv":
-		// These listings discover named VMs from the provider, including stopped VMs.
+	case "hyperv":
+		// This listing discovers named VMs from the provider, including stopped VMs.
 		return true
+	case "qemu":
+		// Discovery enumerates libvirt domains, but destroy also removes the managed
+		// disk. Only an explicit destroy inspection of this name checks for both.
+		return named != nil
 	case "tart":
 		// Tart's listing has a text fallback. Confirm the exact local VM directly.
 		identity, err := g.vmResolver.Identify(ctx, target.OS, target.Type, target.Arch, target.Name)

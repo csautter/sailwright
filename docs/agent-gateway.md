@@ -82,7 +82,9 @@ The agent, and everything it reads, is treated as untrusted.
   check confirms the instance is absent. It records a `vm_destroy_noop` audit
   event and skips the destroy command. Failed or inconclusive checks still
   require approval. A missing UTM listing row is inconclusive because a
-  registration can survive removal of its bundle.
+  registration can survive removal of its bundle. A missing QEMU/libvirt row
+  is inconclusive too, because the listing names libvirt domains while destroy
+  also removes a leftover managed disk.
   Approving a `vm_info` access request opens the VM (credentials, tunnels and
   lifecycle jobs) to the agent until the gateway stops or the VM is
   destroyed. A gateway `create` that fails after deployment began still counts
