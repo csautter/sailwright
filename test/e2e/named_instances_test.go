@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -136,22 +137,24 @@ func TestNamedVMInstances(t *testing.T) {
 	ssh := func(info gateway.VMInfoOutput, name, guestCommand string) string {
 		t.Helper()
 		config := filepath.Join(directory, name+".ssh")
-		text := "Host *\n  ControlPath none\n" + info.SSHConfig + "  StrictHostKeyChecking accept-new\n  UserKnownHostsFile " + filepath.Join(directory, name+".known_hosts") + "\n"
+		text := "Host *\n  ControlPath none\n  LogLevel ERROR\n" + info.SSHConfig + "  StrictHostKeyChecking accept-new\n  UserKnownHostsFile " + filepath.Join(directory, name+".known_hosts") + "\n"
 		if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		alias := "sailwright-" + strings.ReplaceAll(target+"/"+name, "/", "-")
 		command := exec.CommandContext(ctx, "sshpass", "-e", "ssh", "-F", config, alias, guestCommand)
 		command.Env = append(os.Environ(), "SSHPASS="+info.Password)
-		data, err := command.CombinedOutput()
-		if err != nil {
-			output := strings.TrimSpace(string(data))
+		var stdout, stderr bytes.Buffer
+		command.Stdout = &stdout
+		command.Stderr = &stderr
+		if err := command.Run(); err != nil {
+			message := fmt.Sprintf("guest SSH %s: %v\nstdout:\n%s\nstderr:\n%s", name, err, stdout.String(), stderr.String())
 			if info.Password != "" {
-				output = strings.ReplaceAll(output, info.Password, "[REDACTED]")
+				message = strings.ReplaceAll(message, info.Password, "[REDACTED]")
 			}
-			t.Fatalf("guest SSH %s: %v\n%s", name, err, output)
+			t.Fatal(message)
 		}
-		return strings.TrimSpace(string(data))
+		return strings.TrimSpace(stdout.String())
 	}
 	infos := map[string]gateway.VMInfoOutput{}
 	hostnames := map[string]string{}
