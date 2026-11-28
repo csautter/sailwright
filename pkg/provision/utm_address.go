@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +16,80 @@ import (
 )
 
 const dhcpdInfiniteLeaseExpiry uint64 = 0xffffffff
+
+const (
+	namedUtmAddressWaitTimeout    = 90 * time.Second
+	utmGuestAddressCommandTimeout = 5 * time.Second
+	utmGuestAddressCommandPath    = "/Applications/UTM.app/Contents/MacOS/utmctl"
+)
+
+var utmAddressBundleUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+
+// WaitForNamedUtmGuestAddress waits for address discovery and service readiness
+// after the identity setup for a named UTM guest.
+func WaitForNamedUtmGuestAddress(vm alchemy_build.VirtualMachineConfig) error {
+	projectDir := alchemy_build.GetDirectoriesInstance().ProjectDir
+	_, err := discoverUtmVMIPv4WithOptions(projectDir, vm, utmIPv4DiscoveryOptions{
+		discoveryBudget: namedUtmAddressWaitTimeout,
+		waitForService:  true,
+	})
+	return err
+}
+
+func utmSharedBridgeNetworks(interfaces []utmHostInterface) []*net.IPNet {
+	var networks []*net.IPNet
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || !isUTMBridgeInterfaceName(iface.Name) {
+			continue
+		}
+		for _, addr := range iface.Addrs {
+			if network, ok := addr.(*net.IPNet); ok && isPrivateIPv4(network.IP) {
+				networks = append(networks, network)
+			}
+		}
+	}
+	return networks
+}
+
+func inUtmSharedBridgeSubnet(address string, networks []*net.IPNet) bool {
+	ip := net.ParseIP(address).To4()
+	return ip != nil && slices.ContainsFunc(networks, func(network *net.IPNet) bool {
+		return network.Contains(ip) && !ip.Equal(network.IP)
+	})
+}
+
+func readUtmBundleUUID(projectDir, configPath string, deadline time.Time, options utmIPv4DiscoveryOptions) string {
+	timeout := clampDurationToRemaining(utmGuestAddressCommandTimeout, deadline.Sub(options.now()))
+	if timeout == 0 {
+		return ""
+	}
+	output, err := options.runCommand(projectDir, timeout, "plutil", []string{"-extract", "Information.UUID", "raw", "-o", "-", configPath})
+	id := strings.TrimSpace(output)
+	if err != nil || !utmAddressBundleUUIDPattern.MatchString(id) {
+		return ""
+	}
+	return strings.ToUpper(id)
+}
+
+func readUtmGuestAddresses(projectDir, uuid string, networks []*net.IPNet, deadline time.Time, options utmIPv4DiscoveryOptions) []string {
+	timeout := clampDurationToRemaining(utmGuestAddressCommandTimeout, deadline.Sub(options.now()))
+	if uuid == "" || timeout == 0 {
+		return nil
+	}
+	// For QEMU guests ip-address uses the guest agent on both Linux and Windows.
+	output, err := options.runCommand(projectDir, timeout, utmGuestAddressCommandPath, []string{"ip-address", uuid})
+	if err != nil {
+		return nil
+	}
+	var addresses []string
+	for line := range strings.Lines(output) {
+		ip := strings.TrimSpace(line)
+		if inUtmSharedBridgeSubnet(ip, networks) && !slices.Contains(addresses, ip) {
+			addresses = append(addresses, ip)
+		}
+	}
+	return addresses
+}
 
 type dhcpdLease struct {
 	Name      string
@@ -56,34 +132,9 @@ func resolveMultipleUtmARPCandidates(
 	deadline time.Time,
 	options utmIPv4DiscoveryOptions,
 ) (string, bool, error) {
-	expectedHostname := strings.TrimSpace(alchemy_build.InstanceHostname(vm))
-	leaseNote := fmt.Sprintf("no DHCP lease in %q matched hostname %q", options.dhcpLeasesPath, expectedHostname)
-
-	var activeMatched []string
-	leaseContent, leaseErr := options.readFile(options.dhcpLeasesPath)
-	if leaseErr != nil {
-		leaseNote = fmt.Sprintf("could not read DHCP leases %q: %v", options.dhcpLeasesPath, leaseErr)
-	} else {
-		var expiredMatched []string
-		activeMatched, expiredMatched = matchUtmDHCPLeaseIPs(string(leaseContent), expectedHostname, candidates, options.now())
-		if len(activeMatched) == 1 {
-			return activeMatched[0], false, nil
-		}
-		if len(activeMatched) > 1 {
-			leaseNote = fmt.Sprintf(
-				"multiple active DHCP leases in %q matched hostname %q (%s)",
-				options.dhcpLeasesPath,
-				expectedHostname,
-				strings.Join(activeMatched, ", "),
-			)
-		} else if len(expiredMatched) > 0 {
-			leaseNote = fmt.Sprintf(
-				"only expired DHCP lease(s) in %q matched hostname %q (%s)",
-				options.dhcpLeasesPath,
-				expectedHostname,
-				strings.Join(expiredMatched, ", "),
-			)
-		}
+	activeMatched, leaseNote := readUtmDHCPLeaseMatches(vm, candidates, nil, options)
+	if len(activeMatched) == 1 {
+		return activeMatched[0], false, nil
 	}
 
 	port, err := resolveUtmGuestServicePort(projectDir, vm)
@@ -96,6 +147,46 @@ func resolveMultipleUtmARPCandidates(
 		)
 	}
 
+	return probeMultipleUtmCandidates(macAddress, candidates, activeMatched, leaseNote, port, deadline, options)
+}
+
+func readUtmDHCPLeaseMatches(vm alchemy_build.VirtualMachineConfig, candidates []string, inBridgeSubnet func(string) bool, options utmIPv4DiscoveryOptions) ([]string, string) {
+	expectedHostname := strings.TrimSpace(alchemy_build.InstanceHostname(vm))
+	leaseNote := fmt.Sprintf("no DHCP lease in %q matched hostname %q", options.dhcpLeasesPath, expectedHostname)
+
+	var activeMatched []string
+	leaseContent, leaseErr := options.readFile(options.dhcpLeasesPath)
+	if leaseErr != nil {
+		leaseNote = fmt.Sprintf("could not read DHCP leases %q: %v", options.dhcpLeasesPath, leaseErr)
+	} else {
+		var expiredMatched []string
+		acceptIP := func(ip string) bool {
+			return slices.Contains(candidates, ip) || (inBridgeSubnet != nil && inBridgeSubnet(ip))
+		}
+		activeMatched, expiredMatched = matchUtmDHCPLeaseIPs(string(leaseContent), expectedHostname, acceptIP, options.now())
+		switch {
+		case len(activeMatched) == 1:
+			leaseNote = fmt.Sprintf("active DHCP lease in %q matched hostname %q", options.dhcpLeasesPath, expectedHostname)
+		case len(activeMatched) > 1:
+			leaseNote = fmt.Sprintf(
+				"multiple active DHCP leases in %q matched hostname %q (%s)",
+				options.dhcpLeasesPath,
+				expectedHostname,
+				strings.Join(activeMatched, ", "),
+			)
+		case len(expiredMatched) > 0:
+			leaseNote = fmt.Sprintf(
+				"only expired DHCP lease(s) in %q matched hostname %q (%s)",
+				options.dhcpLeasesPath,
+				expectedHostname,
+				strings.Join(expiredMatched, ", "),
+			)
+		}
+	}
+	return activeMatched, leaseNote
+}
+
+func probeMultipleUtmCandidates(macAddress string, candidates, activeMatched []string, leaseNote string, port int, deadline time.Time, options utmIPv4DiscoveryOptions) (string, bool, error) {
 	probeOrder := orderUtmProbeCandidates(activeMatched, candidates)
 	reachableIP, budgetExhausted := probeUtmCandidateServicePort(probeOrder, port, deadline, options)
 	if reachableIP != "" {
@@ -287,17 +378,12 @@ func parseDHCPDLeaseBlock(body string) (dhcpdLease, bool) {
 func matchUtmDHCPLeaseIPs(
 	leasesContent string,
 	expectedHostname string,
-	candidates []string,
+	acceptIP func(string) bool,
 	now time.Time,
 ) (active []string, expired []string) {
 	expectedHostname = strings.TrimSpace(expectedHostname)
-	if expectedHostname == "" || len(candidates) == 0 {
+	if expectedHostname == "" {
 		return nil, nil
-	}
-
-	candidateSet := make(map[string]struct{}, len(candidates))
-	for _, candidate := range candidates {
-		candidateSet[candidate] = struct{}{}
 	}
 
 	type activeMatch struct {
@@ -319,7 +405,7 @@ func matchUtmDHCPLeaseIPs(
 		if !strings.EqualFold(lease.Name, expectedHostname) {
 			continue
 		}
-		if _, ok := candidateSet[lease.IPAddress]; !ok {
+		if !acceptIP(lease.IPAddress) {
 			continue
 		}
 

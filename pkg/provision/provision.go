@@ -207,6 +207,7 @@ type sshAnsibleConnectionEnvVars struct {
 type utmIPv4DiscoveryOptions struct {
 	readFile              func(string) ([]byte, error)
 	runCommand            func(string, time.Duration, string, []string) (string, error)
+	listInterfaces        func() ([]utmHostInterface, error)
 	now                   func() time.Time
 	sleep                 func(time.Duration)
 	primeARPCache         func(context.Context) ([]string, error)
@@ -217,6 +218,7 @@ type utmIPv4DiscoveryOptions struct {
 	maxAttempts           int
 	arpCommandTimer       time.Duration
 	candidateProbeTimeout time.Duration
+	waitForService        bool
 }
 
 type utmHostInterface struct {
@@ -1073,14 +1075,25 @@ func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMac
 
 	startTime := options.now()
 	deadline := startTime.Add(options.discoveryBudget)
+	var servicePort int
+	if options.waitForService {
+		servicePort, err = resolveUtmGuestServicePort(projectDir, vm)
+		if err != nil {
+			return "", fmt.Errorf("could not resolve UTM guest service port: %w", err)
+		}
+	}
 
 	var (
+		uuid              string
 		attempts          int
 		lastLookupErr     error
 		lastProbeErr      error
 		probeRan          bool
 		checkedInterfaces []string
 		checkedSet        = make(map[string]struct{})
+		seenCandidates    []string
+		lastAddress       string
+		primeNeeded       bool
 	)
 
 	recordCheckedInterfaces := func(ifaces []string) {
@@ -1094,15 +1107,78 @@ func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMac
 		sort.Strings(checkedInterfaces)
 	}
 
-	runARPLookup := func(timeout time.Duration) (string, bool, error) {
-		attempts++
-		output, lookupErr := options.runCommand(projectDir, timeout, "arp", []string{"-an"})
-		if lookupErr != nil {
-			return "", false, fmt.Errorf("arp lookup failed: %w; output: %s", lookupErr, strings.TrimSpace(output))
+	resolveNamedCandidates := func(candidates []string, leaseNote string) (string, bool, error) {
+		if options.waitForService {
+			seenCandidates = orderUtmProbeCandidates(seenCandidates, candidates)
+			lastAddress = candidates[0]
 		}
-		candidates, parseErr := extractIPv4CandidatesForMacAddress(output, macAddress)
-		if parseErr != nil {
-			return "", false, fmt.Errorf("could not determine IPv4 address for UTM MAC %q from arp output: %w", macAddress, parseErr)
+		if len(candidates) == 1 && !options.waitForService {
+			return candidates[0], false, nil
+		}
+		port := servicePort
+		if !options.waitForService {
+			var portErr error
+			port, portErr = resolveUtmGuestServicePort(projectDir, vm)
+			if portErr != nil {
+				return "", true, fmt.Errorf("could not resolve UTM guest service port for MAC %q candidates [%s]: %w",
+					macAddress, strings.Join(candidates, ", "), portErr)
+			}
+		}
+		return probeMultipleUtmCandidates(macAddress, candidates, nil, leaseNote, port, deadline, options)
+	}
+
+	runLookup := func() (string, bool, error) {
+		attempts++
+		primeNeeded = true
+		var networks []*net.IPNet
+		if vm.Name != "" {
+			interfaces, _ := options.listInterfaces()
+			networks = utmSharedBridgeNetworks(interfaces)
+			if len(networks) > 0 {
+				if uuid == "" {
+					uuid = readUtmBundleUUID(projectDir, configPath, deadline, options)
+				}
+				addresses := readUtmGuestAddresses(projectDir, uuid, networks, deadline, options)
+				if len(addresses) > 0 {
+					primeNeeded = false
+					return resolveNamedCandidates(addresses, "addresses reported by the guest agent")
+				}
+			}
+		}
+		timeout := clampDurationToRemaining(options.arpCommandTimer, deadline.Sub(options.now()))
+		if timeout == 0 {
+			return "", false, context.DeadlineExceeded
+		}
+		output, lookupErr := options.runCommand(projectDir, timeout, "arp", []string{"-an"})
+		var candidates []string
+		if lookupErr != nil {
+			lookupErr = fmt.Errorf("arp lookup failed: %w; output: %s", lookupErr, strings.TrimSpace(output))
+		} else {
+			candidates, lookupErr = extractIPv4CandidatesForMacAddress(output, macAddress)
+			if lookupErr != nil {
+				lookupErr = fmt.Errorf("could not determine IPv4 address for UTM MAC %q from arp output: %w", macAddress, lookupErr)
+			}
+		}
+
+		if vm.Name != "" {
+			if options.waitForService {
+				seenCandidates = orderUtmProbeCandidates(seenCandidates, candidates)
+			}
+			matchingLeases, leaseNote := readUtmDHCPLeaseMatches(vm, candidates, func(ip string) bool {
+				return inUtmSharedBridgeSubnet(ip, networks)
+			}, options)
+			switch {
+			case len(matchingLeases) > 0 && options.waitForService:
+				primeNeeded = false
+				return resolveNamedCandidates(matchingLeases, leaseNote)
+			case len(matchingLeases) == 1:
+				return matchingLeases[0], false, nil
+			case len(candidates) > 0 || len(matchingLeases) > 0:
+				return resolveNamedCandidates(orderUtmProbeCandidates(matchingLeases, candidates), leaseNote)
+			}
+		}
+		if lookupErr != nil {
+			return "", false, lookupErr
 		}
 		if len(candidates) == 1 {
 			return candidates[0], false, nil
@@ -1110,9 +1186,7 @@ func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMac
 		return resolveMultipleUtmARPCandidates(projectDir, vm, macAddress, candidates, deadline, options)
 	}
 
-	// Check arp -an first without probing; a cached guest returns immediately with zero probe calls.
-	firstTimeout := clampDurationToRemaining(options.arpCommandTimer, deadline.Sub(options.now()))
-	ip, terminal, lookupErr := runARPLookup(firstTimeout)
+	ip, terminal, lookupErr := runLookup()
 	if lookupErr == nil {
 		return ip, nil
 	}
@@ -1127,12 +1201,14 @@ func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMac
 			break
 		}
 
-		probeRan = true
-		probeCtx, cancelProbe := context.WithDeadline(context.Background(), deadline)
-		probedIfaces, probeErr := options.primeARPCache(probeCtx)
-		cancelProbe()
-		recordCheckedInterfaces(probedIfaces)
-		lastProbeErr = probeErr
+		if primeNeeded {
+			probeRan = true
+			probeCtx, cancelProbe := context.WithDeadline(context.Background(), deadline)
+			probedIfaces, probeErr := options.primeARPCache(probeCtx)
+			cancelProbe()
+			recordCheckedInterfaces(probedIfaces)
+			lastProbeErr = probeErr
+		}
 
 		remaining = deadline.Sub(options.now())
 		if remaining <= 0 {
@@ -1148,8 +1224,7 @@ func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMac
 			}
 		}
 
-		cmdTimeout := clampDurationToRemaining(options.arpCommandTimer, remaining)
-		ip, terminal, lookupErr := runARPLookup(cmdTimeout)
+		ip, terminal, lookupErr := runLookup()
 		if lookupErr == nil {
 			return ip, nil
 		}
@@ -1161,6 +1236,14 @@ func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMac
 		if !canContinueAfterLookup {
 			break
 		}
+	}
+
+	if options.waitForService {
+		if lastAddress == "" {
+			lastAddress = "none"
+		}
+		return "", fmt.Errorf("timed out waiting %s for named UTM guest %q TCP port %d (candidates [%s], last address seen %s): %w",
+			options.discoveryBudget, alchemy_build.InstanceName(vm), servicePort, strings.Join(seenCandidates, ", "), lastAddress, lastLookupErr)
 	}
 
 	elapsed := options.now().Sub(startTime)
@@ -1205,6 +1288,9 @@ func withDefaultUtmIPv4DiscoveryOptions(options utmIPv4DiscoveryOptions) utmIPv4
 	}
 	if options.runCommand == nil {
 		options.runCommand = runCommandWithCombinedOutput
+	}
+	if options.listInterfaces == nil {
+		options.listInterfaces = listUtmHostInterfaces
 	}
 	if options.now == nil {
 		options.now = time.Now

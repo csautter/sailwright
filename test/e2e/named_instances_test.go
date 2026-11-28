@@ -133,7 +133,11 @@ func TestNamedVMInstances(t *testing.T) {
 		command.Env = append(os.Environ(), "SSHPASS="+info.Password)
 		data, err := command.CombinedOutput()
 		if err != nil {
-			t.Fatalf("guest SSH %s: %v", name, err)
+			output := strings.TrimSpace(string(data))
+			if info.Password != "" {
+				output = strings.ReplaceAll(output, info.Password, "[REDACTED]")
+			}
+			t.Fatalf("guest SSH %s: %v\n%s", name, err, output)
 		}
 		return strings.TrimSpace(string(data))
 	}

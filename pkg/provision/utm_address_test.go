@@ -62,6 +62,162 @@ func (s *spyNetConn) Close() error {
 	return nil
 }
 
+func noUtmHostInterfaces() ([]utmHostInterface, error) { return nil, nil }
+
+func testUtmBridgeInterfaces() ([]utmHostInterface, error) {
+	bridgeAddress := &net.IPNet{IP: net.IPv4(192, 168, 65, 1), Mask: net.CIDRMask(24, 32)}
+	return []utmHostInterface{{Name: "bridge101", Flags: net.FlagUp, Addrs: []net.Addr{bridgeAddress}}}, nil
+}
+
+const testUtmBundleUUID = "D77E218C-367C-4698-AF83-B7B23F6E8AFF"
+const staleSingleUtmARP = "? (192.168.65.2) at a6:e3:1e:ad:7b:67 on bridge101 ifscope [ethernet]"
+
+func TestDiscoverNamedUtmAddressPrefersGuestAndFallsBack(t *testing.T) {
+	vm := alchemy_build.VirtualMachineConfig{
+		Name: "named", OS: "ubuntu", UbuntuType: "server", Arch: "arm64",
+		HostOs: alchemy_build.HostOsDarwin, VirtualizationEngine: alchemy_build.VirtualizationEngineUtm,
+	}
+	writeTestUtmConfigPlist(t, vm, "A6:E3:1E:AD:7B:67")
+	configPath, err := utmConfigPlistPath(vm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const leasesPath = "fixture-dhcpd-leases"
+
+	for _, tc := range []struct {
+		name, guestOutput, arpOutput, leaseIP, wantIP string
+		guestErr                                      error
+	}{
+		{name: "guest address wins over stale ARP and hostname lease", guestOutput: "fd00::10\n192.168.65.6\n", leaseIP: "192.168.65.4", wantIP: "192.168.65.6"},
+		{name: "hostname lease wins over single stale ARP", guestErr: errors.New("agent unavailable"), arpOutput: staleSingleUtmARP, leaseIP: "192.168.65.4", wantIP: "192.168.65.4"},
+		{name: "matching lease works before ARP learns the MAC", guestErr: errors.New("agent unavailable"), leaseIP: "192.168.65.4", wantIP: "192.168.65.4"},
+		{name: "guest address outside the bridge falls back to ARP", guestOutput: "192.168.66.6\n", arpOutput: staleSingleUtmARP, wantIP: "192.168.65.2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var commands []string
+			got, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+				listInterfaces: testUtmBridgeInterfaces,
+				dhcpLeasesPath: leasesPath,
+				readFile: func(path string) ([]byte, error) {
+					if path == leasesPath {
+						return []byte(fmt.Sprintf("{ name=%s; ip_address=%s }", alchemy_build.InstanceHostname(vm), tc.leaseIP)), nil
+					}
+					return os.ReadFile(path)
+				},
+				runCommand: func(_ string, _ time.Duration, command string, args []string) (string, error) {
+					commands = append(commands, command)
+					switch command {
+					case "plutil":
+						if want := []string{"-extract", "Information.UUID", "raw", "-o", "-", configPath}; !reflect.DeepEqual(args, want) {
+							t.Fatalf("plutil args = %v, want %v", args, want)
+						}
+						return strings.ToLower(testUtmBundleUUID) + "\n", nil
+					case utmGuestAddressCommandPath:
+						if want := []string{"ip-address", testUtmBundleUUID}; !reflect.DeepEqual(args, want) {
+							t.Fatalf("utmctl args = %v, want %v", args, want)
+						}
+						return tc.guestOutput, tc.guestErr
+					case "arp":
+						return tc.arpOutput, nil
+					default:
+						t.Fatalf("unexpected command %q", command)
+						return "", nil
+					}
+				},
+				primeARPCache: func(context.Context) ([]string, error) {
+					t.Fatal("unexpected ARP priming")
+					return nil, nil
+				},
+				dial: func(context.Context, string, string) (net.Conn, error) {
+					t.Fatal("unexpected service probe for one selected address")
+					return nil, nil
+				},
+			})
+			if err != nil || got != tc.wantIP {
+				t.Fatalf("discovery = %q, %v, want %s", got, err, tc.wantIP)
+			}
+			if tc.wantIP == "192.168.65.6" && len(commands) != 2 {
+				t.Fatalf("agent returned a valid address but commands were %v", commands)
+			}
+		})
+	}
+}
+
+func TestWaitForNamedUtmGuestAddress(t *testing.T) {
+	vm := alchemy_build.VirtualMachineConfig{
+		Name: "named", OS: "windows11", Arch: "arm64",
+		HostOs: alchemy_build.HostOsDarwin, VirtualizationEngine: alchemy_build.VirtualizationEngineUtm,
+	}
+	writeTestUtmConfigPlist(t, vm, "A6:E3:1E:AD:7B:67")
+	t.Setenv(utmWindowsAnsiblePortEnvVar, "5986")
+
+	for _, tc := range []struct {
+		name        string
+		portAnswers bool
+	}{
+		{name: "waits for address and configured port", portAnswers: true},
+		{name: "timeout lists addresses across attempts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			var queries int
+			var dialed []string
+			conn := &spyNetConn{}
+			got, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+				waitForService:  true,
+				discoveryBudget: 3 * time.Second,
+				retryInterval:   time.Second,
+				now:             func() time.Time { return now },
+				sleep:           func(d time.Duration) { now = now.Add(d) },
+				listInterfaces:  testUtmBridgeInterfaces,
+				runCommand: func(_ string, _ time.Duration, command string, _ []string) (string, error) {
+					switch command {
+					case "plutil":
+						return testUtmBundleUUID, nil
+					case utmGuestAddressCommandPath:
+						queries++
+						if queries == 1 {
+							return "192.168.65.2\n", nil
+						}
+						return "192.168.65.6\n", nil
+					default:
+						t.Fatalf("unexpected command %q", command)
+						return "", nil
+					}
+				},
+				primeARPCache: func(context.Context) ([]string, error) {
+					t.Fatal("should retry the guest agent while waiting for its service")
+					return nil, nil
+				},
+				dial: func(_ context.Context, network, address string) (net.Conn, error) {
+					if network != "tcp4" {
+						t.Fatalf("network = %q, want tcp4", network)
+					}
+					dialed = append(dialed, address)
+					if tc.portAnswers && address == "192.168.65.6:5986" {
+						return conn, nil
+					}
+					return nil, errors.New("connection refused")
+				},
+			})
+			if tc.portAnswers {
+				if err != nil || got != "192.168.65.6" || !conn.closed {
+					t.Fatalf("wait = %q, %v, TCP closed = %t", got, err, conn.closed)
+				}
+				if want := []string{"192.168.65.2:5986", "192.168.65.6:5986"}; !reflect.DeepEqual(dialed, want) {
+					t.Fatalf("dialed %v, want %v", dialed, want)
+				}
+				return
+			}
+			for _, want := range []string{"timed out", "3s", alchemy_build.InstanceName(vm), "candidates [192.168.65.2, 192.168.65.6]", "last address seen 192.168.65.6", "port 5986"} {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("expected wait error containing %q, got %v", want, err)
+				}
+			}
+		})
+	}
+}
+
 func TestExtractIPv4CandidatesForMacAddress_DeduplicatesPreservingOrder(t *testing.T) {
 	output := `
 ? (192.168.65.2) at a6:e3:1e:ad:7b:67 on bridge101 ifscope [ethernet]
@@ -107,6 +263,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesSelectsMatchingDHCPLease(t *testing
 	}
 
 	ip, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+		listInterfaces: noUtmHostInterfaces,
 		readFile:       os.ReadFile,
 		dhcpLeasesPath: leasesPath,
 		now:            func() time.Time { return recordedM2Now },
@@ -163,6 +320,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesCaseInsensitiveWindowsLease(t *test
 	}
 
 	ip, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+		listInterfaces: noUtmHostInterfaces,
 		readFile:       os.ReadFile,
 		dhcpLeasesPath: leasesPath,
 		now:            func() time.Time { return recordedM2Now },
@@ -212,6 +370,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesReachabilityFallbackUbuntuAndWindow
 		var dialed []string
 		acceptedConn := &spyNetConn{}
 		ip, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+			listInterfaces: noUtmHostInterfaces,
 			readFile:       os.ReadFile,
 			dhcpLeasesPath: leasesPath,
 			now:            func() time.Time { return recordedM2Now },
@@ -275,6 +434,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesReachabilityFallbackUbuntuAndWindow
 				var dialed []string
 				acceptedConn := &spyNetConn{}
 				ip, err := discoverUtmVMIPv4WithOptions(projectDir, vm, utmIPv4DiscoveryOptions{
+					listInterfaces: noUtmHostInterfaces,
 					readFile:       os.ReadFile,
 					dhcpLeasesPath: leasesPath,
 					now:            func() time.Time { return recordedM2Now },
@@ -343,6 +503,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesLeaseMissingOrUnreadableFallsBack(t
 
 			var dialed []string
 			ip, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+				listInterfaces: noUtmHostInterfaces,
 				readFile:       readFn,
 				dhcpLeasesPath: missingPath,
 				now:            func() time.Time { return recordedM2Now },
@@ -386,6 +547,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesNoneReachableListsAllCandidates(t *
 	leasesPath := filepath.Join(t.TempDir(), "missing-dhcpd_leases")
 
 	_, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+		listInterfaces:        noUtmHostInterfaces,
 		readFile:              os.ReadFile,
 		dhcpLeasesPath:        leasesPath,
 		discoveryBudget:       5 * time.Second,
@@ -451,6 +613,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesPrimesAndRetriesUntilResolved(t *te
 		var arpCalls, primeCalls int
 
 		ip, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+			listInterfaces:        noUtmHostInterfaces,
 			readFile:              os.ReadFile,
 			dhcpLeasesPath:        leasesPath,
 			discoveryBudget:       30 * time.Second,
@@ -503,6 +666,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesPrimesAndRetriesUntilResolved(t *te
 		var arpCalls, primeCalls int
 
 		ip, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+			listInterfaces:        noUtmHostInterfaces,
 			readFile:              os.ReadFile,
 			dhcpLeasesPath:        filepath.Join(t.TempDir(), "missing-dhcpd_leases"),
 			discoveryBudget:       30 * time.Second,
@@ -553,6 +717,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesPrimesAndRetriesUntilResolved(t *te
 
 		var arpCalls int
 		_, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+			listInterfaces: noUtmHostInterfaces,
 			readFile:       os.ReadFile,
 			dhcpLeasesPath: filepath.Join(t.TempDir(), "missing-dhcpd_leases"),
 			now:            func() time.Time { return recordedM2Now },
@@ -616,6 +781,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesDHCPLeaseExpiryAndOrdering(t *testi
 		}
 
 		ip, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+			listInterfaces: noUtmHostInterfaces,
 			readFile:       os.ReadFile,
 			dhcpLeasesPath: leasesPath,
 			now:            func() time.Time { return baseNow },
@@ -661,6 +827,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesDHCPLeaseExpiryAndOrdering(t *testi
 
 		var dialed []string
 		ip, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+			listInterfaces: noUtmHostInterfaces,
 			readFile:       os.ReadFile,
 			dhcpLeasesPath: leasesPath,
 			now:            func() time.Time { return baseNow },
@@ -708,6 +875,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesDHCPLeaseExpiryAndOrdering(t *testi
 
 		var dialed []string
 		ip, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+			listInterfaces: noUtmHostInterfaces,
 			readFile:       os.ReadFile,
 			dhcpLeasesPath: leasesPath,
 			now:            func() time.Time { return baseNow },
@@ -750,6 +918,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesDHCPLeaseExpiryAndOrdering(t *testi
 
 		var dialed []string
 		ip, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+			listInterfaces: noUtmHostInterfaces,
 			readFile:       os.ReadFile,
 			dhcpLeasesPath: leasesPath,
 			now:            func() time.Time { return baseNow },
@@ -791,6 +960,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesDHCPLeaseExpiryAndOrdering(t *testi
 
 		nowTime := baseNow
 		_, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+			listInterfaces:        noUtmHostInterfaces,
 			readFile:              os.ReadFile,
 			dhcpLeasesPath:        leasesPath,
 			discoveryBudget:       2 * time.Second,
@@ -837,6 +1007,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesDHCPLeaseExpiryAndOrdering(t *testi
 		}
 
 		ip, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+			listInterfaces: noUtmHostInterfaces,
 			readFile:       os.ReadFile,
 			dhcpLeasesPath: leasesPath,
 			now:            func() time.Time { return baseNow },
@@ -927,6 +1098,7 @@ func TestDiscoverUtmVMIPv4_SingleARPMatchSkipsLeaseAndPortProbing(t *testing.T) 
 	leasesPath := filepath.Join(t.TempDir(), "dhcpd_leases")
 
 	ip, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+		listInterfaces: noUtmHostInterfaces,
 		dhcpLeasesPath: leasesPath,
 		readFile: func(path string) ([]byte, error) {
 			if path == leasesPath {
@@ -975,6 +1147,7 @@ func TestDiscoverUtmVMIPv4_UnnamedDefaultMultipleMatchesResolvesViaLeaseOrReacha
 		}
 
 		ip, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+			listInterfaces: noUtmHostInterfaces,
 			readFile:       os.ReadFile,
 			dhcpLeasesPath: leasesPath,
 			now:            func() time.Time { return recordedM2Now },
@@ -1016,6 +1189,7 @@ func TestDiscoverUtmVMIPv4_UnnamedDefaultMultipleMatchesResolvesViaLeaseOrReacha
 		var dialed []string
 		acceptedConn := &spyNetConn{}
 		ip, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+			listInterfaces: noUtmHostInterfaces,
 			readFile:       os.ReadFile,
 			dhcpLeasesPath: leasesPath,
 			now:            func() time.Time { return recordedM2Now },
@@ -1067,6 +1241,7 @@ func TestDiscoverUtmVMIPv4_MultipleARPMatchesClampsProbeTimeoutToRemainingBudget
 	)
 
 	_, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+		listInterfaces:        noUtmHostInterfaces,
 		readFile:              os.ReadFile,
 		dhcpLeasesPath:        filepath.Join(t.TempDir(), "missing-dhcpd_leases"),
 		discoveryBudget:       2 * time.Second,
@@ -1168,6 +1343,7 @@ func TestProbeUtmCandidateServicePort_FinalCandidateBudgetExhaustion(t *testing.
 		var dialCalls int
 
 		_, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+			listInterfaces:        noUtmHostInterfaces,
 			readFile:              os.ReadFile,
 			dhcpLeasesPath:        filepath.Join(t.TempDir(), "missing-dhcpd_leases"),
 			discoveryBudget:       600 * time.Millisecond,
