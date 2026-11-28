@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -229,5 +230,31 @@ func TestMacOSOwnershipReplacement(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestNamedDestroyAbsenceFailsClosedWhenCancelled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake listing uses a POSIX shell script")
+	}
+	script := filepath.Join(t.TempDir(), "sailwright")
+	listing := `{"schema_version":2,"targets":[` +
+		`{"os":"ubuntu","type":"server","arch":"amd64","engine":"hyperv","fields":{"state":"missing","destroy":"already absent"}}]}`
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' '"+listing+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := PinBinary(script, t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &Gateway{runner: &Runner{Binary: pinned, Env: os.Environ()}, dirs: ManagedDirs{Work: t.TempDir()}, console: io.Discard}
+	target := VMTarget{OS: "ubuntu", Type: "server", Arch: "amd64", Name: "work"}
+	if !g.namedDestroyTargetAbsent(context.Background(), target) {
+		t.Fatal("control: a conclusive listing must confirm absence")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if g.namedDestroyTargetAbsent(ctx, target) {
+		t.Fatal("a cancelled check confirmed absence")
 	}
 }

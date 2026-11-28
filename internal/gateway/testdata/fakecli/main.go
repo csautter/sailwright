@@ -77,7 +77,15 @@ func main() {
 		if delay, err := time.ParseDuration(readState("identity-delay")); err == nil {
 			time.Sleep(delay)
 		}
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"schema_version": 1, "name": targetName(args), "os": args[2], "type": typ, "arch": arch, "engine": "qemu", "exists": readState(id) != "", "instance_id": readState(id + ".instance")})
+		if readState("identity-exit") != "" {
+			fmt.Fprintln(os.Stderr, "Error: identity inspection failed")
+			os.Exit(1)
+		}
+		engine := "qemu"
+		if override := readState("identity-engine"); override != "" {
+			engine = override
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"schema_version": 1, "name": targetName(args), "os": args[2], "type": typ, "arch": arch, "engine": engine, "exists": readState(id) != "", "instance_id": readState(id + ".instance")})
 		return
 	}
 	if len(args) > 2 && args[0] == "vm" && args[1] == "info" {

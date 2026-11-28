@@ -199,6 +199,8 @@ func TestNamedDestroyNeedsApprovalWithoutConfirmedAbsence(t *testing.T) {
 	const base = `{"os":"ubuntu","type":"server","arch":"amd64","engine":"qemu","fields":{"state":"missing","destroy":"already absent"}}`
 	const unknown = `{"os":"ubuntu","type":"server","arch":"amd64","engine":"qemu","name":"work","fields":{"state":"unknown","destroy":"unknown"}}`
 	const absent = `{"schema_version":2,"targets":[` + base + `]}`
+	const absentWithRow = `{"schema_version":2,"targets":[` + base + `,` +
+		`{"os":"ubuntu","type":"server","arch":"amd64","engine":"qemu","name":"work","fields":{"state":"missing","destroy":"already absent"}}]}`
 	for _, tc := range []struct {
 		name, file, value string
 	}{
@@ -212,6 +214,9 @@ func TestNamedDestroyNeedsApprovalWithoutConfirmedAbsence(t *testing.T) {
 		{"unknown target", "destroy-list-output", `{"schema_version":2,"targets":[` + base + "," + unknown + `]}`},
 		{"duplicate base", "destroy-list-output", `{"schema_version":2,"targets":[` + base + "," + base + `]}`},
 		{"UTM registration may be unlisted", "destroy-list-output", `{"schema_version":2,"targets":[` + strings.Replace(base, "qemu", "utm", 1) + `]}`},
+		// Otherwise conclusive output that was truncated or redacted proves nothing.
+		{"truncated listing", "destroy-list-output", strings.Repeat("x", 1<<20) + "\n" + absentWithRow},
+		{"redacted listing", "destroy-list-output", "diagnostic ***\n" + absentWithRow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := filepath.Join(h.FakeStateDir, tc.file)
@@ -321,4 +326,54 @@ func listsName(targets []gateway.Target, name string) bool {
 		}
 	}
 	return false
+}
+
+func TestNamedTartDestroyAbsenceUsesExactIdentity(t *testing.T) {
+	h := gatewaytest.Start(t, gatewaytest.Options{Approvals: true, GateForeignVMs: true})
+	session := h.Connect(t)
+	args := map[string]any{"os": "ubuntu", "type": "server", "arch": "amd64", "name": "work"}
+	const tartAbsent = `{"schema_version":2,"targets":[{"os":"ubuntu","type":"server","arch":"amd64","engine":"tart","fields":{"state":"missing","destroy":"already absent"}}]}`
+	write := func(t *testing.T, name, value string) {
+		t.Helper()
+		file := filepath.Join(h.FakeStateDir, name)
+		if err := os.WriteFile(file, []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Remove(file); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		files  map[string]string
+		absent bool
+	}{
+		{name: "identity confirms absence", files: map[string]string{"identity-engine": "tart"}, absent: true},
+		{name: "identity reports the VM", files: map[string]string{"identity-engine": "tart", "ubuntu-server-amd64-work": "stopped"}},
+		{name: "identity fails", files: map[string]string{"identity-exit": "1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, "destroy-list-output", tartAbsent)
+			for name, value := range tc.files {
+				write(t, name, value)
+			}
+			var view gateway.JobView
+			mustCall(t, session, "vm_destroy", args, &view)
+			if tc.absent {
+				if view.State != gateway.JobSucceeded || view.Tier != "safe" {
+					t.Fatalf("confirmed absence was not a no-op: %+v", view)
+				}
+				return
+			}
+			if view.State != gateway.JobPendingApproval || len(view.Risk) != 1 || view.Risk[0] != "VM_NOT_CREATED_BY_GATEWAY" {
+				t.Fatalf("expected foreign-VM approval: %+v", view)
+			}
+			h.Deny(t, view.ID)
+			if got := waitJob(t, session, view.ID); got.State != gateway.JobDenied {
+				t.Fatalf("denied destroy: %+v", got)
+			}
+		})
+	}
 }
