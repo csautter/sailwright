@@ -84,13 +84,16 @@ func TestDiscoverNamedUtmAddressPrefersGuestAndFallsBack(t *testing.T) {
 	}
 	const leasesPath = "fixture-dhcpd-leases"
 
+	const ownedNeighbor = "? (192.168.65.4) at a6:e3:1e:ad:7b:67 on bridge101 ifscope [ethernet]"
 	for _, tc := range []struct {
-		name, guestOutput, arpOutput, leaseIP, wantIP string
-		guestErr                                      error
+		name, guestOutput, arpOutput, leaseIP, neighborOutput, wantIP string
+		guestErr                                                      error
 	}{
 		{name: "guest address wins over stale ARP and hostname lease", guestOutput: "fd00::10\n192.168.65.6\n", leaseIP: "192.168.65.4", wantIP: "192.168.65.6"},
-		{name: "hostname lease wins over single stale ARP", guestErr: errors.New("agent unavailable"), arpOutput: staleSingleUtmARP, leaseIP: "192.168.65.4", wantIP: "192.168.65.4"},
-		{name: "matching lease works before ARP learns the MAC", guestErr: errors.New("agent unavailable"), leaseIP: "192.168.65.4", wantIP: "192.168.65.4"},
+		{name: "MAC-verified hostname lease wins over single stale ARP", guestErr: errors.New("agent unavailable"), arpOutput: staleSingleUtmARP, leaseIP: "192.168.65.4", neighborOutput: ownedNeighbor, wantIP: "192.168.65.4"},
+		{name: "MAC-verified lease works before ARP learns the MAC", guestErr: errors.New("agent unavailable"), leaseIP: "192.168.65.4", neighborOutput: ownedNeighbor, wantIP: "192.168.65.4"},
+		{name: "stale same-name lease owned by another MAC loses to the bundle MAC", guestErr: errors.New("agent unavailable"), arpOutput: staleSingleUtmARP, leaseIP: "192.168.65.4", neighborOutput: "? (192.168.65.4) at a6:99:11:22:33:44 on bridge101 ifscope [ethernet]", wantIP: "192.168.65.2"},
+		{name: "unresolved lease neighbor is not trusted", guestErr: errors.New("agent unavailable"), arpOutput: staleSingleUtmARP, leaseIP: "192.168.65.4", neighborOutput: "? (192.168.65.4) at (incomplete) on bridge101 ifscope [ethernet]", wantIP: "192.168.65.2"},
 		{name: "guest address outside the bridge falls back to ARP", guestOutput: "192.168.66.6\n", arpOutput: staleSingleUtmARP, wantIP: "192.168.65.2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -118,6 +121,12 @@ func TestDiscoverNamedUtmAddressPrefersGuestAndFallsBack(t *testing.T) {
 						}
 						return tc.guestOutput, tc.guestErr
 					case "arp":
+						if len(args) == 2 && args[0] == "-n" {
+							if args[1] != tc.leaseIP || tc.neighborOutput == "" {
+								t.Fatalf("unexpected neighbor lookup %v", args)
+							}
+							return tc.neighborOutput, nil
+						}
 						return tc.arpOutput, nil
 					default:
 						t.Fatalf("unexpected command %q", command)
@@ -128,9 +137,13 @@ func TestDiscoverNamedUtmAddressPrefersGuestAndFallsBack(t *testing.T) {
 					t.Fatal("unexpected ARP priming")
 					return nil, nil
 				},
-				dial: func(context.Context, string, string) (net.Conn, error) {
-					t.Fatal("unexpected service probe for one selected address")
-					return nil, nil
+				dial: func(_ context.Context, _, address string) (net.Conn, error) {
+					// Only the targeted neighbor refresh of the lease address may dial;
+					// it answers to prove that an open port is not identity evidence.
+					if tc.neighborOutput == "" || address != net.JoinHostPort(tc.leaseIP, "5985") {
+						t.Fatalf("unexpected service probe of %s", address)
+					}
+					return &spyNetConn{}, nil
 				},
 			})
 			if err != nil || got != tc.wantIP {
@@ -138,6 +151,138 @@ func TestDiscoverNamedUtmAddressPrefersGuestAndFallsBack(t *testing.T) {
 			}
 			if tc.wantIP == "192.168.65.6" && len(commands) != 2 {
 				t.Fatalf("agent returned a valid address but commands were %v", commands)
+			}
+		})
+	}
+}
+
+func TestWaitForNamedUtmGuestAddressDoesNotStarveMACCandidatesWithStaleLease(t *testing.T) {
+	vm := alchemy_build.VirtualMachineConfig{
+		Name: "named", OS: "ubuntu", UbuntuType: "server", Arch: "arm64",
+		HostOs: alchemy_build.HostOsDarwin, VirtualizationEngine: alchemy_build.VirtualizationEngineUtm,
+	}
+	writeTestUtmConfigPlist(t, vm, "A6:E3:1E:AD:7B:67")
+	const leasesPath = "fixture-dhcpd-leases"
+	now := time.Now()
+	conn := &spyNetConn{}
+	var serviceDials []string
+	got, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+		waitForService:  true,
+		discoveryBudget: 10 * time.Second,
+		retryInterval:   time.Second,
+		now:             func() time.Time { return now },
+		sleep:           func(d time.Duration) { now = now.Add(d) },
+		listInterfaces:  testUtmBridgeInterfaces,
+		dhcpLeasesPath:  leasesPath,
+		readFile: func(path string) ([]byte, error) {
+			if path == leasesPath {
+				// Unexpired lease left by an earlier VM with the same name.
+				return []byte(fmt.Sprintf("{ name=%s; ip_address=192.168.65.4 }", alchemy_build.InstanceHostname(vm))), nil
+			}
+			return os.ReadFile(path)
+		},
+		runCommand: func(_ string, _ time.Duration, command string, args []string) (string, error) {
+			switch {
+			case command == "plutil":
+				return testUtmBundleUUID, nil
+			case command == utmGuestAddressCommandPath:
+				return "", errors.New("agent unavailable")
+			case command == "arp" && len(args) == 2 && args[0] == "-n":
+				return "? (192.168.65.4) at a6:99:11:22:33:44 on bridge101 ifscope [ethernet]", nil
+			case command == "arp":
+				return "? (192.168.65.7) at a6:e3:1e:ad:7b:67 on bridge101 ifscope [ethernet]", nil
+			default:
+				t.Fatalf("unexpected command %q", command)
+				return "", nil
+			}
+		},
+		primeARPCache: func(context.Context) ([]string, error) { return nil, nil },
+		dial: func(_ context.Context, _, address string) (net.Conn, error) {
+			switch address {
+			case "192.168.65.4:5985":
+				return &spyNetConn{}, nil // neighbor refresh of the stale lease
+			case "192.168.65.4:22":
+				t.Fatal("stale lease owned by another MAC must not be probed as the guest")
+			}
+			serviceDials = append(serviceDials, address)
+			if address == "192.168.65.7:22" {
+				return conn, nil
+			}
+			return nil, errors.New("connection refused")
+		},
+	})
+	if err != nil || got != "192.168.65.7" || !conn.closed {
+		t.Fatalf("wait = %q, %v, closed = %t", got, err, conn.closed)
+	}
+	if want := []string{"192.168.65.7:22"}; !reflect.DeepEqual(serviceDials, want) {
+		t.Fatalf("service dials = %v, want %v", serviceDials, want)
+	}
+}
+
+func TestDiscoverNamedBridgedUtmAddressAcceptsGuestOnAttachedNetwork(t *testing.T) {
+	vm := alchemy_build.VirtualMachineConfig{
+		Name: "named", OS: "ubuntu", UbuntuType: "server", Arch: "arm64",
+		HostOs: alchemy_build.HostOsDarwin, VirtualizationEngine: alchemy_build.VirtualizationEngineUtm,
+	}
+	writeTestUtmConfigPlist(t, vm, "A6:E3:1E:AD:7B:67")
+	configPath, err := utmConfigPlistPath(vm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const config = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Network</key>
+  <array><dict>
+    <key>MacAddress</key><string>A6:E3:1E:AD:7B:67</string>
+    <key>Mode</key><string>Bridged</string>
+  </dict></array>
+</dict></plist>`
+	interfaces := func() ([]utmHostInterface, error) {
+		shared, _ := testUtmBridgeInterfaces()
+		lan := &net.IPNet{IP: net.IPv4(10, 20, 0, 5), Mask: net.CIDRMask(24, 32)}
+		return append(shared, utmHostInterface{Name: "en0", Flags: net.FlagUp, Addrs: []net.Addr{lan}}), nil
+	}
+
+	for _, binary := range []bool{false, true} {
+		t.Run(fmt.Sprintf("binary=%t", binary), func(t *testing.T) {
+			content := config
+			if binary {
+				content = "bplist00\x00fixture"
+			}
+			if err := os.WriteFile(configPath, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+				listInterfaces: interfaces,
+				dhcpLeasesPath: filepath.Join(t.TempDir(), "missing-dhcpd_leases"),
+				runCommand: func(_ string, _ time.Duration, command string, args []string) (string, error) {
+					switch command {
+					case "plutil":
+						if args[0] == "-convert" {
+							if !binary || !reflect.DeepEqual(args, []string{"-convert", "xml1", "-o", "-", configPath}) {
+								t.Fatalf("unexpected plist conversion %v", args)
+							}
+							return config, nil
+						}
+						return testUtmBundleUUID, nil
+					case utmGuestAddressCommandPath:
+						return "10.20.0.42\n", nil
+					default:
+						t.Fatalf("unexpected command %q with cold neighbor cache", command)
+						return "", nil
+					}
+				},
+				primeARPCache: func(context.Context) ([]string, error) {
+					t.Fatal("unexpected ARP priming")
+					return nil, nil
+				},
+				dial: func(context.Context, string, string) (net.Conn, error) {
+					t.Fatal("unexpected service probe")
+					return nil, nil
+				},
+			})
+			if err != nil || got != "10.20.0.42" {
+				t.Fatalf("discovery = %q, %v, want 10.20.0.42", got, err)
 			}
 		})
 	}

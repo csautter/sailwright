@@ -51,6 +51,82 @@ func utmSharedBridgeNetworks(interfaces []utmHostInterface) []*net.IPNet {
 	return networks
 }
 
+// utmAttachedPrivateNetworks returns the private IPv4 networks of every active
+// host interface, which includes the physical network of a Bridged guest.
+func utmAttachedPrivateNetworks(interfaces []utmHostInterface) []*net.IPNet {
+	var networks []*net.IPNet
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		for _, addr := range iface.Addrs {
+			if network, ok := addr.(*net.IPNet); ok && isPrivateIPv4(network.IP) {
+				networks = append(networks, network)
+			}
+		}
+	}
+	return networks
+}
+
+// readUtmConfigXML reads config.plist and converts a binary plist to XML within
+// the discovery deadline, so structural readers never see binary content.
+func readUtmConfigXML(projectDir, configPath string, deadline time.Time, options utmIPv4DiscoveryOptions) ([]byte, error) {
+	content, err := options.readFile(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read UTM config %q: %w", configPath, err)
+	}
+	if !strings.HasPrefix(string(content), "bplist") {
+		return content, nil
+	}
+	timeout := clampDurationToRemaining(utmGuestAddressCommandTimeout, deadline.Sub(options.now()))
+	if timeout == 0 {
+		return nil, fmt.Errorf("failed to convert binary UTM config %q: %w", configPath, context.DeadlineExceeded)
+	}
+	output, err := options.runCommand(projectDir, timeout, "plutil", []string{"-convert", "xml1", "-o", "-", configPath})
+	if err != nil {
+		return nil, fmt.Errorf("failed to convert binary UTM config %q: %w", configPath, err)
+	}
+	return []byte(output), nil
+}
+
+// verifyUtmLeaseNeighbors splits hostname lease addresses into those owned by
+// the bundle MAC and those that are not. Addresses outside the ARP candidates
+// get a targeted neighbor refresh and lookup before they are trusted.
+func verifyUtmLeaseNeighbors(projectDir, macAddress string, leases, candidates []string, deadline time.Time, options utmIPv4DiscoveryOptions) (verified, rejected []string) {
+	for _, ip := range leases {
+		if slices.Contains(candidates, ip) || utmNeighborHasMAC(projectDir, ip, macAddress, deadline, options) {
+			verified = append(verified, ip)
+		} else {
+			rejected = append(rejected, ip)
+		}
+	}
+	return verified, rejected
+}
+
+func utmNeighborHasMAC(projectDir, ip, macAddress string, deadline time.Time, options utmIPv4DiscoveryOptions) bool {
+	// Any TCP SYN resolves the neighbor entry, whether or not the port answers.
+	dialTimeout := clampDurationToRemaining(options.candidateProbeTimeout, deadline.Sub(options.now()))
+	if dialTimeout == 0 {
+		return false
+	}
+	dialCtx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	conn, err := options.dial(dialCtx, "tcp4", net.JoinHostPort(ip, strconv.Itoa(utmIPv4ProbePort)))
+	cancel()
+	if err == nil && conn != nil {
+		_ = conn.Close()
+	}
+	timeout := clampDurationToRemaining(options.arpCommandTimer, deadline.Sub(options.now()))
+	if timeout == 0 {
+		return false
+	}
+	output, err := options.runCommand(projectDir, timeout, "arp", []string{"-n", ip})
+	if err != nil {
+		return false
+	}
+	owned, err := extractIPv4CandidatesForMacAddress(output, macAddress)
+	return err == nil && slices.Contains(owned, ip)
+}
+
 func inUtmSharedBridgeSubnet(address string, networks []*net.IPNet) bool {
 	ip := net.ParseIP(address).To4()
 	return ip != nil && slices.ContainsFunc(networks, func(network *net.IPNet) bool {

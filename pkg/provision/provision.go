@@ -1063,18 +1063,21 @@ func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMac
 		return "", err
 	}
 
-	content, err := options.readFile(configPath)
+	startTime := options.now()
+	deadline := startTime.Add(options.discoveryBudget)
+
+	content, err := readUtmConfigXML(projectDir, configPath, deadline, options)
 	if err != nil {
-		return "", fmt.Errorf("failed to read UTM config %q: %w", configPath, err)
+		return "", err
 	}
 
 	macAddress, err := extractUtmMacAddressFromConfig(string(content))
 	if err != nil {
 		return "", fmt.Errorf("failed to extract UTM MAC address from %q: %w", configPath, err)
 	}
-
-	startTime := options.now()
-	deadline := startTime.Add(options.discoveryBudget)
+	// An existing Bridged bundle is attached to a physical network rather than a
+	// UTM bridge, so its guest-reported address is validated against that network.
+	bridged := vm.Name != "" && alchemy_deploy.UtmConfigNetworkMode(content).Mode == "bridged"
 	var servicePort int
 	if options.waitForService {
 		servicePort, err = resolveUtmGuestServicePort(projectDir, vm)
@@ -1134,11 +1137,15 @@ func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMac
 		if vm.Name != "" {
 			interfaces, _ := options.listInterfaces()
 			networks = utmSharedBridgeNetworks(interfaces)
-			if len(networks) > 0 {
+			agentNetworks := networks
+			if bridged {
+				agentNetworks = utmAttachedPrivateNetworks(interfaces)
+			}
+			if len(agentNetworks) > 0 {
 				if uuid == "" {
 					uuid = readUtmBundleUUID(projectDir, configPath, deadline, options)
 				}
-				addresses := readUtmGuestAddresses(projectDir, uuid, networks, deadline, options)
+				addresses := readUtmGuestAddresses(projectDir, uuid, agentNetworks, deadline, options)
 				if len(addresses) > 0 {
 					primeNeeded = false
 					return resolveNamedCandidates(addresses, "addresses reported by the guest agent")
@@ -1167,14 +1174,22 @@ func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMac
 			matchingLeases, leaseNote := readUtmDHCPLeaseMatches(vm, candidates, func(ip string) bool {
 				return inUtmSharedBridgeSubnet(ip, networks)
 			}, options)
+			// A hostname lease is only a hint: a recreated VM with the same name can
+			// leave an unexpired lease for an address that now belongs to another
+			// machine. Accept it only when the bundle MAC owns that address.
+			verifiedLeases, rejectedLeases := verifyUtmLeaseNeighbors(projectDir, macAddress, matchingLeases, candidates, deadline, options)
+			if len(rejectedLeases) > 0 {
+				leaseNote = fmt.Sprintf("%s; lease address(es) [%s] not verified for MAC %q",
+					leaseNote, strings.Join(rejectedLeases, ", "), macAddress)
+			}
 			switch {
-			case len(matchingLeases) > 0 && options.waitForService:
+			case len(verifiedLeases) > 0 && options.waitForService:
 				primeNeeded = false
-				return resolveNamedCandidates(matchingLeases, leaseNote)
-			case len(matchingLeases) == 1:
-				return matchingLeases[0], false, nil
-			case len(candidates) > 0 || len(matchingLeases) > 0:
-				return resolveNamedCandidates(orderUtmProbeCandidates(matchingLeases, candidates), leaseNote)
+				return resolveNamedCandidates(orderUtmProbeCandidates(verifiedLeases, candidates), leaseNote)
+			case len(verifiedLeases) == 1:
+				return verifiedLeases[0], false, nil
+			case len(candidates) > 0 || len(verifiedLeases) > 0:
+				return resolveNamedCandidates(orderUtmProbeCandidates(verifiedLeases, candidates), leaseNote)
 			}
 		}
 		if lookupErr != nil {

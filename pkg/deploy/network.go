@@ -216,6 +216,10 @@ type plistNode struct {
 	Children []plistNode `xml:",any"`
 }
 
+// UtmConfigNetworkMode classifies the adapters of an XML UTM config.plist.
+// Invalid or incomplete configuration returns unknown.
+func UtmConfigNetworkMode(data []byte) NetworkMode { return utmNetworkMode(data) }
+
 func utmNetworkMode(data []byte) NetworkMode {
 	var plist plistNode
 	if xml.Unmarshal(data, &plist) != nil || plist.XMLName.Local != "plist" {
