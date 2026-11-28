@@ -9,6 +9,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	alchemy_build "github.com/csautter/dev-alchemy/pkg/build"
@@ -22,6 +23,61 @@ const (
 	utmGracefulStopTimeout      = 45 * time.Second
 	utmGracefulStopPollInterval = 2 * time.Second
 )
+
+// utmInspectionBudget bounds all UTM queries of one target inspection, so that
+// a slow UTM cannot consume the whole budget of a gateway listing or VM info
+// request (two minutes) before it reports anything.
+const utmInspectionBudget = 40 * time.Second
+
+// UtmListingQueryBudget bounds the UTM queries of one listing. Targets
+// inspected after it is spent report an inspection error (an unknown row).
+const UtmListingQueryBudget = 90 * time.Second
+
+var utmQueryNow = time.Now
+
+// utmQueryDeadline is the deadline of the innermost active query budget. The
+// CLI inspects targets sequentially; nested budgets only shorten it.
+var utmQueryDeadline struct {
+	sync.Mutex
+	at time.Time
+}
+
+// WithUtmQueryBudget runs fn with all UTM queries bounded by budget from now,
+// or by an earlier enclosing budget. Mutations are not affected.
+func WithUtmQueryBudget(budget time.Duration, fn func() error) error {
+	utmQueryDeadline.Lock()
+	previous := utmQueryDeadline.at
+	at := utmQueryNow().Add(budget)
+	if !previous.IsZero() && previous.Before(at) {
+		at = previous
+	}
+	utmQueryDeadline.at = at
+	utmQueryDeadline.Unlock()
+	defer func() {
+		utmQueryDeadline.Lock()
+		utmQueryDeadline.at = previous
+		utmQueryDeadline.Unlock()
+	}()
+	return fn()
+}
+
+// utmQueryTimeout clamps a query timeout to the active budget. ok is false
+// once the budget is spent.
+func utmQueryTimeout(desired time.Duration) (time.Duration, bool) {
+	utmQueryDeadline.Lock()
+	at := utmQueryDeadline.at
+	utmQueryDeadline.Unlock()
+	if at.IsZero() {
+		return desired, true
+	}
+	remaining := at.Sub(utmQueryNow())
+	if remaining <= 0 {
+		return 0, false
+	}
+	return min(desired, remaining), true
+}
+
+var errUtmQueryBudgetExhausted = fmt.Errorf("UTM inspection time budget exhausted: %w", context.DeadlineExceeded)
 
 var (
 	runUtmDeployCommandWithEnv = runCommandWithStreamingLogsWithEnv
@@ -215,7 +271,15 @@ func RunUtmStopOnMacOS(config alchemy_build.VirtualMachineConfig) error {
 	return nil
 }
 
-func inspectUtmStartTarget(config alchemy_build.VirtualMachineConfig) (StartTargetState, error) {
+func inspectUtmStartTarget(config alchemy_build.VirtualMachineConfig) (state StartTargetState, err error) {
+	err = WithUtmQueryBudget(utmInspectionBudget, func() error {
+		state, err = inspectUtmStartTargetWithinBudget(config)
+		return err
+	})
+	return state, err
+}
+
+func inspectUtmStartTargetWithinBudget(config alchemy_build.VirtualMachineConfig) (StartTargetState, error) {
 	vmPath, err := utmVirtualMachinePath(config)
 	if err != nil {
 		return StartTargetState{}, err
@@ -353,16 +417,24 @@ func runUtmAppleScriptQuery(lines []string) (string, error) {
 }
 
 // Each attempt allows time for a cold UTM launch. Three 15-second attempts and
-// two 250 ms backoffs give each query a 45.5-second timeout budget.
+// two 250 ms backoffs give each query a 45.5-second timeout budget. Within an
+// active query budget, attempts and backoffs are clamped to what remains.
 func runUtmAutomationQuery(args []string) (string, error) {
 	projectDir := alchemy_build.GetDirectoriesInstance().ProjectDir
 	for attempt := 1; ; attempt++ {
-		output, err := runUtmAutomationCommand(projectDir, utmQueryCommandTimeout, "osascript", args)
+		timeout, ok := utmQueryTimeout(utmQueryCommandTimeout)
+		if !ok {
+			return "", errUtmQueryBudgetExhausted
+		}
+		output, err := runUtmAutomationCommand(projectDir, timeout, "osascript", args)
 		if err == nil {
 			return output, nil
 		}
 		if attempt == utmQueryAttempts || !isTransientUtmQueryError(output, err) {
 			return "", fmt.Errorf("%w; output: %s", err, strings.TrimSpace(output))
+		}
+		if remaining, ok := utmQueryTimeout(utmQueryRetryInterval); !ok || remaining < utmQueryRetryInterval {
+			return "", fmt.Errorf("%w; last attempt: %w; output: %s", errUtmQueryBudgetExhausted, err, strings.TrimSpace(output))
 		}
 		sleepBeforeUtmQueryRetry(utmQueryRetryInterval)
 	}

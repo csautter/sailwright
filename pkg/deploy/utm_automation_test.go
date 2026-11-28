@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -80,4 +82,75 @@ func stubUtmAutomation(t *testing.T, run func(string, time.Duration, string, []s
 	oldRun, oldSleep := runUtmAutomationCommand, sleepBeforeUtmQueryRetry
 	t.Cleanup(func() { runUtmAutomationCommand, sleepBeforeUtmQueryRetry = oldRun, oldSleep })
 	runUtmAutomationCommand, sleepBeforeUtmQueryRetry = run, sleep
+}
+
+// Consecutive slow registration, path and status queries each time out once
+// before succeeding. Together they would take about 49 seconds; the shared
+// inspection budget stops the inspection at 40 seconds with an error that
+// listings report as an unknown row.
+func TestUtmInspectionSharesOneQueryBudget(t *testing.T) {
+	vm, bundle, _ := mockMacOSLifecycle(t)
+	writeMacFixture(t, filepath.Join(bundle, "config.plist"), newUtmID)
+	now := time.Unix(1_700_000_000, 0)
+	oldNow := utmQueryNow
+	t.Cleanup(func() { utmQueryNow = oldNow })
+	utmQueryNow = func() time.Time { return now }
+
+	var queries []string
+	slow := true
+	stubUtmAutomation(t, func(_ string, timeout time.Duration, _ string, args []string) (string, error) {
+		script := strings.Join(args, " ")
+		if timeout <= 0 || timeout > utmQueryCommandTimeout {
+			t.Fatalf("query timeout %s outside (0, %s]", timeout, utmQueryCommandTimeout)
+		}
+		if slow {
+			slow = false
+			now = now.Add(timeout)
+			return "", fmt.Errorf("command timed out: %w", context.DeadlineExceeded)
+		}
+		slow = true
+		now = now.Add(time.Second)
+		switch {
+		case strings.Contains(script, "every virtual machine whose name"):
+			queries = append(queries, "registrations")
+			return newUtmID + "\n", nil
+		case strings.Contains(script, "POSIX path of (file of virtual machine"):
+			queries = append(queries, "path")
+			return bundle + "\n", nil
+		case strings.Contains(script, "status of targetVM"):
+			queries = append(queries, "status")
+			return "started\n", nil
+		}
+		t.Fatalf("unexpected query %s", script)
+		return "", nil
+	}, func(d time.Duration) { now = now.Add(d) })
+
+	start := now
+	state, err := inspectUtmStartTarget(vm)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "budget exhausted") {
+		t.Fatalf("inspection = %+v, %v; want budget exhaustion", state, err)
+	}
+	if elapsed := now.Sub(start); elapsed > utmInspectionBudget {
+		t.Fatalf("inspection took %s, budget %s", elapsed, utmInspectionBudget)
+	}
+	if want := "registrations,path"; strings.Join(queries, ",") != want {
+		t.Fatalf("completed queries %v, want %s", queries, want)
+	}
+
+	// An enclosing listing budget that is already spent stops the next target
+	// before it queries UTM at all.
+	queries = nil
+	err = WithUtmQueryBudget(time.Second, func() error {
+		now = now.Add(2 * time.Second)
+		_, err := inspectUtmStartTarget(vm)
+		return err
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || len(queries) != 0 {
+		t.Fatalf("spent listing budget: %v after queries %v", err, queries)
+	}
+
+	// Without an active budget a later inspection is unaffected.
+	if _, err := inspectUtmStartTarget(vm); err != nil {
+		t.Fatalf("budget leaked into a later inspection: %v", err)
+	}
 }

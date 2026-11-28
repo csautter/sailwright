@@ -86,6 +86,23 @@ func printVirtualMachineCombinationsWithSecurity(
 	inspectSecurity vmListingSecurityInspector,
 	existsReporters ...vmExistsReporter,
 ) error {
+	// All UTM queries of one listing share a budget, so a slow UTM yields
+	// unknown rows instead of exceeding a caller's deadline for the listing.
+	return alchemy_deploy.WithUtmQueryBudget(alchemy_deploy.UtmListingQueryBudget, func() error {
+		return writeVirtualMachineCombinations(writer, title, emptyMessage, vms, headers, rowBuilder, inspectSecurity, existsReporters...)
+	})
+}
+
+func writeVirtualMachineCombinations(
+	writer io.Writer,
+	title string,
+	emptyMessage string,
+	vms []alchemy_build.VirtualMachineConfig,
+	headers []string,
+	rowBuilder vmTableRowBuilder,
+	inspectSecurity vmListingSecurityInspector,
+	existsReporters ...vmExistsReporter,
+) error {
 	if listOutputJSON {
 		return writeVirtualMachineCombinationJSON(writer, vms, headers, rowBuilder, inspectSecurity, existsReporters...)
 	}

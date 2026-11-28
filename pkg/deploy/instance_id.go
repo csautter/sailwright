@@ -130,8 +130,12 @@ func inspectUtmInstanceIDWithRunner(config alchemy_build.VirtualMachineConfig, r
 		}
 		return "", false, err
 	}
+	timeout, ok := utmQueryTimeout(instanceIDQueryTimeout)
+	if !ok {
+		return "", false, fmt.Errorf("read UTM bundle UUID: %w", errUtmQueryBudgetExhausted)
+	}
 	output, err := run(alchemy_build.GetDirectoriesInstance().ProjectDir,
-		instanceIDQueryTimeout, "plutil", []string{"-extract", "Information.UUID", "raw", "-o", "-", configPath})
+		timeout, "plutil", []string{"-extract", "Information.UUID", "raw", "-o", "-", configPath})
 	if err != nil {
 		return "", false, fmt.Errorf("read UTM bundle UUID: %w; output: %s", err, strings.TrimSpace(output))
 	}
