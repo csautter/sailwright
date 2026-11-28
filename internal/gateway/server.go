@@ -229,6 +229,7 @@ func (g *Gateway) ServeListener(ctx context.Context, listener net.Listener) erro
 // RefreshTargets asks the pinned binary for every `<command> list --json`.
 // The individual commands are not audited; one event records the refresh.
 func (g *Gateway) RefreshTargets(ctx context.Context) {
+	sequence := g.catalog.beginRefresh()
 	ctx = context.WithValue(ctx, quietInfoKey{}, true)
 	var failed []string
 	for _, command := range listCommands {
@@ -236,7 +237,7 @@ func (g *Gateway) RefreshTargets(ctx context.Context) {
 		if err != nil {
 			failed = append(failed, command)
 		}
-		g.catalog.Set(command, targets, err)
+		g.catalog.setRefresh(sequence, command, targets, err)
 	}
 	g.refreshPlaybooks()
 	event := AuditEvent{Event: "targets_refreshed", BinarySHA256: g.pinned.SHA256}

@@ -261,8 +261,9 @@ func (g *Gateway) toolListTargets(ctx context.Context, _ *mcp.CallToolRequest, i
 	if !containsString(listCommands, in.Command) {
 		return nil, ListTargetsOutput{}, fmt.Errorf("command must be one of %s", strings.Join(listCommands, ", "))
 	}
+	sequence := g.catalog.beginRefresh()
 	targets, err := g.listTargets(ctx, in.Command)
-	g.catalog.Set(in.Command, targets, err)
+	g.catalog.setRefresh(sequence, in.Command, targets, err)
 	g.refreshPlaybooks()
 	if err != nil {
 		return nil, ListTargetsOutput{}, err

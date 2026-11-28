@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
+	"sync/atomic"
 )
 
 // listCommands are the sailwright commands that offer `<command> list --json`.
@@ -35,28 +35,46 @@ type targetListing struct {
 // The gateway never imports sailwright internals, so the enums always match the
 // version under test.
 type TargetCatalog struct {
-	mu        sync.RWMutex
-	byCommand map[string][]Target
-	errors    map[string]string
-	refreshed time.Time
+	mu              sync.RWMutex
+	byCommand       map[string][]Target
+	errors          map[string]string
+	lastRefresh     map[string]uint64
+	refreshSequence atomic.Uint64
 }
 
 // NewTargetCatalog returns an empty catalog.
 func NewTargetCatalog() *TargetCatalog {
-	return &TargetCatalog{byCommand: map[string][]Target{}, errors: map[string]string{}}
+	return &TargetCatalog{
+		byCommand:   map[string][]Target{},
+		errors:      map[string]string{},
+		lastRefresh: map[string]uint64{},
+	}
 }
 
-// Set stores the listing for one command.
+func (c *TargetCatalog) beginRefresh() uint64 {
+	return c.refreshSequence.Add(1)
+}
+
+// Set applies a listing for one command immediately.
 func (c *TargetCatalog) Set(command string, targets []Target, listErr error) {
+	c.setRefresh(c.beginRefresh(), command, targets, listErr)
+}
+
+// setRefresh keeps the last successful listing and orders completed results by
+// when their refresh started, independently for each command.
+func (c *TargetCatalog) setRefresh(sequence uint64, command string, targets []Target, listErr error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.byCommand[command] = targets
+	if sequence <= c.lastRefresh[command] {
+		return
+	}
+	c.lastRefresh[command] = sequence
 	if listErr != nil {
 		c.errors[command] = listErr.Error()
 	} else {
+		c.byCommand[command] = targets
 		delete(c.errors, command)
 	}
-	c.refreshed = time.Now()
 }
 
 // Targets returns the cached targets for a command.
