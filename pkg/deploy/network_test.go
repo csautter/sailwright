@@ -481,11 +481,44 @@ func TestRunUtmDeployOnMacOSNetworkMode(t *testing.T) {
 		}
 	})
 
+	bundle, err := utmVirtualMachinePath(vm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(bundle, "config.plist")
+	renderMode := func(t *testing.T, mode string) {
+		t.Helper()
+		t.Cleanup(func() { _ = os.RemoveAll(bundle) })
+		if err := os.MkdirAll(bundle, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		plist := `<plist version="1.0"><dict><key>Network</key><array><dict><key>Mode</key><string>` + mode + `</string></dict></array></dict></plist>`
+		if err := os.WriteFile(configPath, []byte(plist), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("rendered mode that differs from the plan fails", func(t *testing.T) {
+		t.Setenv(UtmNetworkModeEnvVar, "shared")
+		runUtmDeployCommandWithEnv = func(_ string, _ time.Duration, _ string, _ []string, _ []string, _ string) error {
+			renderMode(t, "Bridged")
+			return nil
+		}
+		err := RunUtmDeployOnMacOS(vm)
+		if err == nil || !strings.Contains(err.Error(), "rendered network mode bridged") {
+			t.Fatalf("expected mode mismatch error, got %v", err)
+		}
+		if _, statErr := os.Stat(configPath); !os.IsNotExist(statErr) {
+			t.Fatalf("mismatched config.plist was kept: %v", statErr)
+		}
+	})
+
 	t.Run("bridged passes --network bridged", func(t *testing.T) {
 		t.Setenv(UtmNetworkModeEnvVar, "bridged")
 		var gotArgs []string
 		runUtmDeployCommandWithEnv = func(_ string, _ time.Duration, _ string, args []string, _ []string, _ string) error {
 			gotArgs = append([]string(nil), args...)
+			renderMode(t, "Bridged")
 			return nil
 		}
 		if err := RunUtmDeployOnMacOS(vm); err != nil {
@@ -502,6 +535,7 @@ func TestRunUtmDeployOnMacOSNetworkMode(t *testing.T) {
 		var gotArgs []string
 		runUtmDeployCommandWithEnv = func(_ string, _ time.Duration, _ string, args []string, _ []string, _ string) error {
 			gotArgs = append([]string(nil), args...)
+			renderMode(t, "Shared")
 			return nil
 		}
 		if err := RunUtmDeployOnMacOS(vm); err != nil {
@@ -635,5 +669,81 @@ func TestCreateUtmVmScriptNetworkModes(t *testing.T) {
 	invalidDir := t.TempDir()
 	if _, err := runScript(invalidDir, nil, "--network", "invalid"); err == nil {
 		t.Fatal("expected invalid --network to fail")
+	}
+
+	// Valid but differently formatted templates from a project-directory
+	// override: the override applies structurally to every adapter, and a
+	// template without a recognizable adapter Mode is refused.
+	scriptBody, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const header = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+`
+	for _, tc := range []struct {
+		name, template, request, wantMode string
+	}{
+		{
+			name:    "blank line between Mode key and value",
+			request: "shared", wantMode: "nat",
+			template: header + "<plist version=\"1.0\">\n<dict>\n\t<key>Network</key>\n\t<array>\n\t\t<dict>\n\t\t\t<key>MacAddress</key>\n\t\t\t<string>$MAC_ADDRESS</string>\n\t\t\t<key>Mode</key>\n\n\t\t\t<string>Bridged</string>\n\t\t</dict>\n\t</array>\n</dict>\n</plist>\n",
+		},
+		{
+			name:    "single-line document with two adapters",
+			request: "shared", wantMode: "nat",
+			template: header + `<plist version="1.0"><dict><key>Name</key><string>x</string><key>Network</key><array><dict><key>Mode</key><string>Bridged</string><key>PortForward</key><array/></dict><dict><key>Mode</key>  <string>Bridged</string></dict></array></dict></plist>`,
+		},
+		{
+			name:    "value split across lines",
+			request: "bridged", wantMode: "bridged",
+			template: header + "<plist version=\"1.0\"><dict><key>Network</key><array><dict><key>Mode</key><string>\nShared\n</string></dict></array></dict></plist>\n",
+		},
+		{
+			name:     "adapter without Mode is refused",
+			request:  "shared",
+			template: header + `<plist version="1.0"><dict><key>Network</key><array><dict><key>Hardware</key><string>virtio-net-pci</string></dict></array></dict></plist>`,
+		},
+		{
+			name:     "non-string Mode is refused",
+			request:  "shared",
+			template: header + `<plist version="1.0"><dict><key>Network</key><array><dict><key>Mode</key><integer>1</integer></dict></array></dict></plist>`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			overrideScript := filepath.Join(project, "deployments", "utm", "create-utm-vm.sh")
+			templatePath := filepath.Join(project, "deployments", "utm", "ubuntu-arm64", "config.plist")
+			if err := os.MkdirAll(filepath.Dir(templatePath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(overrideScript, scriptBody, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(templatePath, []byte(tc.template), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			utmDir := t.TempDir()
+			cmd := exec.Command("bash", overrideScript, "--arch", "arm64", "--os", "ubuntu-server", "--network", tc.request)
+			cmd.Env = append(os.Environ(), "PATH="+pathEnv, "DEV_ALCHEMY_CACHE_DIR="+cacheDir, "SAILWRIGHT_UTM_VM_DIR="+utmDir, UtmNetworkModeEnvVar+"=")
+			out, err := cmd.CombinedOutput()
+			bundleConfig := filepath.Join(utmDir, "ubuntu-server-arm64-dev-alchemy.utm", "config.plist")
+			rendered, readErr := os.ReadFile(bundleConfig)
+			if tc.wantMode == "" {
+				if err == nil || !strings.Contains(string(out), "Cannot set UTM network mode") {
+					t.Fatalf("expected a clean refusal, got %v\n%s", err, out)
+				}
+				if !os.IsNotExist(readErr) {
+					t.Fatalf("refused render published config.plist: %v", readErr)
+				}
+				return
+			}
+			if err != nil || readErr != nil {
+				t.Fatalf("create failed: %v %v\n%s", err, readErr, out)
+			}
+			if got := utmNetworkMode(rendered); got.Mode != tc.wantMode {
+				t.Fatalf("rendered mode %+v, want %s\n%s", got, tc.wantMode, rendered)
+			}
+		})
 	}
 }

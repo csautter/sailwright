@@ -60,6 +60,13 @@ func RunUtmDeployOnMacOS(config alchemy_build.VirtualMachineConfig) error {
 	if networkMode != "" {
 		args = append(args, "--network", strings.ToLower(networkMode))
 	}
+	bundlePath, err := utmVirtualMachinePath(config)
+	if err != nil {
+		return err
+	}
+	configPath := path.Join(bundlePath, "config.plist")
+	_, statErr := os.Stat(configPath)
+	renderingConfig := errors.Is(statErr, os.ErrNotExist)
 
 	if err := runUtmDeployCommandWithEnv(
 		projectDir,
@@ -70,6 +77,15 @@ func RunUtmDeployOnMacOS(config alchemy_build.VirtualMachineConfig) error {
 		fmt.Sprintf("%s:%s", vmName, config.Arch),
 	); err != nil {
 		return fmt.Errorf("UTM deploy failed for %s:%s: %w", vmName, config.Arch, err)
+	}
+	// The guard approved the planned mode; check the configuration the script
+	// rendered with the same parser before the bundle can be started.
+	if networkMode != "" && renderingConfig {
+		want := map[string]string{"Shared": "nat", "Bridged": "bridged"}[networkMode]
+		if got := InspectNetworkMode(config, false); got.Mode != want {
+			_ = os.Remove(configPath)
+			return fmt.Errorf("UTM deploy for %s:%s rendered network mode %s (%s) instead of %s; removed the config.plist", vmName, config.Arch, got.Mode, got.Detail, networkMode)
+		}
 	}
 	log.Printf("UTM deploy completed for %s:%s", vmName, config.Arch)
 	return nil

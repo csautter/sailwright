@@ -131,31 +131,82 @@ generate_uuid() {
 os_lower=$(echo "$os" | awk '{print tolower($0)}')
 os_lower_first_part=$(echo "$os_lower" | cut -d'-' -f1)
 
-apply_utm_network_mode() {
-	target_mode="$1"
-	awk -v mode="$target_mode" '
-		in_network && prev_mode_key {
-			sub(/<string>[^<]*<\/string>/, "<string>" mode "</string>")
-			prev_mode_key = 0
-		}
-		/<key>Network<\/key>/ { waiting_network_array = 1; print; next }
-		waiting_network_array && /<array>/ {
-			in_network = 1
-			waiting_network_array = 0
-			array_depth = 1
-			print
-			next
-		}
-		in_network {
-			if (/<array>/) { array_depth++ }
-			if (/<\/array>/) {
-				array_depth--
-				if (array_depth <= 0) { in_network = 0 }
+# utm_network_mode_awk rewrites (check=0) or verifies (check=1) the Mode of
+# every adapter in the top-level Network array. It scans the whole document by
+# tags, so whitespace and line breaks between elements do not matter. It exits
+# non-zero unless every adapter has exactly one string Mode (equal to the mode
+# when verifying), so a template it cannot interpret is refused.
+utm_network_mode_awk() {
+	awk -v mode="$1" -v check="$2" '
+		{ doc = doc $0 "\n" }
+		END {
+			rest = doc; out = ""; depth = 0; net_depth = -1; bad = 0
+			in_key = 0; key_text = ""; pending_key = ""; pending_depth = -1
+			adapters = 0; adapter_modes = 0; in_mode = 0; mode_text = ""
+			while (match(rest, /<[^>]*>/)) {
+				text = substr(rest, 1, RSTART - 1)
+				tag = substr(rest, RSTART, RLENGTH)
+				rest = substr(rest, RSTART + RLENGTH)
+				if (in_key) { key_text = key_text text }
+				if (in_mode) {
+					if (tag != "</string>") { bad = 1; mode_text = mode_text text tag; continue }
+					mode_text = mode_text text
+					if (check && mode_text != mode) { bad = 1 }
+					out = out mode tag
+					in_mode = 0; depth--
+					continue
+				}
+				out = out text
+				if (tag ~ /^<[?!]/) { out = out tag; continue }
+				if (tag ~ /^<\//) {
+					if (tag == "</key>" && in_key) {
+						in_key = 0; pending_key = key_text; pending_depth = depth
+					}
+					if (net_depth > 0 && depth == net_depth + 1 && tag == "</dict>") {
+						if (adapter_modes != 1) { bad = 1 }
+					}
+					if (depth == net_depth) { net_depth = -2 }
+					depth--
+					out = out tag
+					continue
+				}
+				self_closing = (tag ~ /\/>$/)
+				name = tag; sub(/^</, "", name); sub(/[[:space:]\/>].*$/, "", name)
+				element_depth = depth + 1
+				is_value = (pending_key != "" && element_depth == pending_depth && name != "key")
+				if (is_value && pending_key == "Network" && pending_depth == 3 && net_depth == -1) {
+					if (name == "array" && !self_closing) { net_depth = element_depth } else { bad = 1 }
+				}
+				if (net_depth > 0 && element_depth == net_depth + 1) {
+					if (name == "dict" && !self_closing) { adapters++; adapter_modes = 0 } else { bad = 1 }
+				}
+				if (is_value && pending_key == "Mode" && net_depth > 0 && pending_depth == net_depth + 2) {
+					adapter_modes++
+					if (name == "string" && !self_closing) {
+						out = out tag; depth++; in_mode = 1; mode_text = ""
+						pending_key = ""
+						continue
+					}
+					if (name == "string" && !check) { tag = "<string>" mode "</string>" } else { bad = 1 }
+				}
+				if (is_value) { pending_key = "" }
+				if (name == "key" && !self_closing) { in_key = 1; key_text = "" }
+				if (!self_closing) { depth++ }
+				out = out tag
 			}
-			if (array_depth == 1 && /<key>Mode<\/key>/) { prev_mode_key = 1 }
+			out = out rest
+			if (bad || in_mode || net_depth != -2 || adapters == 0) { exit 1 }
+			if (!check) { printf "%s", out }
 		}
-		{ print }
 	'
+}
+
+apply_utm_network_mode() {
+	utm_network_mode_awk "$1" 0
+}
+
+verify_utm_network_mode() {
+	utm_network_mode_awk "$1" 1
 }
 
 if [ ! -f "$utm_vm_dir/$vm_name.utm/config.plist" ]; then
@@ -171,8 +222,15 @@ if [ ! -f "$utm_vm_dir/$vm_name.utm/config.plist" ]; then
 		envsubst <"$project_root/deployments/utm/$os_lower_first_part-$arch/config.plist" >"$config_tmp"
 
 	if [ -n "$network_mode_plist" ]; then
-		apply_utm_network_mode "$network_mode_plist" <"$config_tmp" >"$utm_vm_dir/$vm_name.utm/config.plist"
+		rendered_tmp="$config_tmp.rendered"
+		if ! apply_utm_network_mode "$network_mode_plist" <"$config_tmp" >"$rendered_tmp" ||
+			! verify_utm_network_mode "$network_mode_plist" <"$rendered_tmp"; then
+			rm -f "$config_tmp" "$rendered_tmp"
+			echo "Cannot set UTM network mode $network_mode_plist: the config.plist template has no recognizable Network adapter Mode." >&2
+			exit 1
+		fi
 		rm -f "$config_tmp"
+		mv "$rendered_tmp" "$utm_vm_dir/$vm_name.utm/config.plist"
 	else
 		mv "$config_tmp" "$utm_vm_dir/$vm_name.utm/config.plist"
 	fi
