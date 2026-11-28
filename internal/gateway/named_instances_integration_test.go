@@ -255,3 +255,57 @@ func TestNamedDeletionObservedByListTargetsRevokesOwnership(t *testing.T) {
 		t.Fatalf("replacement was authorized: %v", err)
 	}
 }
+
+func TestNamedDiscoveryFailureKeepsCatalogAndFailsFreshListing(t *testing.T) {
+	h := gatewaytest.Start(t, gatewaytest.Options{GateForeignVMs: true})
+	session := h.Connect(t)
+	args := map[string]any{"os": "ubuntu", "type": "server", "arch": "amd64", "name": "work"}
+	var view gateway.JobView
+	mustCall(t, session, "vm_create", args, &view)
+	if got := waitJob(t, session, view.ID); got.State != gateway.JobSucceeded {
+		t.Fatal(got)
+	}
+	var listing gateway.ListTargetsOutput
+	mustCall(t, session, "list_targets", map[string]any{"command": "create"}, &listing)
+	if !listsName(listing.Targets, "work") {
+		t.Fatalf("seed listing lacks work: %+v", listing.Targets)
+	}
+
+	marker := filepath.Join(h.FakeStateDir, "named-discovery-failure")
+	if err := os.WriteFile(marker, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Defaults-only JSON with exit 0 must not pass as a fresh listing.
+	err := call(t, session, "list_targets", map[string]any{"command": "create"}, &listing)
+	if err == nil || !strings.Contains(err.Error(), "could not discover named VM instances") {
+		t.Fatalf("fresh listing accepted failed discovery: %v", err)
+	}
+	h.Gateway.RefreshTargets(context.Background())
+	var info gateway.GatewayInfo
+	mustCall(t, session, "gateway_info", map[string]any{}, &info)
+	if !strings.Contains(info.TargetErrors["create"], "could not discover named VM instances") {
+		t.Fatalf("refresh did not record the discovery error: %v", info.TargetErrors)
+	}
+	data, err := os.ReadFile(filepath.Join(h.StateDir, "owned_vms.json"))
+	if err != nil || !strings.Contains(string(data), "ubuntu/server/amd64/work") {
+		t.Fatalf("failed discovery reconciled ownership away: %s %v", data, err)
+	}
+
+	// Once discovery recovers, the retained name is listed again.
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	mustCall(t, session, "list_targets", map[string]any{"command": "create"}, &listing)
+	if !listsName(listing.Targets, "work") {
+		t.Fatalf("recovered listing lacks work: %+v", listing.Targets)
+	}
+}
+
+func listsName(targets []gateway.Target, name string) bool {
+	for _, target := range targets {
+		if target.Name == name {
+			return true
+		}
+	}
+	return false
+}

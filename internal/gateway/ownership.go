@@ -408,7 +408,7 @@ func (g *Gateway) namedDestroyTargetAbsent(ctx context.Context, target VMTarget)
 	defer cancel()
 	output, code, err := g.runInfo(ctx, []string{"destroy", "list", "--json"})
 	if err != nil || code != 0 || ctx.Err() != nil || len(output) >= maxInfoOutputBytes ||
-		strings.Contains(output, redactedMarker) || strings.Contains(output, "cannot discover named VM instances") {
+		strings.Contains(output, redactedMarker) || strings.Contains(output, namedDiscoveryFailedMarker) {
 		return false
 	}
 	// The CLI emits one JSON document after any diagnostics. A second document

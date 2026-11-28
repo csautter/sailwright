@@ -247,6 +247,10 @@ func (g *Gateway) RefreshTargets(ctx context.Context) {
 	_ = g.audit.Record(event)
 }
 
+// namedDiscoveryFailedMarker is the CLI warning printed when provider
+// enumeration of named VM instances fails but default rows are still listed.
+const namedDiscoveryFailedMarker = "cannot discover named VM instances"
+
 // quietInfoKey marks info commands whose audit line is replaced by a summary event.
 type quietInfoKey struct{}
 
@@ -273,6 +277,11 @@ func (g *Gateway) listTargets(ctx context.Context, command string) ([]Target, er
 	}
 	if code != 0 {
 		return nil, fmt.Errorf("`sailwright %s list --json` exited with %d: %s", command, code, errorSummary(output))
+	}
+	// The CLI still exits 0 with only default rows when named discovery fails.
+	// Accepting that would erase known names and ownership; keep the last listing.
+	if strings.Contains(output, namedDiscoveryFailedMarker) {
+		return nil, fmt.Errorf("`sailwright %s list --json` could not discover named VM instances; keeping the previous listing", command)
 	}
 	targets, err := ParseTargetListing([]byte(output))
 	if err != nil {

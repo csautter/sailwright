@@ -125,6 +125,12 @@ func main() {
 				return
 			}
 		}
+		if readState("named-discovery-failure") != "" {
+			// Like the real CLI: warn, list only the defaults and exit 0.
+			fmt.Fprintln(os.Stderr, "warning: cannot discover named VM instances: provider unavailable")
+			printListingOf(args[0], false)
+			return
+		}
 		printListing(args[0])
 		return
 	}
@@ -216,10 +222,15 @@ func printPlaybook(args []string) {
 	}
 }
 
-func printListing(command string) {
+func printListing(command string) { printListingOf(command, true) }
+
+func printListingOf(command string, includeNamed bool) {
 	targets := append([]target(nil), baseTargets...)
 	entries, _ := os.ReadDir(os.Getenv("FAKE_CLI_STATE"))
 	for _, entry := range entries {
+		if !includeNamed {
+			break
+		}
 		if state := readState(entry.Name()); state != "running" && state != "stopped" {
 			continue
 		}
