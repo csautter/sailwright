@@ -116,6 +116,15 @@ func main() {
 		return
 	}
 	if len(args) >= 2 && args[1] == "list" {
+		if args[0] == "destroy" {
+			if status := readState("destroy-list-exit"); status != "" {
+				os.Exit(1)
+			}
+			if response := readState("destroy-list-output"); response != "" {
+				fmt.Println(response)
+				return
+			}
+		}
 		printListing(args[0])
 		return
 	}
@@ -248,6 +257,13 @@ func printListing(command string) {
 		}
 		// Mirrors the columns of the real `start list` and `create list`.
 		targets[i].Fields = map[string]string{"state": state, "start": start, "create": create, "status": status}
+		if command == "destroy" {
+			if state == "missing" {
+				targets[i].Fields = map[string]string{"state": "missing", "destroy": "already absent"}
+			} else {
+				targets[i].Fields = map[string]string{"state": "exists", "destroy": "ready to destroy"}
+			}
+		}
 		if command == "create" {
 			exists := state != "missing"
 			targets[i].Exists = &exists

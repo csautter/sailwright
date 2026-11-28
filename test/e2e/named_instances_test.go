@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -217,6 +218,7 @@ func TestNamedVMInstances(t *testing.T) {
 	if err := job(ctx, "vm_destroy", "e2e-a"); err != nil {
 		t.Fatal(err)
 	}
+	touched = slices.DeleteFunc(touched, func(name string) bool { return name == "e2e-a" })
 	if ssh(infos["e2e-b"], "e2e-b", "hostname") != hostnames["e2e-b"] {
 		t.Fatal("destroying a changed b")
 	}

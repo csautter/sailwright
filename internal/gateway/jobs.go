@@ -251,6 +251,11 @@ func (m *JobManager) liveViewURL() string {
 
 // Submit starts a job unless another one is active.
 func (m *JobManager) Submit(spec JobSpec) (JobView, error) {
+	return m.submit(spec, "")
+}
+
+// An absent destroy target completes in history without starting a command.
+func (m *JobManager) submit(spec JobSpec, absentDestroyTarget string) (JobView, error) {
 	if spec.NeedsApproval && !m.approver.Enabled() {
 		return JobView{}, errors.New(errNoApprovalConsole)
 	}
@@ -278,6 +283,29 @@ func (m *JobManager) Submit(spec JobSpec) (JobView, error) {
 		output:   newOutputBuffer(m.outputLimit),
 		cancel:   cancel,
 		finished: make(chan struct{}),
+	}
+	if absentDestroyTarget != "" {
+		code := 0
+		if err := m.audit.Record(AuditEvent{
+			Event: "vm_destroy_noop", Peer: spec.Peer, Tool: spec.Tool, JobID: id,
+			Tier: spec.Tier, Argv: spec.Argv, Params: map[string]any{"target": absentDestroyTarget},
+			BinarySHA256: m.binarySHA, Decision: "absent", ExitCode: &code,
+		}); err != nil {
+			cancel()
+			m.mu.Unlock()
+			return JobView{}, fmt.Errorf("audit VM destroy no-op: %w", err)
+		}
+		j.view.State = JobSucceeded
+		j.view.ExitCode = &code
+		j.view.Finished = j.view.Created
+		_, _ = io.WriteString(j.output, "VM is already absent\n")
+		cancel()
+		close(j.finished)
+		m.jobs[id] = j
+		m.order = append(m.order, id)
+		m.trimHistoryLocked()
+		m.mu.Unlock()
+		return j.snapshotView(), nil
 	}
 	if spec.Snapshot != nil {
 		j.snapshotDir = spec.Snapshot.Dir

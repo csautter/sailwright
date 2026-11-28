@@ -323,19 +323,19 @@ func (r *CLIManagedVMResolver) Identify(ctx context.Context, osName, osType, arc
 		OS            string `json:"os"`
 		Type          string `json:"type"`
 		Arch          string `json:"arch"`
-		Exists        bool   `json:"exists"`
+		Exists        *bool  `json:"exists"`
 		InstanceID    string `json:"instance_id"`
 	}
-	if err := json.Unmarshal([]byte(lastJSONLine(output.String())), &value); err != nil || value.SchemaVersion != 1 {
+	if err := json.Unmarshal([]byte(lastJSONLine(output.String())), &value); err != nil || value.SchemaVersion != 1 || value.Exists == nil {
 		return VMIdentity{}, errors.New("invalid VM identity response")
 	}
 	if value.OS != osName || value.Type != osType || value.Arch != arch || value.Name != name {
 		return VMIdentity{}, fmt.Errorf("VM identity answered for %s/%s/%s", value.OS, value.Type, value.Arch)
 	}
-	if value.InstanceID != "" && !instanceIDPattern.MatchString(value.InstanceID) {
+	if value.InstanceID != "" && (!*value.Exists || !instanceIDPattern.MatchString(value.InstanceID)) {
 		return VMIdentity{}, errors.New("invalid VM instance id")
 	}
-	return VMIdentity{Exists: value.Exists, InstanceID: value.InstanceID}, nil
+	return VMIdentity{Exists: *value.Exists, InstanceID: value.InstanceID}, nil
 }
 
 // redact hides known secrets and bounds a CLI error for agent and console.

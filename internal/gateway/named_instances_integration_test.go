@@ -116,6 +116,114 @@ func TestGatewayInstanceBudgetAndNameValidation(t *testing.T) {
 	}
 }
 
+func TestDestroyNamedVMTwice(t *testing.T) {
+	h := gatewaytest.Start(t, gatewaytest.Options{GateForeignVMs: true})
+	session := h.Connect(t)
+	args := map[string]any{"os": "ubuntu", "type": "server", "arch": "amd64", "name": "work"}
+	for _, tool := range []string{"vm_create", "vm_destroy"} {
+		var view gateway.JobView
+		mustCall(t, session, tool, args, &view)
+		if got := waitJob(t, session, view.ID); got.State != gateway.JobSucceeded {
+			t.Fatalf("%s: %+v", tool, got)
+		}
+	}
+
+	before := len(h.Invocations(t))
+	var view gateway.JobView
+	mustCall(t, session, "vm_destroy", args, &view)
+	if view.State != gateway.JobSucceeded || view.Tier != "safe" || view.ExitCode == nil || *view.ExitCode != 0 {
+		t.Fatalf("second destroy: %+v", view)
+	}
+	if got := waitJob(t, session, view.ID); got.State != gateway.JobSucceeded {
+		t.Fatalf("no-op status: %+v", got)
+	}
+	queried := false
+	for _, inv := range h.Invocations(t)[before:] {
+		if len(inv.Argv) < 2 || inv.Argv[0] != "destroy" {
+			continue
+		}
+		if inv.Argv[1] != "list" {
+			t.Fatalf("no-op ran a destroy command: %v", inv.Argv)
+		}
+		queried = true
+	}
+	if !queried {
+		t.Fatal("second destroy did not query a fresh listing")
+	}
+
+	f, err := os.Open(filepath.Join(h.StateDir, "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	found := false
+	audit := json.NewDecoder(f)
+	for audit.More() {
+		var event gateway.AuditEvent
+		if err := audit.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Event == "vm_destroy_noop" && event.JobID == view.ID &&
+			event.Params["target"] == "ubuntu/server/amd64/work" && event.Decision == "absent" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no-op audit event missing")
+	}
+
+	// A later VM at this target still belongs to the operator.
+	if err := os.WriteFile(filepath.Join(h.FakeStateDir, "ubuntu-server-amd64-work"), []byte("stopped"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := call(t, session, "vm_destroy", args, nil); err == nil || !strings.Contains(err.Error(), "needs host approval") {
+		t.Fatalf("recreated VM did not require approval: %v", err)
+	}
+}
+
+func TestNamedDestroyNeedsApprovalWithoutConfirmedAbsence(t *testing.T) {
+	h := gatewaytest.Start(t, gatewaytest.Options{Approvals: true, GateForeignVMs: true})
+	session := h.Connect(t)
+	args := map[string]any{"os": "ubuntu", "type": "server", "arch": "amd64", "name": "work"}
+	const base = `{"os":"ubuntu","type":"server","arch":"amd64","engine":"qemu","fields":{"state":"missing","destroy":"already absent"}}`
+	const unknown = `{"os":"ubuntu","type":"server","arch":"amd64","engine":"qemu","name":"work","fields":{"state":"unknown","destroy":"unknown"}}`
+	const absent = `{"schema_version":2,"targets":[` + base + `]}`
+	for _, tc := range []struct {
+		name, file, value string
+	}{
+		{"foreign stopped VM", "ubuntu-server-amd64-work", "stopped"},
+		{"non-zero listing exit", "destroy-list-exit", "1"},
+		{"malformed listing", "destroy-list-output", `{"schema_version":2,"targets":[`},
+		{"failed named discovery", "destroy-list-output", "warning: cannot discover named VM instances: provider unavailable\n" + absent},
+		{"multiple documents", "destroy-list-output", absent + "\n" + absent},
+		{"unknown target", "destroy-list-output", `{"schema_version":2,"targets":[` + base + "," + unknown + `]}`},
+		{"duplicate base", "destroy-list-output", `{"schema_version":2,"targets":[` + base + "," + base + `]}`},
+		{"UTM registration may be unlisted", "destroy-list-output", `{"schema_version":2,"targets":[` + strings.Replace(base, "qemu", "utm", 1) + `]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(h.FakeStateDir, tc.file)
+			if err := os.WriteFile(file, []byte(tc.value), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Remove(file); err != nil {
+					t.Error(err)
+				}
+			})
+			var view gateway.JobView
+			mustCall(t, session, "vm_destroy", args, &view)
+			if view.State != gateway.JobPendingApproval || view.Tier != "approval" ||
+				len(view.Risk) != 1 || view.Risk[0] != "VM_NOT_CREATED_BY_GATEWAY" {
+				t.Fatalf("expected foreign-VM approval: %+v", view)
+			}
+			h.Deny(t, view.ID)
+			if got := waitJob(t, session, view.ID); got.State != gateway.JobDenied {
+				t.Fatalf("denied destroy: %+v", got)
+			}
+		})
+	}
+}
+
 func TestNamedDeletionObservedByListTargetsRevokesOwnership(t *testing.T) {
 	h := gatewaytest.Start(t, gatewaytest.Options{GateForeignVMs: true})
 	session := h.Connect(t)

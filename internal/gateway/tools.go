@@ -292,19 +292,19 @@ func (g *Gateway) toolCommandHelp(ctx context.Context, _ *mcp.CallToolRequest, i
 	return nil, HelpOutput{Text: output}, nil
 }
 
-func (g *Gateway) toolBuild(_ context.Context, req *mcp.CallToolRequest, in buildInput) (*mcp.CallToolResult, JobView, error) {
+func (g *Gateway) toolBuild(ctx context.Context, req *mcp.CallToolRequest, in buildInput) (*mcp.CallToolResult, JobView, error) {
 	op := Operation{Kind: OpBuild, OS: in.OS, Type: in.Type, Arch: in.Arch, Engine: in.Engine, Headless: in.Headless, Verbose: in.Verbose, NoCache: in.NoCache, Verbosity: -1}
-	return g.submitSafe("vm_build", op, req, structParams(in))
+	return g.submitSafe(ctx, "vm_build", op, req, structParams(in))
 }
 
 func (g *Gateway) vmTool(kind OpKind) func(context.Context, *mcp.CallToolRequest, vmTargetInput) (*mcp.CallToolResult, JobView, error) {
-	return func(_ context.Context, req *mcp.CallToolRequest, in vmTargetInput) (*mcp.CallToolResult, JobView, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in vmTargetInput) (*mcp.CallToolResult, JobView, error) {
 		op := Operation{Kind: kind, Name: in.Name, OS: in.OS, Type: in.Type, Arch: in.Arch, Verbosity: -1}
-		return g.submitSafe("vm_"+string(kind), op, req, structParams(in))
+		return g.submitSafe(ctx, "vm_"+string(kind), op, req, structParams(in))
 	}
 }
 
-func (g *Gateway) toolProvision(_ context.Context, req *mcp.CallToolRequest, in provisionInput) (*mcp.CallToolResult, JobView, error) {
+func (g *Gateway) toolProvision(ctx context.Context, req *mcp.CallToolRequest, in provisionInput) (*mcp.CallToolResult, JobView, error) {
 	verbosity := -1
 	if in.Verbosity != nil {
 		verbosity = *in.Verbosity
@@ -313,12 +313,12 @@ func (g *Gateway) toolProvision(_ context.Context, req *mcp.CallToolRequest, in 
 		}
 	}
 	op := Operation{Kind: OpProvision, Name: in.Name, OS: in.OS, Type: in.Type, Arch: in.Arch, Check: in.Check, Verbosity: verbosity, Playbook: in.Playbook}
-	return g.submitSafe("vm_provision", op, req, structParams(in))
+	return g.submitSafe(ctx, "vm_provision", op, req, structParams(in))
 }
 
-func (g *Gateway) toolPull(_ context.Context, req *mcp.CallToolRequest, in pullInput) (*mcp.CallToolResult, JobView, error) {
+func (g *Gateway) toolPull(ctx context.Context, req *mcp.CallToolRequest, in pullInput) (*mcp.CallToolResult, JobView, error) {
 	op := Operation{Kind: OpPull, Ref: in.Ref, OS: in.OS, Type: in.Type, Arch: in.Arch, Engine: in.Engine, Verbosity: -1}
-	return g.submitSafe("artifact_pull", op, req, structParams(in))
+	return g.submitSafe(ctx, "artifact_pull", op, req, structParams(in))
 }
 
 func (g *Gateway) toolProvisionLocal(_ context.Context, req *mcp.CallToolRequest, in provisionLocalInput) (*mcp.CallToolResult, JobView, error) {
@@ -353,7 +353,7 @@ func (g *Gateway) toolInstall(_ context.Context, req *mcp.CallToolRequest, in in
 	return g.submitApproval("install", argv, g.dirs.Work, nil, "install changes host packages", in.Reason, false, req, structParams(in))
 }
 
-func (g *Gateway) toolRunCLI(_ context.Context, req *mcp.CallToolRequest, in runCLIInput) (*mcp.CallToolResult, JobView, error) {
+func (g *Gateway) toolRunCLI(ctx context.Context, req *mcp.CallToolRequest, in runCLIInput) (*mcp.CallToolResult, JobView, error) {
 	if err := validateRawArgs(in.Args); err != nil {
 		return nil, JobView{}, err
 	}
@@ -364,7 +364,7 @@ func (g *Gateway) toolRunCLI(_ context.Context, req *mcp.CallToolRequest, in run
 
 	op, notSafe := ParseSafe(in.Args, g.grammar())
 	if notSafe == nil {
-		return g.submitSafe("run_cli", op, req, params)
+		return g.submitSafe(ctx, "run_cli", op, req, params)
 	}
 
 	if active := g.jobs.Active(); active != "" {
@@ -481,7 +481,7 @@ func (g *Gateway) toolJobScreenshot(_ context.Context, _ *mcp.CallToolRequest, i
 
 // ---- submission helpers ----
 
-func (g *Gateway) submitSafe(tool string, op Operation, req *mcp.CallToolRequest, params map[string]any) (*mcp.CallToolResult, JobView, error) {
+func (g *Gateway) submitSafe(ctx context.Context, tool string, op Operation, req *mcp.CallToolRequest, params map[string]any) (*mcp.CallToolResult, JobView, error) {
 	grammar := g.grammar()
 	if err := op.Validate(grammar); err != nil {
 		return nil, JobView{}, err
@@ -524,6 +524,10 @@ func (g *Gateway) submitSafe(tool string, op Operation, req *mcp.CallToolRequest
 			NotSafe: fmt.Sprintf("VM %s was not created by this gateway and may be your own", key),
 		}
 		if !g.ownership.allowed(key) {
+			if op.Kind == OpDestroy && target.Name != "" && g.namedDestroyTargetAbsent(ctx, target) {
+				view, err := g.jobs.submit(spec, key)
+				return nil, view, err
+			}
 			// A VM the gateway did not create, possibly the operator's: ask first.
 			spec.Tier, spec.NeedsApproval = tierApproval, true
 			spec.Risk, spec.NotSafe = foreign.Risk, foreign.NotSafe

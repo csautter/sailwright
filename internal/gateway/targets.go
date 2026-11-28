@@ -153,24 +153,29 @@ func ParseTargetListing(output []byte) ([]Target, error) {
 		if !bytes.HasPrefix(line, []byte(`{"schema_version"`)) {
 			continue
 		}
-		var listing targetListing
-		if err := json.Unmarshal(line, &listing); err != nil {
-			return nil, fmt.Errorf("decode listing: %w", err)
-		}
-		if listing.SchemaVersion != 1 && listing.SchemaVersion != 2 {
-			return nil, fmt.Errorf("unsupported listing schema_version %d", listing.SchemaVersion)
-		}
-		for _, target := range listing.Targets {
-			if err := validateInstanceName(target.Name); err != nil {
-				return nil, err
-			}
-			for _, value := range []string{target.OS, target.Type, target.Arch, target.Engine} {
-				if value != "" && !identifierPattern.MatchString(value) {
-					return nil, fmt.Errorf("listing contains an invalid identifier %q", value)
-				}
-			}
-		}
-		return listing.Targets, nil
+		listing, err := parseTargetListingDocument(line)
+		return listing.Targets, err
 	}
 	return nil, errors.New("no JSON listing found in output; is the pinned sailwright binary new enough to support `list --json`?")
+}
+
+func parseTargetListingDocument(document []byte) (targetListing, error) {
+	var listing targetListing
+	if err := json.Unmarshal(document, &listing); err != nil {
+		return targetListing{}, fmt.Errorf("decode listing: %w", err)
+	}
+	if listing.SchemaVersion != 1 && listing.SchemaVersion != 2 {
+		return targetListing{}, fmt.Errorf("unsupported listing schema_version %d", listing.SchemaVersion)
+	}
+	for _, target := range listing.Targets {
+		if err := validateInstanceName(target.Name); err != nil {
+			return targetListing{}, err
+		}
+		for _, value := range []string{target.OS, target.Type, target.Arch, target.Engine} {
+			if value != "" && !identifierPattern.MatchString(value) {
+				return targetListing{}, fmt.Errorf("listing contains an invalid identifier %q", value)
+			}
+		}
+	}
+	return listing, nil
 }
