@@ -59,7 +59,8 @@ func DiscoverLibvirtAddress(project string, vm alchemy_build.VirtualMachineConfi
 	return discoverLinuxLibvirtVMIPv4(project, vm)
 }
 
-// DiscoverUTMAddress finds the managed guest by its configured MAC address.
+// DiscoverUTMAddress uses the guest agent for named guests, with DHCP and ARP
+// discovery when the agent cannot provide an address.
 func DiscoverUTMAddress(project string, vm alchemy_build.VirtualMachineConfig) (string, error) {
 	return discoverUtmVMIPv4(project, vm)
 }

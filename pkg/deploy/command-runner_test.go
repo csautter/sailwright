@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -64,6 +65,20 @@ func TestRunCommandWithStreamingLogs_DoesNotLogScannerErrorOnFailure(t *testing.
 	}
 }
 
+func TestRunCommandWithCombinedOutput_PropagatesDeadlineExceeded(t *testing.T) {
+	t.Setenv("GO_WANT_HELPER_PROCESS", "1")
+
+	_, err := runCommandWithCombinedOutput(
+		t.TempDir(),
+		100*time.Millisecond,
+		os.Args[0],
+		[]string{"-test.run=^TestCommandRunnerHelperProcess$", "--", "sleep"},
+	)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded in command error, got %v", err)
+	}
+}
+
 func TestCommandRunnerHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
 		return
@@ -76,14 +91,18 @@ func TestCommandRunnerHelperProcess(t *testing.T) {
 			break
 		}
 	}
-	if separatorIndex < 0 || len(os.Args) <= separatorIndex+2 {
-		fmt.Fprintln(os.Stderr, "helper process missing action/exit code")
+	if separatorIndex < 0 || len(os.Args) <= separatorIndex+1 {
+		fmt.Fprintln(os.Stderr, "helper process missing action")
 		os.Exit(2)
 	}
 
 	action := os.Args[separatorIndex+1]
 	switch action {
 	case "emit-and-fail":
+		if len(os.Args) <= separatorIndex+2 {
+			fmt.Fprintln(os.Stderr, "helper process missing exit code")
+			os.Exit(2)
+		}
 		exitCode, err := strconv.Atoi(os.Args[separatorIndex+2])
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "invalid exit code: %v\n", err)
@@ -92,6 +111,8 @@ func TestCommandRunnerHelperProcess(t *testing.T) {
 		fmt.Fprintln(os.Stdout, "helper stdout line")
 		fmt.Fprintln(os.Stderr, "helper stderr line")
 		os.Exit(exitCode)
+	case "sleep":
+		time.Sleep(5 * time.Second)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown helper action: %s\n", action)
 		os.Exit(2)

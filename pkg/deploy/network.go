@@ -1,8 +1,11 @@
 package deploy
 
 import (
+	"bytes"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -11,6 +14,26 @@ import (
 
 	alchemy_build "github.com/csautter/dev-alchemy/pkg/build"
 )
+
+// UtmNetworkModeEnvVar selects the network mode for newly created UTM VMs.
+// Unset or "shared" uses Shared (NAT); "bridged" explicitly opts into Bridged (LAN)
+// networking and remains subject to the guest-security guard.
+const UtmNetworkModeEnvVar = "SAILWRIGHT_UTM_NETWORK_MODE"
+
+func resolveUtmNetworkModeOverride() (string, error) {
+	raw := strings.TrimSpace(os.Getenv(UtmNetworkModeEnvVar))
+	if raw == "" {
+		return "", nil
+	}
+	switch strings.ToLower(raw) {
+	case "shared":
+		return "Shared", nil
+	case "bridged":
+		return "Bridged", nil
+	default:
+		return "", fmt.Errorf("invalid %s=%q: allowed values are \"shared\" or \"bridged\"", UtmNetworkModeEnvVar, raw)
+	}
+}
 
 // NetworkMode describes exposure, rather than promising a particular firewall configuration.
 // Host-only networks are classified as nat because they do not expose the guest to the LAN.
@@ -33,7 +56,13 @@ func InspectNetworkMode(vm alchemy_build.VirtualMachineConfig, creating bool) Ne
 	switch vm.VirtualizationEngine {
 	case alchemy_build.VirtualizationEngineUtm:
 		var file string
+		var override string
 		if creating {
+			var err error
+			override, err = resolveUtmNetworkModeOverride()
+			if err != nil {
+				return unknownNetwork(err.Error())
+			}
 			osName := strings.Split(vm.OS, "-")[0]
 			file = filepath.Join(project, "deployments", "utm", osName+"-"+vm.Arch, "config.plist")
 		} else {
@@ -49,13 +78,27 @@ func InspectNetworkMode(vm alchemy_build.VirtualMachineConfig, creating bool) Ne
 			return unknownNetwork("UTM configuration unavailable")
 		}
 		if strings.HasPrefix(string(data), "bplist") {
-			output, err := run("plutil", "-convert", "xml1", "-o", "-", file)
+			timeout, ok := utmQueryTimeout(utmQueryCommandTimeout)
+			if !ok {
+				return unknownNetwork(errUtmQueryBudgetExhausted.Error())
+			}
+			output, err := runNetworkCommand(project, timeout, "plutil", []string{"-convert", "xml1", "-o", "-", file})
 			if err != nil {
 				return unknownNetwork("UTM plist conversion failed")
 			}
 			data = []byte(output)
 		}
-		return utmNetworkMode(data)
+		mode := utmNetworkMode(data)
+		if creating && override != "" {
+			if mode.Mode == "unknown" {
+				return mode
+			}
+			if override == "Bridged" {
+				return NetworkMode{"bridged", "UTM Bridged (" + UtmNetworkModeEnvVar + ")"}
+			}
+			return NetworkMode{"nat", "UTM Shared (" + UtmNetworkModeEnvVar + ")"}
+		}
+		return mode
 	case alchemy_build.VirtualizationEngineHyperv:
 		var command string
 		if creating {
@@ -179,24 +222,72 @@ type plistNode struct {
 	Children []plistNode `xml:",any"`
 }
 
+// UtmConfigNetworkMode classifies the adapters of an XML UTM config.plist.
+// Invalid or incomplete configuration returns unknown.
+func UtmConfigNetworkMode(data []byte) NetworkMode { return utmNetworkMode(data) }
+
 func utmNetworkMode(data []byte) NetworkMode {
-	var plist plistNode
-	if xml.Unmarshal(data, &plist) != nil || plist.XMLName.Local != "plist" {
-		return unknownNetwork("invalid UTM plist")
+	var modes []NetworkMode
+	for _, adapter := range utmNetworkAdapters(data) {
+		modes = append(modes, utmAdapterNetworkMode(adapter))
 	}
-	for _, dict := range plist.Children {
-		for i, key := range dict.Children {
-			if key.XMLName.Local != "key" || key.Text != "Network" || i+1 >= len(dict.Children) {
-				continue
-			}
-			modes := []NetworkMode{}
-			for _, adapter := range dict.Children[i+1].Children {
-				modes = append(modes, utmAdapterNetworkMode(adapter))
-			}
-			return combineNetworkModes(modes)
+	return combineNetworkModes(modes)
+}
+
+// UtmConfigBridgeInterfaces returns the host interfaces selected by Bridged
+// adapters. An empty interface name represents UTM's automatic selection.
+func UtmConfigBridgeInterfaces(data []byte) []string {
+	var interfaces []string
+	for _, adapter := range utmNetworkAdapters(data) {
+		values, valid := plistDictionary(adapter)
+		mode := values["Mode"]
+		if !valid || mode.XMLName.Local != "string" || len(mode.Children) != 0 || mode.Text != "Bridged" {
+			continue
+		}
+		if name, explicit := values["BridgeInterface"]; !explicit || (name.XMLName.Local == "string" && len(name.Children) == 0) {
+			interfaces = append(interfaces, name.Text)
 		}
 	}
-	return unknownNetwork("UTM network configuration unavailable")
+	return interfaces
+}
+
+func utmNetworkAdapters(data []byte) []plistNode {
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	var plist plistNode
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil
+		}
+		switch token := token.(type) {
+		case xml.StartElement:
+			if plist.XMLName.Local != "" || token.Name != (xml.Name{Local: "plist"}) || decoder.DecodeElement(&plist, &token) != nil {
+				return nil
+			}
+		case xml.Comment:
+		case xml.ProcInst, xml.Directive:
+			if plist.XMLName.Local != "" {
+				return nil
+			}
+		case xml.CharData:
+			if len(bytes.TrimSpace(token)) != 0 {
+				return nil
+			}
+		default:
+			return nil
+		}
+	}
+	if len(plist.Children) != 1 {
+		return nil
+	}
+	values, valid := plistDictionary(plist.Children[0])
+	if !valid || values["Network"].XMLName.Local != "array" {
+		return nil
+	}
+	return values["Network"].Children
 }
 
 // plistDictionary rejects duplicate keys and malformed dictionaries so ambiguous
@@ -208,7 +299,7 @@ func plistDictionary(node plistNode) (map[string]plistNode, bool) {
 	values := make(map[string]plistNode, len(node.Children)/2)
 	for i := 0; i < len(node.Children); i += 2 {
 		key := node.Children[i]
-		if key.XMLName.Local != "key" {
+		if key.XMLName.Local != "key" || len(key.Children) != 0 {
 			return nil, false
 		}
 		if _, duplicate := values[key.Text]; duplicate {
@@ -221,7 +312,7 @@ func plistDictionary(node plistNode) (map[string]plistNode, bool) {
 
 func utmAdapterNetworkMode(adapter plistNode) NetworkMode {
 	values, valid := plistDictionary(adapter)
-	if !valid || values["Mode"].XMLName.Local != "string" {
+	if !valid || values["Mode"].XMLName.Local != "string" || len(values["Mode"].Children) != 0 {
 		return unknownNetwork("UTM adapter mode unavailable")
 	}
 	value := values["Mode"].Text

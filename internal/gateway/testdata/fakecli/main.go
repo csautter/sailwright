@@ -77,7 +77,15 @@ func main() {
 		if delay, err := time.ParseDuration(readState("identity-delay")); err == nil {
 			time.Sleep(delay)
 		}
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"schema_version": 1, "name": targetName(args), "os": args[2], "type": typ, "arch": arch, "engine": "qemu", "exists": readState(id) != "", "instance_id": readState(id + ".instance")})
+		if readState("identity-exit") != "" {
+			fmt.Fprintln(os.Stderr, "Error: identity inspection failed")
+			os.Exit(1)
+		}
+		engine := "qemu"
+		if override := readState("identity-engine"); override != "" {
+			engine = override
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"schema_version": 1, "name": targetName(args), "os": args[2], "type": typ, "arch": arch, "engine": engine, "exists": readState(id) != "", "instance_id": readState(id + ".instance")})
 		return
 	}
 	if len(args) > 2 && args[0] == "vm" && args[1] == "info" {
@@ -116,6 +124,21 @@ func main() {
 		return
 	}
 	if len(args) >= 2 && args[1] == "list" {
+		if args[0] == "destroy" {
+			if status := readState("destroy-list-exit"); status != "" {
+				os.Exit(1)
+			}
+			if response := readState("destroy-list-output"); response != "" {
+				fmt.Println(response)
+				return
+			}
+		}
+		if readState("named-discovery-failure") != "" {
+			// Like the real CLI: warn, list only the defaults and exit 0.
+			fmt.Fprintln(os.Stderr, "warning: cannot discover named VM instances: provider unavailable")
+			printListingOf(args[0], false)
+			return
+		}
 		printListing(args[0])
 		return
 	}
@@ -207,10 +230,15 @@ func printPlaybook(args []string) {
 	}
 }
 
-func printListing(command string) {
+func printListing(command string) { printListingOf(command, true) }
+
+func printListingOf(command string, includeNamed bool) {
 	targets := append([]target(nil), baseTargets...)
 	entries, _ := os.ReadDir(os.Getenv("FAKE_CLI_STATE"))
 	for _, entry := range entries {
+		if !includeNamed {
+			break
+		}
 		if state := readState(entry.Name()); state != "running" && state != "stopped" {
 			continue
 		}
@@ -248,6 +276,13 @@ func printListing(command string) {
 		}
 		// Mirrors the columns of the real `start list` and `create list`.
 		targets[i].Fields = map[string]string{"state": state, "start": start, "create": create, "status": status}
+		if command == "destroy" {
+			if state == "missing" {
+				targets[i].Fields = map[string]string{"state": "missing", "destroy": "already absent"}
+			} else {
+				targets[i].Fields = map[string]string{"state": "exists", "destroy": "ready to destroy"}
+			}
+		}
 		if command == "create" {
 			exists := state != "missing"
 			targets[i].Exists = &exists

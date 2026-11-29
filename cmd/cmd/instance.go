@@ -2,11 +2,11 @@ package cmd
 
 import (
 	"fmt"
-	provision "github.com/csautter/dev-alchemy/pkg/provision"
 	"os"
 
 	build "github.com/csautter/dev-alchemy/pkg/build"
 	deploy "github.com/csautter/dev-alchemy/pkg/deploy"
+	provision "github.com/csautter/dev-alchemy/pkg/provision"
 	"github.com/spf13/cobra"
 )
 
@@ -64,8 +64,14 @@ func configureNamedGuest(vm build.VirtualMachineConfig) error {
 	if err := deploy.ConfigureNamedGuestHostname(vm); err != nil {
 		return err
 	}
-	if vm.Name != "" && vm.VirtualizationEngine == build.VirtualizationEngineTart {
+	if vm.Name == "" {
+		return nil
+	}
+	switch vm.VirtualizationEngine {
+	case build.VirtualizationEngineTart:
 		return provision.ConfigureTartInstanceHostname(vm)
+	case build.VirtualizationEngineUtm:
+		return provision.WaitForNamedUtmGuestAddress(vm)
 	}
 	return nil
 }

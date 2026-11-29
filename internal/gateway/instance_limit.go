@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"fmt"
-	"strings"
 )
 
 // reserveInstance counts provider-visible VMs and in-flight creates. Including
@@ -22,10 +21,13 @@ func (g *Gateway) reserveInstance(ctx context.Context, target VMTarget) (func(),
 	if code != 0 {
 		return nil, fmt.Errorf("cannot check VM instance budget: create list exited %d", code)
 	}
-	if strings.Contains(output, "cannot discover named VM instances") {
+	if output.namedDiscoveryFailed {
 		return nil, fmt.Errorf("cannot check VM instance budget: provider discovery failed")
 	}
-	targets, err := ParseTargetListing([]byte(output))
+	if output.truncated {
+		return nil, fmt.Errorf("cannot check VM instance budget: create list exceeded the output limit")
+	}
+	targets, err := ParseTargetListing([]byte(output.text))
 	if err != nil {
 		return nil, err
 	}

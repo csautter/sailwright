@@ -38,7 +38,8 @@ func printAvailableStopCombinations() error {
 		func(vm alchemy_build.VirtualMachineConfig) ([]string, error) {
 			state, err := inspectStopTarget(vm)
 			if err != nil {
-				return nil, fmt.Errorf("failed to inspect stop target for OS=%s, type=%s, arch=%s: %w", vm.OS, vm.UbuntuType, vm.Arch, err)
+				warnListingInspection("stop", vm, err)
+				return []string{vm.OS, displayVirtualMachineType(vm), vm.Arch, "unknown", "unknown"}, nil
 			}
 
 			stopState := "ready to stop"

@@ -78,7 +78,14 @@ The agent, and everything it reads, is treated as untrusted.
   directory) are open to the agent without asking. For any other VM,
   `vm_start`, `vm_stop`, `vm_destroy` and `vm_provision` become approval jobs,
   tunnels are refused, and `vm_info` shows an access request on the gateway
-  terminal. Approving that request opens the VM (credentials, tunnels and
+  terminal. For a named VM, `vm_destroy` succeeds without approval when a fresh
+  check confirms the instance is absent. It records a `vm_destroy_noop` audit
+  event and skips the destroy command. Failed or inconclusive checks still
+  require approval. A missing UTM listing row is inconclusive because a
+  registration can survive removal of its bundle. A missing QEMU/libvirt row
+  is inconclusive too, because the listing names libvirt domains while destroy
+  also removes a leftover managed disk.
+  Approving a `vm_info` access request opens the VM (credentials, tunnels and
   lifecycle jobs) to the agent until the gateway stops or the VM is
   destroyed. A gateway `create` that fails after deployment began still counts
   as the gateway's, so the agent can destroy what it left behind; a `create`
@@ -87,10 +94,10 @@ The agent, and everything it reads, is treated as untrusted.
   On libvirt, Hyper-V, UTM and Tart, records and grants also name the instance
   id (`sailwright vm identity`). A VM you destroy and recreate under the same
   name is a new instance, so `vm_info`, tunnels and lifecycle jobs treat it as
-  yours even before the next target listing. Lifecycle jobs check the instance
-  right before their command runs, not when the agent calls the tool: a Hyper-V
-  query can take a minute, so the call returns a running job at once, and the
-  job turns into an approval job if the instance changed. UTM uses the UUID in the managed bundle's
+  yours even before the next target listing. Lifecycle jobs for previously
+  authorized VMs return a running job immediately. The job checks the instance
+  right before its command runs and asks for approval if the instance changed.
+  A Hyper-V query can take a minute. UTM uses the UUID in the managed bundle's
   `Information.UUID`; start/stop address that registered UUID. Create prepares
   the bundle without launching UTM or requiring macOS Automation consent. Start
   repairs stale registrations at the managed bundle path, preserving the new
@@ -651,7 +658,8 @@ Addresses of containers or other interfaces inside the guest are ignored. If
 the Hyper-V query fails, takes longer than 10 seconds or reports no usable
 address yet, Vagrant discovery is tried and its answer must pass the same
 checks. `sailwright provision` on Hyper-V uses the same discovery. Gateway jobs do not receive
-`VAGRANT_HYPERV_SWITCH` or `TART_MACOS_BRIDGED_INTERFACE`; add them to
+`VAGRANT_HYPERV_SWITCH`, `TART_MACOS_BRIDGED_INTERFACE`, or
+`SAILWRIGHT_UTM_NETWORK_MODE`; add them to
 `env_passthrough` if the agent's VMs should use the same network as yours.
 The same applies to the Tart guest DNS and readiness settings
 (`TART_MACOS_DNS_SERVERS*`, `TART_MACOS_NETWORK_CHECK*`; see

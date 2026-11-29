@@ -86,6 +86,23 @@ func printVirtualMachineCombinationsWithSecurity(
 	inspectSecurity vmListingSecurityInspector,
 	existsReporters ...vmExistsReporter,
 ) error {
+	// All UTM queries of one listing share a budget, so a slow UTM yields
+	// unknown rows instead of exceeding a caller's deadline for the listing.
+	return alchemy_deploy.WithUtmQueryBudget(alchemy_deploy.UtmListingQueryBudget, func() error {
+		return writeVirtualMachineCombinations(writer, title, emptyMessage, vms, headers, rowBuilder, inspectSecurity, existsReporters...)
+	})
+}
+
+func writeVirtualMachineCombinations(
+	writer io.Writer,
+	title string,
+	emptyMessage string,
+	vms []alchemy_build.VirtualMachineConfig,
+	headers []string,
+	rowBuilder vmTableRowBuilder,
+	inspectSecurity vmListingSecurityInspector,
+	existsReporters ...vmExistsReporter,
+) error {
 	if listOutputJSON {
 		return writeVirtualMachineCombinationJSON(writer, vms, headers, rowBuilder, inspectSecurity, existsReporters...)
 	}
@@ -196,4 +213,13 @@ func displayVirtualMachineType(vm alchemy_build.VirtualMachineConfig) string {
 		return "-"
 	}
 	return vm.UbuntuType
+}
+
+func warnListingInspection(command string, vm alchemy_build.VirtualMachineConfig, err error) {
+	name := vm.Name
+	if name == "" {
+		name = "default"
+	}
+	fmt.Fprintf(os.Stderr, "warning: failed to inspect %s target %q (OS=%s, type=%s, arch=%s, engine=%s): %v\n",
+		command, name, vm.OS, vm.UbuntuType, vm.Arch, vm.VirtualizationEngine, err)
 }

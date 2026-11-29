@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
+	"sync/atomic"
 )
 
 // listCommands are the sailwright commands that offer `<command> list --json`.
@@ -35,28 +35,46 @@ type targetListing struct {
 // The gateway never imports sailwright internals, so the enums always match the
 // version under test.
 type TargetCatalog struct {
-	mu        sync.RWMutex
-	byCommand map[string][]Target
-	errors    map[string]string
-	refreshed time.Time
+	mu              sync.RWMutex
+	byCommand       map[string][]Target
+	errors          map[string]string
+	lastRefresh     map[string]uint64
+	refreshSequence atomic.Uint64
 }
 
 // NewTargetCatalog returns an empty catalog.
 func NewTargetCatalog() *TargetCatalog {
-	return &TargetCatalog{byCommand: map[string][]Target{}, errors: map[string]string{}}
+	return &TargetCatalog{
+		byCommand:   map[string][]Target{},
+		errors:      map[string]string{},
+		lastRefresh: map[string]uint64{},
+	}
 }
 
-// Set stores the listing for one command.
+func (c *TargetCatalog) beginRefresh() uint64 {
+	return c.refreshSequence.Add(1)
+}
+
+// Set applies a listing for one command immediately.
 func (c *TargetCatalog) Set(command string, targets []Target, listErr error) {
+	c.setRefresh(c.beginRefresh(), command, targets, listErr)
+}
+
+// setRefresh keeps the last successful listing and orders completed results by
+// when their refresh started, independently for each command.
+func (c *TargetCatalog) setRefresh(sequence uint64, command string, targets []Target, listErr error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.byCommand[command] = targets
+	if sequence <= c.lastRefresh[command] {
+		return
+	}
+	c.lastRefresh[command] = sequence
 	if listErr != nil {
 		c.errors[command] = listErr.Error()
 	} else {
+		c.byCommand[command] = targets
 		delete(c.errors, command)
 	}
-	c.refreshed = time.Now()
 }
 
 // Targets returns the cached targets for a command.
@@ -135,24 +153,29 @@ func ParseTargetListing(output []byte) ([]Target, error) {
 		if !bytes.HasPrefix(line, []byte(`{"schema_version"`)) {
 			continue
 		}
-		var listing targetListing
-		if err := json.Unmarshal(line, &listing); err != nil {
-			return nil, fmt.Errorf("decode listing: %w", err)
-		}
-		if listing.SchemaVersion != 1 && listing.SchemaVersion != 2 {
-			return nil, fmt.Errorf("unsupported listing schema_version %d", listing.SchemaVersion)
-		}
-		for _, target := range listing.Targets {
-			if err := validateInstanceName(target.Name); err != nil {
-				return nil, err
-			}
-			for _, value := range []string{target.OS, target.Type, target.Arch, target.Engine} {
-				if value != "" && !identifierPattern.MatchString(value) {
-					return nil, fmt.Errorf("listing contains an invalid identifier %q", value)
-				}
-			}
-		}
-		return listing.Targets, nil
+		listing, err := parseTargetListingDocument(line)
+		return listing.Targets, err
 	}
 	return nil, errors.New("no JSON listing found in output; is the pinned sailwright binary new enough to support `list --json`?")
+}
+
+func parseTargetListingDocument(document []byte) (targetListing, error) {
+	var listing targetListing
+	if err := json.Unmarshal(document, &listing); err != nil {
+		return targetListing{}, fmt.Errorf("decode listing: %w", err)
+	}
+	if listing.SchemaVersion != 1 && listing.SchemaVersion != 2 {
+		return targetListing{}, fmt.Errorf("unsupported listing schema_version %d", listing.SchemaVersion)
+	}
+	for _, target := range listing.Targets {
+		if err := validateInstanceName(target.Name); err != nil {
+			return targetListing{}, err
+		}
+		for _, value := range []string{target.OS, target.Type, target.Arch, target.Engine} {
+			if value != "" && !identifierPattern.MatchString(value) {
+				return targetListing{}, fmt.Errorf("listing contains an invalid identifier %q", value)
+			}
+		}
+	}
+	return listing, nil
 }

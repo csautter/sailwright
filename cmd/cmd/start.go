@@ -39,7 +39,8 @@ func printAvailableStartCombinations() error {
 		func(vm alchemy_build.VirtualMachineConfig) ([]string, error) {
 			state, err := inspectStartTarget(vm)
 			if err != nil {
-				return nil, fmt.Errorf("failed to inspect start target for OS=%s, type=%s, arch=%s: %w", vm.OS, vm.UbuntuType, vm.Arch, err)
+				warnListingInspection("start", vm, err)
+				return []string{vm.OS, displayVirtualMachineType(vm), vm.Arch, virtualMachineTargetStatus(vm), "unknown", "unknown"}, nil
 			}
 
 			startState := "ready to start"

@@ -22,6 +22,7 @@ var runDeployFunc = runDeploy
 var configureNamedGuestFunc = configureNamedGuest
 var recordInstanceFunc = alchemy_deploy.RecordInstance
 var runTartDeployFunc = alchemy_deploy.RunTartDeployOnMacOS
+var runUtmDeployFunc = alchemy_deploy.RunUtmDeployOnMacOSWithCredentialAcknowledgement
 
 func isCreateSupported(vm alchemy_build.VirtualMachineConfig) bool {
 	return alchemy_deploy.SupportsCreate(vm)
@@ -125,6 +126,9 @@ var createCmd = &cobra.Command{
 	Long: `Creates a new VM on your system with the defined OS.
 Use "all" to create all stable VM configurations.
 
+On macOS/UTM, new VMs default to Shared (NAT) networking. Set
+SAILWRIGHT_UTM_NETWORK_MODE=bridged to opt into Bridged (LAN) networking.
+
 Example:
   sailwright create ubuntu --type server --arch amd64
   sailwright create ubuntu --type server --arch amd64 --name work
@@ -224,8 +228,10 @@ func runDeploy(vm alchemy_build.VirtualMachineConfig) (result error) {
 		)
 	}
 
+	var credentialsAcknowledged bool
 	if isCreateSupported(vm) {
-		if err := guardGuestSecurity(vm, true, createAllowInsecureCredentials); err != nil {
+		credentialsAcknowledged, err = guestSecurityDecision(vm, true, createAllowInsecureCredentials, os.Stderr)
+		if err != nil {
 			return err
 		}
 	}
@@ -241,7 +247,7 @@ func runDeploy(vm alchemy_build.VirtualMachineConfig) (result error) {
 
 	switch vm.VirtualizationEngine {
 	case alchemy_build.VirtualizationEngineUtm:
-		return alchemy_deploy.RunUtmDeployOnMacOS(vm)
+		return runUtmDeployFunc(vm, credentialsAcknowledged)
 	case alchemy_build.VirtualizationEngineTart:
 		return runTartDeployFunc(vm)
 	case alchemy_build.VirtualizationEngineHyperv:

@@ -3,12 +3,14 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,7 +56,19 @@ func TestNamedVMInstances(t *testing.T) {
 			return err
 		}
 		if result.IsError {
-			return fmt.Errorf("%s failed", tool)
+			var text []string
+			for _, c := range result.Content {
+				if tc, ok := c.(*mcp.TextContent); ok {
+					// Error diagnostics can contain CLI output. Omit text that
+					// could carry a password field, including nested inventory.
+					if strings.Contains(strings.ToLower(tc.Text), "password") {
+						text = append(text, "[credential diagnostic omitted]")
+						continue
+					}
+					text = append(text, tc.Text)
+				}
+			}
+			return fmt.Errorf("%s failed: %s", tool, strings.Join(text, " | "))
 		}
 		data, err := json.Marshal(result.StructuredContent)
 		if err != nil {
@@ -124,18 +138,24 @@ func TestNamedVMInstances(t *testing.T) {
 	ssh := func(info gateway.VMInfoOutput, name, guestCommand string) string {
 		t.Helper()
 		config := filepath.Join(directory, name+".ssh")
-		text := "Host *\n  ControlPath none\n" + info.SSHConfig + "  StrictHostKeyChecking accept-new\n  UserKnownHostsFile " + filepath.Join(directory, name+".known_hosts") + "\n"
+		text := "Host *\n  ControlPath none\n  LogLevel ERROR\n" + info.SSHConfig + "  StrictHostKeyChecking accept-new\n  UserKnownHostsFile " + filepath.Join(directory, name+".known_hosts") + "\n"
 		if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		alias := "sailwright-" + strings.ReplaceAll(target+"/"+name, "/", "-")
 		command := exec.CommandContext(ctx, "sshpass", "-e", "ssh", "-F", config, alias, guestCommand)
 		command.Env = append(os.Environ(), "SSHPASS="+info.Password)
-		data, err := command.CombinedOutput()
-		if err != nil {
-			t.Fatalf("guest SSH %s: %v", name, err)
+		var stdout, stderr bytes.Buffer
+		command.Stdout = &stdout
+		command.Stderr = &stderr
+		if err := command.Run(); err != nil {
+			message := fmt.Sprintf("guest SSH %s: %v\nstdout:\n%s\nstderr:\n%s", name, err, stdout.String(), stderr.String())
+			if info.Password != "" {
+				message = strings.ReplaceAll(message, info.Password, "[REDACTED]")
+			}
+			t.Fatal(message)
 		}
-		return strings.TrimSpace(string(data))
+		return strings.TrimSpace(stdout.String())
 	}
 	infos := map[string]gateway.VMInfoOutput{}
 	hostnames := map[string]string{}
@@ -198,6 +218,7 @@ func TestNamedVMInstances(t *testing.T) {
 	if err := job(ctx, "vm_destroy", "e2e-a"); err != nil {
 		t.Fatal(err)
 	}
+	touched = slices.DeleteFunc(touched, func(name string) bool { return name == "e2e-a" })
 	if ssh(infos["e2e-b"], "e2e-b", "hostname") != hostnames["e2e-b"] {
 		t.Fatal("destroying a changed b")
 	}

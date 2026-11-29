@@ -401,6 +401,94 @@ func (g *Gateway) instanceAllowed(ctx context.Context, target VMTarget) bool {
 	return ok
 }
 
+// namedDestroyTargetAbsent uses a fresh destroy listing outside the job slot.
+// The CLI can exit successfully with only default rows after discovery fails.
+func (g *Gateway) namedDestroyTargetAbsent(ctx context.Context, target VMTarget) bool {
+	ctx, cancel := context.WithTimeout(ctx, infoTimeout)
+	defer cancel()
+	output, code, err := g.runInfo(ctx, []string{"destroy", "list", "--json"})
+	if err != nil || code != 0 || ctx.Err() != nil || output.truncated || output.namedDiscoveryFailed ||
+		strings.Contains(output.text, redactedMarker) {
+		return false
+	}
+	// The CLI emits one JSON document after any diagnostics. A second document
+	// or a legacy listing without the named-instance schema cannot prove absence.
+	var document string
+	for line := range strings.SplitSeq(strings.TrimSpace(output.text), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "{") {
+			if document != "" {
+				return false
+			}
+			document = line
+		}
+	}
+	listing, err := parseTargetListingDocument([]byte(document))
+	if err != nil || listing.SchemaVersion != 2 {
+		return false
+	}
+	var base, named *Target
+	for i := range listing.Targets {
+		row := &listing.Targets[i]
+		if row.OS == "" || row.Arch == "" || row.Engine == "" {
+			return false
+		}
+		if row.OS != target.OS || row.Type != target.Type || row.Arch != target.Arch {
+			continue
+		}
+		switch row.Name {
+		case "":
+			if base != nil {
+				return false
+			}
+			base = row
+		case target.Name:
+			if named != nil {
+				return false
+			}
+			named = row
+		}
+	}
+	if base == nil || ctx.Err() != nil {
+		return false
+	}
+	switch base.Fields["state"] {
+	case "exists":
+		if base.Fields["destroy"] != "ready to destroy" {
+			return false
+		}
+	case "missing":
+		if base.Fields["destroy"] != "already absent" {
+			return false
+		}
+	default:
+		return false
+	}
+	if named != nil && (named.Engine != base.Engine || named.Fields["state"] != "missing" ||
+		named.Fields["destroy"] != "already absent" || (named.Exists != nil && *named.Exists)) {
+		return false
+	}
+	switch base.Engine {
+	case "hyperv":
+		// This listing discovers named VMs from the provider, including stopped VMs.
+		return true
+	case "qemu":
+		// Discovery enumerates libvirt domains, but destroy also removes the managed
+		// disk. Only an explicit destroy inspection of this name checks for both.
+		return named != nil
+	case "tart":
+		// Tart's listing has a text fallback. Confirm the exact local VM directly.
+		identity, err := g.vmResolver.Identify(ctx, target.OS, target.Type, target.Arch, target.Name)
+		return err == nil && ctx.Err() == nil && !identity.Exists
+	case "utm":
+		// Discovery enumerates bundles and can omit registrations without bundles.
+		// Only an explicit destroy inspection of this name checks for both.
+		return named != nil
+	default:
+		return false
+	}
+}
+
 // watchCreate makes a create job record ownership. The VM is the gateway's when the
 // job succeeds, or when it fails after the CLI reported that deployment began, which
 // can leave a partly created VM the agent must be able to destroy.

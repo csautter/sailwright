@@ -204,6 +204,7 @@ type lineRedactingWriter struct {
 	redactor *Redactor
 	next     io.Writer
 	pending  []byte
+	observe  func(string)
 }
 
 func newLineRedactingWriter(redactor *Redactor, next io.Writer) *lineRedactingWriter {
@@ -259,6 +260,9 @@ func (w *lineRedactingWriter) Flush() error {
 
 func (w *lineRedactingWriter) emit(line []byte) error {
 	clean := ansiPattern.ReplaceAllString(string(line), "")
+	if w.observe != nil {
+		w.observe(clean)
+	}
 	_, err := io.WriteString(w.next, w.redactor.String(clean))
 	return err
 }
