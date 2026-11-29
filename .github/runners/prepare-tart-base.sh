@@ -42,7 +42,7 @@ PACKER_VERSION="1.16.3"
 # renovate: datasource=custom.homebrew-formula depName=go packageName=go versioning=loose
 GO_VERSION="1.27.4"
 # renovate: datasource=custom.homebrew-cask depName=utm packageName=utm versioning=loose
-UTM_VERSION="4.7.5"
+UTM_VERSION="5.0.9"
 # renovate: datasource=custom.homebrew-formula depName=qemu packageName=qemu versioning=loose
 QEMU_VERSION="11.1.2"
 # renovate: datasource=custom.homebrew-formula depName=xz packageName=xz versioning=loose
