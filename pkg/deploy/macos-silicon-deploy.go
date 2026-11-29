@@ -127,7 +127,7 @@ func RunUtmDeployOnMacOSWithCredentialAcknowledgement(config alchemy_build.Virtu
 	}
 	var stage string
 	if _, err := os.Lstat(bundlePath); errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(directory, 0o755); err != nil {
+		if err := os.MkdirAll(directory, 0o750); err != nil {
 			return fmt.Errorf("create UTM bundle parent: %w", err)
 		}
 		stage, err = os.MkdirTemp(directory, ".sailwright-utm-")
