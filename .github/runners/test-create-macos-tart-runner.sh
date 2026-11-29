@@ -603,7 +603,7 @@ RUNNER_NAME_BASE="test-runner"
 GITHUB_REPO="owner/repo"
 VM_BASE_IMAGE="tahoe-runner"
 
-# shellcheck source=.github/runners/create-macos-tart-runner.sh
+# shellcheck source=.github/runners/create-macos-tart-runner.sh disable=SC1091 # CI runs ShellCheck without -x
 source "${SCRIPT_UNDER_TEST}"
 
 test_successful_cancel_signals_runner_and_stops_vm() {
