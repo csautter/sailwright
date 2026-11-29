@@ -14,6 +14,7 @@ set -e
 #   VM_SSH_USER        - SSH user inside the VM             (default: admin)
 #   VM_SSH_PASS        - SSH password inside the VM         (default: admin)
 #   NET_INTERFACE      - bridged network interface          (default: Wi-Fi)
+#   TART_DISK_SIZE_GB  - minimum disk size of the image in GB (default: 80)
 #   RUNNER_DIR         - install directory inside the VM    (default: /Users/admin/actions-runner)
 #   RUNNER_VERSION     - GitHub Actions runner version      (default: pinned below)
 
@@ -24,6 +25,7 @@ TART_GOLDEN_IMAGE="${TART_GOLDEN_IMAGE:-tahoe-runner}"
 VM_SSH_USER="${VM_SSH_USER:-admin}"
 VM_SSH_PASS="${VM_SSH_PASS:-admin}"
 NET_INTERFACE="${NET_INTERFACE:-Wi-Fi}"
+TART_DISK_SIZE_GB="${TART_DISK_SIZE_GB:-80}"
 RUNNER_DIR="${RUNNER_DIR:-/Users/admin/actions-runner}"
 BUILD_VM="build-${TART_GOLDEN_IMAGE}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,7 +42,7 @@ PACKER_VERSION="1.16.3"
 # renovate: datasource=custom.homebrew-formula depName=go packageName=go versioning=loose
 GO_VERSION="1.27.4"
 # renovate: datasource=custom.homebrew-cask depName=utm packageName=utm versioning=loose
-UTM_VERSION="4.7.5"
+UTM_VERSION="5.0.9"
 # renovate: datasource=custom.homebrew-formula depName=qemu packageName=qemu versioning=loose
 QEMU_VERSION="11.1.2"
 # renovate: datasource=custom.homebrew-formula depName=xz packageName=xz versioning=loose
@@ -53,8 +55,8 @@ VNCSNAPSHOT_VERSION="1.2a"
 XORRISO_VERSION="1.5.8.pl02"
 # renovate: datasource=custom.homebrew-formula depName=ansible packageName=ansible versioning=loose
 ANSIBLE_VERSION="14.5.0"
-# renovate: datasource=custom.homebrew-formula depName=python@3.13 packageName=python@3.13 versioning=loose
-PYTHON_3_13_VERSION="3.13.16"
+# renovate: datasource=custom.homebrew-formula depName=python@3.15 packageName=python@3.15 versioning=loose
+PYTHON_3_15_VERSION="3.15.2"
 
 RUNNER_VERSION="${RUNNER_VERSION:-$DEFAULT_RUNNER_VERSION}"
 # ───────────────────────────────────────────────────────────────────────────────
@@ -70,6 +72,11 @@ for cmd in tart sshpass; do
 		exit 1
 	fi
 done
+
+if [[ ! "${TART_DISK_SIZE_GB}" =~ ^[1-9][0-9]*$ ]]; then
+	echo "ERROR: TART_DISK_SIZE_GB must be a positive integer, got '${TART_DISK_SIZE_GB}'."
+	exit 1
+fi
 
 echo "Runner version: ${RUNNER_VERSION}"
 RUNNER_ARCHIVE="actions-runner-osx-arm64-${RUNNER_VERSION}.tar.gz"
@@ -94,14 +101,28 @@ fi
 echo "Cloning '${TART_SOURCE_IMAGE}' → '${BUILD_VM}' ..."
 tart clone "${TART_SOURCE_IMAGE}" "${BUILD_VM}"
 
-# ─── Increase disk size by 40 GB ─────────────────────────────────────────────
+# ─── Grow the disk to TART_DISK_SIZE_GB ──────────────────────────────────────
 # The CI job needs ~6 GB for the extracted Windows ISO source files,
 # ~6 GB for the output ISO, plus the existing tooling (~14 GB used on base).
-# 17 GB free after +20 GB was insufficient; +40 GB gives ~37 GB free headroom.
-current_disk_gb=$(tart get "${BUILD_VM}" --format json | python3 -c "import sys,json,math; print(math.ceil(float(json.load(sys.stdin)['Size'])))")
-new_disk_gb=$((current_disk_gb + 50))
-echo "Resizing disk: ${current_disk_gb} GB → ${new_disk_gb} GB ..."
-tart set "${BUILD_VM}" --disk-size "${new_disk_gb}"
+# 80 GB leaves enough headroom. Tart can only grow a disk, so a source image
+# that is already larger keeps its size. Read "Disk" (the virtual disk size),
+# not "Size" (the space currently used on the host).
+resize_build_vm_disk() {
+	local vm="$1" target_gb="$2" current_gb
+
+	if [[ ! "${target_gb}" =~ ^[1-9][0-9]*$ ]]; then
+		echo "ERROR: TART_DISK_SIZE_GB must be a positive integer, got '${target_gb}'." >&2
+		return 1
+	fi
+	current_gb="$(tart get "${vm}" --format json | python3 -c "import sys,json; print(int(json.load(sys.stdin)['Disk']))")"
+	if ((current_gb >= target_gb)); then
+		echo "Disk size ${current_gb} GB already meets ${target_gb} GB."
+		return 0
+	fi
+	echo "Resizing disk: ${current_gb} GB → ${target_gb} GB ..."
+	tart set "${vm}" --disk-size "${target_gb}"
+}
+resize_build_vm_disk "${BUILD_VM}" "${TART_DISK_SIZE_GB}"
 
 # ─── Cleanup trap (only deletes build VM on failure) ─────────────────────────
 BUILD_SUCCESS=false
@@ -142,6 +163,21 @@ ssh_quote() {
 	printf '%q' "$1"
 }
 
+# vm_bash [ARGS...] < SCRIPT
+#   Runs SCRIPT with /bin/bash in the VM. The script travels on stdin, so any
+#   guest command that reads stdin (Homebrew installers, post-install hooks)
+#   would consume the rest of it: those lines then never run, and the step
+#   still exits 0. Wrapping the script in one { ...; } group makes bash parse
+#   all of it before running anything, and the group's stdin is /dev/null.
+#   ARGS must already be quoted for the remote shell (see ssh_quote).
+vm_bash() {
+	{
+		printf '{\n'
+		cat
+		printf '\n} </dev/null\n'
+	} | vm_ssh /bin/bash -s -- "$@"
+}
+
 # ─── Wait for SSH ─────────────────────────────────────────────────────────────
 until vm_ssh "true" 2>/dev/null; do
 	echo "Waiting for SSH to become available..."
@@ -158,7 +194,7 @@ provision_step() {
 	local label="$1"
 	local body="$2"
 	echo "── ${label} ─────────────────────────────────────────────────────"
-	vm_ssh bash <<ENDSSH
+	vm_bash <<ENDSSH
 eval "\$(/opt/homebrew/bin/brew shellenv)" 2>/dev/null || true
 set -e
 ${body}
@@ -386,7 +422,7 @@ ${status_line}
 }
 
 # ── Homebrew (must run first; brew may not exist yet) ─────────────────────────
-vm_ssh bash <<'PROVISION'
+vm_bash <<'PROVISION'
 set -e
 
 BREW="/opt/homebrew/bin/brew"
@@ -424,19 +460,43 @@ brew_install "FFmpeg"      ffmpeg                    ffmpeg                "${FF
 brew_install "vncsnapshot" vncsnapshot               vncsnapshot           "${VNCSNAPSHOT_VERSION}"
 brew_install "xorriso"     xorriso                   xorriso               "${XORRISO_VERSION}"
 brew_install "Ansible"     ansible                   ansible               "${ANSIBLE_VERSION}"
-brew_install "Python 3"    python3                   python@3.13           "${PYTHON_3_13_VERSION}"
+brew_install "Python 3"    python3.15                python@3.15           "${PYTHON_3_15_VERSION}"
+
+# check_default_python3 MAJOR.MINOR
+#   Fails unless the python3 on PATH is MAJOR.MINOR. Homebrew links python3 to
+#   the newest python@3.x it has installed, which a dependency (ansible pulls
+#   in python@3.15) can change; brew_install above only checks python3.15.
+check_default_python3() {
+	local expected="$1" actual path
+
+	path="$(command -v python3 || true)"
+	if [[ -z "${path}" ]]; then
+		echo "ERROR: python3 not found on PATH; expected Python ${expected}." >&2
+		return 1
+	fi
+	actual="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+	if [[ "${actual}" != "${expected}" ]]; then
+		echo "ERROR: python3 (${path}) is Python ${actual}; expected Python ${expected}." >&2
+		return 1
+	fi
+	echo "python3 (${path}) is Python ${actual}."
+}
+provision_step "Default python3" "
+$(declare -f check_default_python3)
+check_default_python3 $(ssh_quote "${PYTHON_3_15_VERSION%.*}")
+"
 
 # ── UTM automation ────────────────────────────────────────────────────────────
 # CI drives UTM with AppleScript from the runner's SSH session. Clear the cask's
 # Gatekeeper quarantine and grant Automation up front, then prove that UTM
 # answers; otherwise every job waits on GUI prompts that nobody can confirm.
 echo "── UTM automation ─────────────────────────────────────────────────────"
-vm_ssh /bin/bash -s -- --verify <"${SCRIPT_DIR}/prepare-utm-automation.sh"
+vm_bash --verify <"${SCRIPT_DIR}/prepare-utm-automation.sh"
 
 # ─── Download and install GitHub Actions runner ───────────────────────────────
 echo "Installing GitHub Actions runner ${RUNNER_VERSION} into golden image..."
 
-vm_ssh bash -s -- \
+vm_bash \
 	"$(ssh_quote "${RUNNER_DIR}")" \
 	"$(ssh_quote "${RUNNER_ARCHIVE}")" \
 	"$(ssh_quote "${RUNNER_DOWNLOAD_URL}")" \

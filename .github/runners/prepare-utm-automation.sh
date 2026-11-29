@@ -12,8 +12,11 @@
 #   1. Gatekeeper's first-launch confirmation for the quarantined Homebrew cask.
 #      LaunchServices keeps UTM suspended until someone clicks "Open".
 #   2. The Automation consent (kTCCServiceAppleEvents) for SSH -> UTM.
-# This script removes the quarantine attribute and stores the Automation grant
-# in the user's TCC database. Writing TCC.db needs SIP disabled in the guest,
+# In addition, an app that Homebrew just installed over SSH is not yet known to
+# LaunchServices, so `tell application "UTM"` (or `application id ...`) fails
+# right away with error -1728.
+# This script removes the quarantine attribute, registers UTM with
+# LaunchServices, and stores the Automation grant in the user's TCC database. Writing TCC.db needs SIP disabled in the guest,
 # which is the case for the Cirrus Labs macOS base images.
 #
 # --verify launches UTM once through Apple Events (bounded by a timeout) and
@@ -25,6 +28,7 @@
 #   UTM_AUTOMATION_CLIENT      - Apple Events sender    (default: /usr/libexec/sshd-keygen-wrapper)
 #   UTM_AUTOMATION_CLIENT_REQ  - its code requirement   (default: Apple-signed sshd-keygen-wrapper)
 #   UTM_VERIFY_TIMEOUT         - seconds for --verify   (default: 60)
+#   LSREGISTER                 - LaunchServices tool    (default: lsregister in CoreServices.framework)
 set -euo pipefail
 
 UTM_APP="${UTM_APP:-/Applications/UTM.app}"
@@ -32,6 +36,7 @@ TCC_DB="${TCC_DB:-${HOME}/Library/Application Support/com.apple.TCC/TCC.db}"
 UTM_AUTOMATION_CLIENT="${UTM_AUTOMATION_CLIENT:-/usr/libexec/sshd-keygen-wrapper}"
 UTM_AUTOMATION_CLIENT_REQ="${UTM_AUTOMATION_CLIENT_REQ:-identifier \"com.apple.sshd-keygen-wrapper\" and anchor apple}"
 UTM_VERIFY_TIMEOUT="${UTM_VERIFY_TIMEOUT:-60}"
+LSREGISTER="${LSREGISTER:-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister}"
 
 verify=false
 for arg in "$@"; do
@@ -72,7 +77,14 @@ if xattr -p com.apple.quarantine "${UTM_APP}" >/dev/null 2>&1; then
 fi
 echo "UTM: Gatekeeper quarantine cleared."
 
-# ── 2. Automation (Apple Events) grant ───────────────────────────────────────
+# ── 2. LaunchServices registration ───────────────────────────────────────────
+if ! "${LSREGISTER}" -f "${UTM_APP}"; then
+	echo "ERROR: could not register ${UTM_APP} with LaunchServices." >&2
+	exit 1
+fi
+echo "UTM: registered with LaunchServices."
+
+# ── 3. Automation (Apple Events) grant ───────────────────────────────────────
 work_dir="$(mktemp -d)"
 trap 'rm -rf "${work_dir}"' EXIT
 
@@ -104,11 +116,22 @@ if [[ "${granted}" != "2" ]]; then
 fi
 echo "UTM: Automation granted for ${UTM_AUTOMATION_CLIENT} -> ${bundle_id}."
 
-# ── 3. Optional end-to-end check ─────────────────────────────────────────────
+# ── 4. Optional end-to-end check ─────────────────────────────────────────────
+# perl's alarm kills osascript with SIGALRM, so exit status 142 means timeout.
+# Any other failure (for example -1728, application not found) returns at once.
 if [[ "${verify}" == "true" ]]; then
-	if ! perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "${UTM_VERIFY_TIMEOUT}" \
-		osascript -e "tell application id \"${bundle_id}\" to get name of every virtual machine" >/dev/null; then
-		echo "ERROR: UTM did not answer Apple Events within ${UTM_VERIFY_TIMEOUT}s after preparation." >&2
+	if perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "${UTM_VERIFY_TIMEOUT}" \
+		osascript -e "tell application id \"${bundle_id}\" to get name of every virtual machine" \
+		>/dev/null 2>"${work_dir}/osascript.err"; then
+		:
+	else
+		status=$?
+		if [[ "${status}" -eq 142 ]]; then
+			echo "ERROR: UTM did not answer Apple Events within ${UTM_VERIFY_TIMEOUT}s after preparation." >&2
+		else
+			echo "ERROR: osascript could not address UTM (${bundle_id}), exit status ${status}:" >&2
+			cat "${work_dir}/osascript.err" >&2
+		fi
 		pgrep -lx UTM >&2 || true
 		exit 1
 	fi

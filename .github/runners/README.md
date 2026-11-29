@@ -25,7 +25,11 @@ GITHUB_REPO=myorg/myrepo ./create-macos-tart-runner.sh
 ## Offline provisioning test
 
 From the repository root, run `bash .github/runners/test-prepare-tart-base.sh`
-to check Azure CLI cask provisioning with fake Homebrew and `az` commands.
+(also part of `make test-macos-tart-runner`). With fake Homebrew, `az`, and `tart` commands it
+checks Azure CLI cask provisioning, that guest steps sent over SSH stdin still run to the end when a
+guest command reads stdin, the disk size logic (`TART_DISK_SIZE_GB`, default 80; an image
+that is already larger keeps its size), and that `python3` in the image is the pinned Homebrew
+`python@3.15` (ansible pulls it in, and Homebrew links `python3` to the newest installed Python).
 
 ---
 
@@ -65,8 +69,10 @@ Jobs run below the runner's SSH session, so macOS attributes their Apple Events 
 prompts nobody can answer in a headless VM: Gatekeeper's first-launch confirmation for the
 quarantined cask (UTM stays suspended) and the Automation consent for SSH → UTM.
 
-`prepare-utm-automation.sh` clears the quarantine attribute and stores the Automation grant in the
-user's TCC database (the Cirrus Labs base images run with SIP disabled, which allows this).
+`prepare-utm-automation.sh` clears the quarantine attribute, registers UTM with LaunchServices (an
+app Homebrew just installed over SSH is otherwise unknown, and AppleScript fails at once with
+error -1728), and stores the Automation grant in the user's TCC database (the Cirrus Labs base
+images run with SIP disabled, which allows this).
 `prepare-tart-base.sh` runs it with `--verify`, so the golden image build fails if UTM still does
 not answer. `create-macos-tart-runner.sh` also runs it in every clone before the runner registers,
 which repairs golden images built before this step existed; set `PREPARE_UTM_AUTOMATION=false` to
