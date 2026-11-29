@@ -147,7 +147,13 @@ readiness, and identity verification together. It then waits up to another
 90 seconds for the guest address and for its SSH or WinRM port to accept a
 connection; the two phases run one after the other. A hostname DHCP lease is
 used only when the VM's MAC address owns that address. Ordinary address
-discovery, as used by `vm info` and provisioning, allows 30 seconds.
+discovery, as used by `vm info` and provisioning, allows 30 seconds for Shared
+networking and 45 seconds for Bridged to give LAN DHCP more time. On an ARP
+miss, discovery probes private IPv4 addresses on active `bridge*` interfaces
+for Shared guests. For Bridged guests, including the default instance, it
+probes the active host interfaces selected in the bundle's network settings
+or active `en*` interfaces when UTM selects the interface automatically.
+Each probe subnet is capped at a /24 around the host address.
 
 On QEMU/UTM, named Linux guests also receive a fresh persistent machine ID on
 their first managed start, including clones of older cached images. The guest

@@ -81,16 +81,15 @@ const (
 	tartMacOSIPv4DiscoveryRetryInterval  = 2 * time.Second
 	tartMacOSCommandTimeout              = time.Minute
 
-	// UTM guest IPv4 discovery is bounded to a 30s wall-clock budget so vm_info
-	// and SSH/WinRM callers fail or succeed well before the ~120s gateway deadline
-	// (leaving ~90s headroom for utmctl state/identity checks and RPC overhead).
+	// UTM guest IPv4 discovery leaves headroom within the ~120s gateway deadline.
+	// Bridged guests get extra time because DHCP on the physical LAN can take
+	// longer than DHCP on UTM's Shared NAT network.
 	// `arp -an` skips slow reverse DNS lookups and finishes in milliseconds, so 5s
 	// absorbs host scheduling spikes without risking a stalled subprocess. Probing
-	// targets only active bridge* private /24 subnets on a single TCP port (kernel
-	// ARP resolution happens before SYN transmission; 5985 gets immediate SYN-ACK
-	// on Windows WinRM and immediate RST on Ubuntu without firewall drops), taking
-	// <= ~1.2s across two /24 bridge subnets with 64 workers and a 150ms dial timeout.
+	// targets private IPv4 subnets on eligible interfaces on one TCP port. The
+	// kernel resolves ARP before sending the SYN, even if the port is closed.
 	utmIPv4DiscoveryBudget          = 30 * time.Second
+	utmBridgedIPv4DiscoveryBudget   = 45 * time.Second
 	utmIPv4DiscoveryRetryInterval   = 2 * time.Second
 	utmIPv4ARPCommandTimeout        = 5 * time.Second
 	utmIPv4ProbeDialTimeout         = 150 * time.Millisecond
@@ -1057,6 +1056,7 @@ func detectLinuxLibvirtVMIPv4(
 }
 
 func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMachineConfig, options utmIPv4DiscoveryOptions) (string, error) {
+	useDefaultBudget := options.discoveryBudget <= 0
 	options = withDefaultUtmIPv4DiscoveryOptions(options)
 
 	configPath, err := utmConfigPlistPath(vm)
@@ -1076,9 +1076,20 @@ func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMac
 	if err != nil {
 		return "", fmt.Errorf("failed to extract UTM MAC address from %q: %w", configPath, err)
 	}
-	var bridgeAttachments []string
-	if vm.Name != "" {
-		bridgeAttachments = alchemy_deploy.UtmConfigBridgeInterfaces(content)
+	bridgeAttachments := alchemy_deploy.UtmConfigBridgeInterfaces(content)
+	probeMode := "bridge"
+	if len(bridgeAttachments) > 0 {
+		probeMode = "bridged"
+		if useDefaultBudget {
+			options.discoveryBudget = utmBridgedIPv4DiscoveryBudget
+			deadline = startTime.Add(options.discoveryBudget)
+		}
+	}
+	if options.primeARPCache == nil {
+		listInterfaces, dial := options.listInterfaces, options.dial
+		options.primeARPCache = func(ctx context.Context) ([]string, error) {
+			return primeUtmARPCache(ctx, bridgeAttachments, listInterfaces, dial)
+		}
 	}
 	var servicePort int
 	if options.waitForService {
@@ -1285,11 +1296,12 @@ func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMac
 
 	if lastProbeErr != nil {
 		return "", fmt.Errorf(
-			"could not determine IPv4 address for UTM MAC %q after %d attempt(s) in %s (budget %s, checked bridge interfaces: %s; ARP cache probe failed: %v): %w",
+			"could not determine IPv4 address for UTM MAC %q after %d attempt(s) in %s (budget %s, checked %s interfaces: %s; ARP cache probe failed: %v): %w",
 			macAddress,
 			attempts,
 			elapsed,
 			options.discoveryBudget,
+			probeMode,
 			checkedSummary,
 			lastProbeErr,
 			lastLookupErr,
@@ -1297,11 +1309,12 @@ func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMac
 	}
 
 	return "", fmt.Errorf(
-		"could not determine IPv4 address for UTM MAC %q after %d attempt(s) in %s (budget %s, checked bridge interfaces: %s): %w",
+		"could not determine IPv4 address for UTM MAC %q after %d attempt(s) in %s (budget %s, checked %s interfaces: %s): %w",
 		macAddress,
 		attempts,
 		elapsed,
 		options.discoveryBudget,
+		probeMode,
 		checkedSummary,
 		lastLookupErr,
 	)
@@ -1322,9 +1335,6 @@ func withDefaultUtmIPv4DiscoveryOptions(options utmIPv4DiscoveryOptions) utmIPv4
 	}
 	if options.sleep == nil {
 		options.sleep = time.Sleep
-	}
-	if options.primeARPCache == nil {
-		options.primeARPCache = primeUtmARPCache
 	}
 	if options.dial == nil {
 		options.dial = (&net.Dialer{}).DialContext
@@ -1470,12 +1480,9 @@ func normalizeMACAddress(value string) (string, error) {
 	return strings.Join(normalized, ":"), nil
 }
 
-func primeUtmARPCache(ctx context.Context) ([]string, error) {
-	return primeUtmARPCacheWith(ctx, listUtmHostInterfaces, (&net.Dialer{}).DialContext)
-}
-
-func primeUtmARPCacheWith(
+func primeUtmARPCache(
 	ctx context.Context,
+	attachments []string,
 	listInterfaces func() ([]utmHostInterface, error),
 	dial func(context.Context, string, string) (net.Conn, error),
 ) ([]string, error) {
@@ -1484,8 +1491,11 @@ func primeUtmARPCacheWith(
 		return nil, err
 	}
 
-	targets := selectUtmProbeTargets(interfaces)
+	targets := selectUtmProbeTargets(interfaces, attachments)
 	if len(targets.CandidateIPs) == 0 {
+		if len(attachments) > 0 {
+			return targets.CheckedInterfaces, errors.New("no private IPv4 probe candidates found on active bridged host interfaces")
+		}
 		return targets.CheckedInterfaces, errors.New("no private IPv4 probe candidates found on active bridge* host interfaces")
 	}
 
@@ -1510,7 +1520,7 @@ func probeUtmCandidateIPsWithDialer(
 	dial func(context.Context, string, string) (net.Conn, error),
 ) error {
 	if len(candidateIPs) == 0 {
-		return errors.New("no private IPv4 probe candidates found on active bridge* host interfaces")
+		return errors.New("no private IPv4 probe candidates found")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1582,7 +1592,7 @@ func listUtmHostInterfaces() ([]utmHostInterface, error) {
 	return result, nil
 }
 
-func selectUtmProbeTargets(interfaces []utmHostInterface) utmProbeTargets {
+func selectUtmProbeTargets(interfaces []utmHostInterface, attachments []string) utmProbeTargets {
 	checkedSet := make(map[string]struct{})
 	candidateSet := make(map[string]struct{})
 
@@ -1590,7 +1600,12 @@ func selectUtmProbeTargets(interfaces []utmHostInterface) utmProbeTargets {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		if !isUTMBridgeInterfaceName(iface.Name) {
+		if len(attachments) > 0 {
+			if !isUtmBridgedAttachment(iface.Name, attachments) {
+				continue
+			}
+			checkedSet[iface.Name] = struct{}{}
+		} else if !isUTMBridgeInterfaceName(iface.Name) {
 			continue
 		}
 
