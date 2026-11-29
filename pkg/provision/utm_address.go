@@ -55,13 +55,12 @@ func utmSharedBridgeNetworks(interfaces []utmHostInterface) []*net.IPNet {
 // interfaces. For UTM's automatic selection, only Ethernet interfaces can
 // supply candidates; Shared bridges and tunnel interfaces are excluded.
 func utmBridgedNetworks(interfaces []utmHostInterface, attachments []string) (networks []*net.IPNet, ambiguous bool) {
-	automatic := slices.Contains(attachments, "")
 	var eligibleInterfaces int
 	for _, iface := range interfaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		if !slices.Contains(attachments, iface.Name) && !(automatic && strings.HasPrefix(iface.Name, "en")) {
+		if !isUtmBridgedAttachment(iface.Name, attachments) {
 			continue
 		}
 		before := len(networks)
@@ -75,6 +74,10 @@ func utmBridgedNetworks(interfaces []utmHostInterface, attachments []string) (ne
 		}
 	}
 	return networks, eligibleInterfaces > 1
+}
+
+func isUtmBridgedAttachment(name string, attachments []string) bool {
+	return slices.Contains(attachments, name) || (strings.HasPrefix(name, "en") && slices.Contains(attachments, ""))
 }
 
 func inUtmGuestSubnet(address string, networks []*net.IPNet) bool {

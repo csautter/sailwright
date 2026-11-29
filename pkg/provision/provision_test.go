@@ -2066,7 +2066,7 @@ func TestSelectUtmProbeTargets_FiltersStrictlyToActiveBridgeInterfaces(t *testin
 		{Name: "bridge100", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []net.Addr{cidr("192.168.64.1/24")}},
 	}
 
-	targets := selectUtmProbeTargets(interfaces)
+	targets := selectUtmProbeTargets(interfaces, nil)
 	wantInterfaces := []string{"bridge100", "bridge101"}
 	if !reflect.DeepEqual(targets.CheckedInterfaces, wantInterfaces) {
 		t.Fatalf("expected checked bridge interfaces %v, got %v", wantInterfaces, targets.CheckedInterfaces)
@@ -2097,6 +2097,121 @@ func TestSelectUtmProbeTargets_FiltersStrictlyToActiveBridgeInterfaces(t *testin
 		if _, ok := candidateSet[wantExcluded]; ok {
 			t.Fatalf("did not expect non-bridge/down/excluded IP %s in probe candidates", wantExcluded)
 		}
+	}
+}
+
+func TestDiscoverUnnamedBridgedUtmVMIPv4PrimesAttachedNetworks(t *testing.T) {
+	vm := alchemy_build.VirtualMachineConfig{OS: "ubuntu", UbuntuType: "server", Arch: "arm64"}
+	const config = `<plist version="1.0"><dict><key>Network</key><array><dict>
+  <key>MacAddress</key><string>A6:45:87:FA:BC:C1</string>
+  <key>Mode</key><string>Bridged</string>
+  %s
+</dict></array></dict></plist>`
+	for _, tc := range []struct {
+		name, bridgeInterface           string
+		wantOtherLink, publicOnly, miss bool
+	}{
+		{name: "explicit", bridgeInterface: "<key>BridgeInterface</key><string>en0</string>"},
+		{name: "automatic", bridgeInterface: "<key>BridgeInterface</key><string></string>", wantOtherLink: true},
+		{name: "public IPv4 only", bridgeInterface: "<key>BridgeInterface</key><string>en0</string>", publicOnly: true, miss: true},
+		{name: "no ARP match after probing", miss: true, wantOtherLink: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeTestUtmConfigPlist(t, vm, "A6:45:87:FA:BC:C1")
+			configPath, err := utmConfigPlistPath(vm)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(configPath, []byte(fmt.Sprintf(config, tc.bridgeInterface)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cidr := func(raw string) *net.IPNet {
+				ip, network, err := net.ParseCIDR(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return &net.IPNet{IP: ip, Mask: network.Mask}
+			}
+			en0 := []net.Addr{cidr("198.51.100.5/24")}
+			if !tc.publicOnly {
+				en0 = append(en0, cidr("10.0.0.5/8"))
+			}
+			interfaces := []utmHostInterface{
+				{Name: "en0", Flags: net.FlagUp, Addrs: en0},
+				{Name: "en1", Flags: net.FlagUp, Addrs: []net.Addr{cidr("192.168.1.1/30")}},
+				{Name: "en2", Addrs: []net.Addr{cidr("192.168.2.1/24")}},
+				{Name: "utun4", Flags: net.FlagUp, Addrs: []net.Addr{cidr("10.8.0.1/24")}},
+			}
+			startTime := time.Now()
+			now := startTime
+			var mu sync.Mutex
+			dialed := make(map[string]bool)
+			got, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
+				now:            func() time.Time { return now },
+				sleep:          func(time.Duration) {},
+				maxAttempts:    2,
+				listInterfaces: func() ([]utmHostInterface, error) { return interfaces, nil },
+				runCommand: func(_ string, _ time.Duration, executable string, args []string) (string, error) {
+					if executable != "arp" || !reflect.DeepEqual(args, []string{"-an"}) {
+						t.Fatalf("unexpected command %s %v", executable, args)
+					}
+					// A cold LAN cache can miss beyond the Shared budget.
+					now = startTime.Add(31 * time.Second)
+					if !tc.miss && dialed["10.0.0.42:5985"] {
+						return "? (10.0.0.42) at a6:45:87:fa:bc:c1 on en0 ifscope [ethernet]\n", nil
+					}
+					return "", nil
+				},
+				dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+					deadline, ok := ctx.Deadline()
+					if network != "tcp4" || !ok || time.Until(deadline) > utmIPv4ProbeDialTimeout {
+						t.Errorf("unexpected probe network or deadline: %s %v", network, deadline)
+					}
+					mu.Lock()
+					dialed[address] = true
+					mu.Unlock()
+					return nil, errors.New("port closed")
+				},
+			})
+			if tc.miss {
+				want := "budget 45s, checked bridged interfaces: en0"
+				if tc.wantOtherLink {
+					want += ", en1"
+				}
+				if tc.publicOnly {
+					want += "; ARP cache probe failed: no private IPv4 probe candidates found on active bridged host interfaces"
+				}
+				if got != "" || err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("discovery returned (%q, %v), want error containing %q", got, err, want)
+				}
+			} else if got != "10.0.0.42" || err != nil {
+				t.Fatalf("discovery returned (%q, %v), want 10.0.0.42", got, err)
+			}
+
+			wantCount := 0
+			if !tc.publicOnly {
+				// Cover only the host's /24 within the /8, omitting its own IP.
+				for lastOctet := 1; lastOctet <= 254; lastOctet++ {
+					if lastOctet == 5 {
+						continue
+					}
+					wantCount++
+					address := fmt.Sprintf("10.0.0.%d:5985", lastOctet)
+					if !dialed[address] {
+						t.Errorf("missing probe to %s", address)
+					}
+				}
+			}
+			if tc.wantOtherLink {
+				wantCount++
+				if !dialed["192.168.1.2:5985"] {
+					t.Error("missing probe to the second automatic attachment")
+				}
+			}
+			if len(dialed) != wantCount {
+				t.Errorf("probed %d distinct addresses, want %d", len(dialed), wantCount)
+			}
+		})
 	}
 }
 
@@ -2192,19 +2307,17 @@ func TestDiscoverUtmVMIPv4_ReportsNoneWhenNoBridgeInterfacesFound(t *testing.T) 
 			}
 			return "? (192.168.1.1) at 00:11:22:33:44:55 on en0 ifscope [ethernet]\n", nil
 		},
-		primeARPCache: func(ctx context.Context) ([]string, error) {
-			return primeUtmARPCacheWith(ctx, func() ([]utmHostInterface, error) {
-				_, ipNet, _ := net.ParseCIDR("192.168.1.50/24")
-				return []utmHostInterface{
-					{Name: "en0", Flags: net.FlagUp, Addrs: []net.Addr{ipNet}},
-				}, nil
-			}, func(context.Context, string, string) (net.Conn, error) {
-				t.Fatal("did not expect non-bridge interface en0 to be dialed")
-				return nil, nil
-			})
+		listInterfaces: func() ([]utmHostInterface, error) {
+			return []utmHostInterface{{
+				Name: "en0", Flags: net.FlagUp,
+				Addrs: []net.Addr{&net.IPNet{IP: net.IPv4(192, 168, 1, 50), Mask: net.CIDRMask(24, 32)}},
+			}}, nil
 		},
-		discoveryBudget: 4 * time.Second,
-		retryInterval:   2 * time.Second,
+		dial: func(context.Context, string, string) (net.Conn, error) {
+			t.Error("did not expect non-bridge interface en0 to be dialed")
+			return nil, errors.New("unexpected probe")
+		},
+		maxAttempts: 2,
 	})
 	if err == nil {
 		t.Fatal("expected error when no bridge* interfaces exist")
@@ -2212,7 +2325,7 @@ func TestDiscoverUtmVMIPv4_ReportsNoneWhenNoBridgeInterfacesFound(t *testing.T) 
 	if !strings.Contains(err.Error(), "a6:45:87:fa:bc:c1") {
 		t.Fatalf("expected error to include normalized MAC address, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "checked bridge interfaces: none") {
+	if !strings.Contains(err.Error(), "budget 30s, checked bridge interfaces: none") {
 		t.Fatalf("expected error to state no bridge interfaces were found, got: %v", err)
 	}
 }
