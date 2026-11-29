@@ -27,8 +27,9 @@ GITHUB_REPO=myorg/myrepo ./create-macos-tart-runner.sh
 From the repository root, run `bash .github/runners/test-prepare-tart-base.sh`
 (also part of `make test-macos-tart-runner`). With fake Homebrew, `az`, and `tart` commands it
 checks Azure CLI cask provisioning, that guest steps sent over SSH stdin still run to the end when a
-guest command reads stdin, and the disk size logic (`TART_DISK_SIZE_GB`, default 80; an image
-that is already larger keeps its size).
+guest command reads stdin, the disk size logic (`TART_DISK_SIZE_GB`, default 80; an image
+that is already larger keeps its size), and that `python3` in the image is the pinned Homebrew
+`python@3.15` (ansible pulls it in, and Homebrew links `python3` to the newest installed Python).
 
 ---
 

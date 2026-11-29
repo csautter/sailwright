@@ -55,8 +55,8 @@ VNCSNAPSHOT_VERSION="1.2a"
 XORRISO_VERSION="1.5.8.pl02"
 # renovate: datasource=custom.homebrew-formula depName=ansible packageName=ansible versioning=loose
 ANSIBLE_VERSION="14.5.0"
-# renovate: datasource=custom.homebrew-formula depName=python@3.13 packageName=python@3.13 versioning=loose
-PYTHON_3_13_VERSION="3.13.16"
+# renovate: datasource=custom.homebrew-formula depName=python@3.15 packageName=python@3.15 versioning=loose
+PYTHON_3_15_VERSION="3.15.2"
 
 RUNNER_VERSION="${RUNNER_VERSION:-$DEFAULT_RUNNER_VERSION}"
 # ───────────────────────────────────────────────────────────────────────────────
@@ -460,7 +460,31 @@ brew_install "FFmpeg"      ffmpeg                    ffmpeg                "${FF
 brew_install "vncsnapshot" vncsnapshot               vncsnapshot           "${VNCSNAPSHOT_VERSION}"
 brew_install "xorriso"     xorriso                   xorriso               "${XORRISO_VERSION}"
 brew_install "Ansible"     ansible                   ansible               "${ANSIBLE_VERSION}"
-brew_install "Python 3"    python3                   python@3.13           "${PYTHON_3_13_VERSION}"
+brew_install "Python 3"    python3.15                python@3.15           "${PYTHON_3_15_VERSION}"
+
+# check_default_python3 MAJOR.MINOR
+#   Fails unless the python3 on PATH is MAJOR.MINOR. Homebrew links python3 to
+#   the newest python@3.x it has installed, which a dependency (ansible pulls
+#   in python@3.15) can change; brew_install above only checks python3.15.
+check_default_python3() {
+	local expected="$1" actual path
+
+	path="$(command -v python3 || true)"
+	if [[ -z "${path}" ]]; then
+		echo "ERROR: python3 not found on PATH; expected Python ${expected}." >&2
+		return 1
+	fi
+	actual="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+	if [[ "${actual}" != "${expected}" ]]; then
+		echo "ERROR: python3 (${path}) is Python ${actual}; expected Python ${expected}." >&2
+		return 1
+	fi
+	echo "python3 (${path}) is Python ${actual}."
+}
+provision_step "Default python3" "
+$(declare -f check_default_python3)
+check_default_python3 $(ssh_quote "${PYTHON_3_15_VERSION%.*}")
+"
 
 # ── UTM automation ────────────────────────────────────────────────────────────
 # CI drives UTM with AppleScript from the runner's SSH session. Clear the cask's

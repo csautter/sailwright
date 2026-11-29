@@ -72,7 +72,7 @@ check_provisioning older '0.0.1' "$list" 'upgrade --cask azure-cli' "$list"
 # Print the named top-level shell functions of the script under test.
 extract_functions() {
 	awk -v names=" $* " '
-		match($0, /^[a-z_]+\(\) \{/) {
+		match($0, /^[a-z0-9_]+\(\) \{/) {
 			name = substr($0, 1, index($0, "(") - 1)
 			if (index(names, " " name " ")) { printing = 1 }
 		}
@@ -156,3 +156,33 @@ if PATH="${bin}:${PATH}" FAKE_TART_LOG="$log" FAKE_TART_DISK=50 \
 	fail "disk size: a non-numeric TART_DISK_SIZE_GB must be rejected"
 fi
 printf 'ok - disk size (invalid target)\n'
+
+# ── Default python3 ───────────────────────────────────────────────────────────
+{
+	extract_functions check_default_python3
+	printf 'check_default_python3 "$@"\n'
+} >"${TEST_ROOT}/python.sh"
+python_bin="${TEST_ROOT}/python-bin"
+mkdir -p "$python_bin"
+
+check_default_python() {
+	local scenario="$1" installed="$2" expected="$3" want="$4"
+	rm -f "${python_bin}/python3"
+	if [[ -n "$installed" ]]; then
+		printf '#!/bin/sh\necho %s\n' "$installed" >"${python_bin}/python3"
+		chmod +x "${python_bin}/python3"
+	fi
+	if PATH="${python_bin}" /bin/bash "${TEST_ROOT}/python.sh" "$expected" >"${TEST_ROOT}/output" 2>&1; then
+		[[ "$want" == pass ]] || fail "default python3 (${scenario}) must fail: $(cat "${TEST_ROOT}/output")"
+	else
+		[[ "$want" == fail ]] || fail "default python3 (${scenario}) failed: $(cat "${TEST_ROOT}/output")"
+		grep -q "expected Python ${expected}" "${TEST_ROOT}/output" ||
+			fail "default python3 (${scenario}) must name the expected version: $(cat "${TEST_ROOT}/output")"
+	fi
+	printf 'ok - default python3 (%s)\n' "$scenario"
+}
+
+check_default_python match 3.15 3.15 pass
+check_default_python older 3.13 3.15 fail
+check_default_python newer 3.16 3.15 fail
+check_default_python missing "" 3.15 fail
