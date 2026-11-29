@@ -33,6 +33,8 @@ jobs:
           bash -n .github/runners/test-create-macos-tart-runner.sh
           bash -n .github/runners/prepare-guest-network.sh
           bash -n .github/runners/prepare-utm-automation.sh
+          bash -n .github/runners/prepare-tart-base.sh
+          bash -n .github/runners/test-prepare-tart-base.sh
 
       - name: Run shutdown behavior tests
         shell: bash

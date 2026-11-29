@@ -143,6 +143,7 @@ test-build-specific:
 
 test-macos-tart-runner:
 	bash ./.github/runners/test-create-macos-tart-runner.sh
+	bash ./.github/runners/test-prepare-tart-base.sh
 
 test-gh-runner-func-request:
 	# Usage:

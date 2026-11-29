@@ -14,6 +14,7 @@ set -e
 #   VM_SSH_USER        - SSH user inside the VM             (default: admin)
 #   VM_SSH_PASS        - SSH password inside the VM         (default: admin)
 #   NET_INTERFACE      - bridged network interface          (default: Wi-Fi)
+#   TART_DISK_SIZE_GB  - minimum disk size of the image in GB (default: 80)
 #   RUNNER_DIR         - install directory inside the VM    (default: /Users/admin/actions-runner)
 #   RUNNER_VERSION     - GitHub Actions runner version      (default: pinned below)
 
@@ -24,6 +25,7 @@ TART_GOLDEN_IMAGE="${TART_GOLDEN_IMAGE:-tahoe-runner}"
 VM_SSH_USER="${VM_SSH_USER:-admin}"
 VM_SSH_PASS="${VM_SSH_PASS:-admin}"
 NET_INTERFACE="${NET_INTERFACE:-Wi-Fi}"
+TART_DISK_SIZE_GB="${TART_DISK_SIZE_GB:-80}"
 RUNNER_DIR="${RUNNER_DIR:-/Users/admin/actions-runner}"
 BUILD_VM="build-${TART_GOLDEN_IMAGE}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -71,6 +73,11 @@ for cmd in tart sshpass; do
 	fi
 done
 
+if [[ ! "${TART_DISK_SIZE_GB}" =~ ^[1-9][0-9]*$ ]]; then
+	echo "ERROR: TART_DISK_SIZE_GB must be a positive integer, got '${TART_DISK_SIZE_GB}'."
+	exit 1
+fi
+
 echo "Runner version: ${RUNNER_VERSION}"
 RUNNER_ARCHIVE="actions-runner-osx-arm64-${RUNNER_VERSION}.tar.gz"
 RUNNER_DOWNLOAD_URL="https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_ARCHIVE}"
@@ -94,14 +101,28 @@ fi
 echo "Cloning '${TART_SOURCE_IMAGE}' → '${BUILD_VM}' ..."
 tart clone "${TART_SOURCE_IMAGE}" "${BUILD_VM}"
 
-# ─── Increase disk size by 40 GB ─────────────────────────────────────────────
+# ─── Grow the disk to TART_DISK_SIZE_GB ──────────────────────────────────────
 # The CI job needs ~6 GB for the extracted Windows ISO source files,
 # ~6 GB for the output ISO, plus the existing tooling (~14 GB used on base).
-# 17 GB free after +20 GB was insufficient; +40 GB gives ~37 GB free headroom.
-current_disk_gb=$(tart get "${BUILD_VM}" --format json | python3 -c "import sys,json,math; print(math.ceil(float(json.load(sys.stdin)['Size'])))")
-new_disk_gb=$((current_disk_gb + 50))
-echo "Resizing disk: ${current_disk_gb} GB → ${new_disk_gb} GB ..."
-tart set "${BUILD_VM}" --disk-size "${new_disk_gb}"
+# 80 GB leaves enough headroom. Tart can only grow a disk, so a source image
+# that is already larger keeps its size. Read "Disk" (the virtual disk size),
+# not "Size" (the space currently used on the host).
+resize_build_vm_disk() {
+	local vm="$1" target_gb="$2" current_gb
+
+	if [[ ! "${target_gb}" =~ ^[1-9][0-9]*$ ]]; then
+		echo "ERROR: TART_DISK_SIZE_GB must be a positive integer, got '${target_gb}'." >&2
+		return 1
+	fi
+	current_gb="$(tart get "${vm}" --format json | python3 -c "import sys,json; print(int(json.load(sys.stdin)['Disk']))")"
+	if ((current_gb >= target_gb)); then
+		echo "Disk size ${current_gb} GB already meets ${target_gb} GB."
+		return 0
+	fi
+	echo "Resizing disk: ${current_gb} GB → ${target_gb} GB ..."
+	tart set "${vm}" --disk-size "${target_gb}"
+}
+resize_build_vm_disk "${BUILD_VM}" "${TART_DISK_SIZE_GB}"
 
 # ─── Cleanup trap (only deletes build VM on failure) ─────────────────────────
 BUILD_SUCCESS=false
@@ -142,6 +163,21 @@ ssh_quote() {
 	printf '%q' "$1"
 }
 
+# vm_bash [ARGS...] < SCRIPT
+#   Runs SCRIPT with /bin/bash in the VM. The script travels on stdin, so any
+#   guest command that reads stdin (Homebrew installers, post-install hooks)
+#   would consume the rest of it: those lines then never run, and the step
+#   still exits 0. Wrapping the script in one { ...; } group makes bash parse
+#   all of it before running anything, and the group's stdin is /dev/null.
+#   ARGS must already be quoted for the remote shell (see ssh_quote).
+vm_bash() {
+	{
+		printf '{\n'
+		cat
+		printf '\n} </dev/null\n'
+	} | vm_ssh /bin/bash -s -- "$@"
+}
+
 # ─── Wait for SSH ─────────────────────────────────────────────────────────────
 until vm_ssh "true" 2>/dev/null; do
 	echo "Waiting for SSH to become available..."
@@ -158,7 +194,7 @@ provision_step() {
 	local label="$1"
 	local body="$2"
 	echo "── ${label} ─────────────────────────────────────────────────────"
-	vm_ssh bash <<ENDSSH
+	vm_bash <<ENDSSH
 eval "\$(/opt/homebrew/bin/brew shellenv)" 2>/dev/null || true
 set -e
 ${body}
@@ -386,7 +422,7 @@ ${status_line}
 }
 
 # ── Homebrew (must run first; brew may not exist yet) ─────────────────────────
-vm_ssh bash <<'PROVISION'
+vm_bash <<'PROVISION'
 set -e
 
 BREW="/opt/homebrew/bin/brew"
@@ -431,12 +467,12 @@ brew_install "Python 3"    python3                   python@3.13           "${PY
 # Gatekeeper quarantine and grant Automation up front, then prove that UTM
 # answers; otherwise every job waits on GUI prompts that nobody can confirm.
 echo "── UTM automation ─────────────────────────────────────────────────────"
-vm_ssh /bin/bash -s -- --verify <"${SCRIPT_DIR}/prepare-utm-automation.sh"
+vm_bash --verify <"${SCRIPT_DIR}/prepare-utm-automation.sh"
 
 # ─── Download and install GitHub Actions runner ───────────────────────────────
 echo "Installing GitHub Actions runner ${RUNNER_VERSION} into golden image..."
 
-vm_ssh bash -s -- \
+vm_bash \
 	"$(ssh_quote "${RUNNER_DIR}")" \
 	"$(ssh_quote "${RUNNER_ARCHIVE}")" \
 	"$(ssh_quote "${RUNNER_DOWNLOAD_URL}")" \

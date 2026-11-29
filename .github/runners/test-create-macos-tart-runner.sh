@@ -485,8 +485,15 @@ EOF_KILLALL
 	cat >"${FAKE_GUEST_BIN}/osascript" <<'EOF_OSASCRIPT'
 #!/usr/bin/env bash
 printf 'osascript %s\n' "$*" >>"${TEST_LOG_DIR}/guest.log"
+[[ -z "${FAKE_OSASCRIPT_STDERR:-}" ]] || printf '%s\n' "${FAKE_OSASCRIPT_STDERR}" >&2
 exit "${FAKE_OSASCRIPT_EXIT:-0}"
 EOF_OSASCRIPT
+
+	cat >"${FAKE_GUEST_BIN}/lsregister" <<'EOF_LSREGISTER'
+#!/usr/bin/env bash
+printf 'lsregister %s\n' "$*" >>"${TEST_LOG_DIR}/guest.log"
+exit "${FAKE_LSREGISTER_EXIT:-0}"
+EOF_LSREGISTER
 
 	chmod +x "${FAKE_GUEST_BIN}"/*
 }
@@ -540,7 +547,7 @@ begin_test() {
 	unset FAKE_TART_IP FAKE_SSH_UTM_EXIT FAKE_SSH_UTM_EXIT_QUEUE FAKE_SSH_NETWORK_EXIT FAKE_SSH_NETWORK_EXIT_QUEUE FAKE_TART_RUNNING FAKE_ROUTER
 	unset FAKE_DNS_OK FAKE_DNS_QUEUE FAKE_HTTP_CODE FAKE_RESOLVER FAKE_SSH_NETWORK_BLOCK
 	rm -rf "${TART_HOME}"
-	unset FAKE_BUNDLE_ID FAKE_TCC_AUTH_VALUE FAKE_OSASCRIPT_EXIT
+	unset FAKE_BUNDLE_ID FAKE_TCC_AUTH_VALUE FAKE_OSASCRIPT_EXIT FAKE_OSASCRIPT_STDERR FAKE_LSREGISTER_EXIT
 	: >"${TEST_LOG_DIR}/guest.log"
 	: >"${TEST_LOG_DIR}/sqlite.log"
 
@@ -891,6 +898,7 @@ run_guest_script() {
 	UTM_APP="${UTM_APP_OVERRIDE:-${app}}" \
 	TCC_DB="${TEST_LOG_DIR}/TCC.db" \
 	UTM_VERIFY_TIMEOUT="5" \
+	LSREGISTER="${FAKE_GUEST_BIN}/lsregister" \
 	bash "${UTM_AUTOMATION_UNDER_TEST}" "$@" >"${TEST_LOG_DIR}/output" 2>&1
 }
 
@@ -909,6 +917,42 @@ test_guest_clears_quarantine_and_grants_ssh_automation() {
 	assert_contains "${TEST_LOG_DIR}/sqlite.log" "VALUES ('kTCCServiceAppleEvents', '/usr/libexec/sshd-keygen-wrapper', 1, 2, 3, 1, X'$(hex_of 'identifier "com.apple.sshd-keygen-wrapper" and anchor apple')', NULL, 0, 'com.utmapp.UTM', X'$(hex_of 'anchor apple generic and identifier "com.utmapp.UTM"')', 0);"
 	assert_contains "${TEST_LOG_DIR}/output" "UTM: Automation granted for /usr/libexec/sshd-keygen-wrapper -> com.utmapp.UTM."
 	assert_not_contains "${TEST_LOG_DIR}/guest.log" "osascript"
+}
+
+test_guest_registers_utm_with_launchservices() {
+	begin_test "guest-launchservices"
+
+	run_guest_script --verify || fail "verify failed: $(cat "${TEST_LOG_DIR}/output")"
+
+	assert_contains "${TEST_LOG_DIR}/guest.log" "lsregister -f ${TEST_LOG_DIR}/UTM.app"
+	local register_line verify_line
+	register_line="$(grep -n '^lsregister ' "${TEST_LOG_DIR}/guest.log" | head -1 | cut -d: -f1)"
+	verify_line="$(grep -n '^osascript ' "${TEST_LOG_DIR}/guest.log" | head -1 | cut -d: -f1)"
+	[[ -n "$register_line" && -n "$verify_line" && "$register_line" -lt "$verify_line" ]] ||
+		fail "UTM must be registered before Apple Events are sent (register=${register_line:-none}, verify=${verify_line:-none})"
+}
+
+test_guest_launchservices_failure_is_fatal() {
+	begin_test "guest-launchservices-failure"
+	export FAKE_LSREGISTER_EXIT="1"
+
+	if run_guest_script; then
+		fail "a failed LaunchServices registration must fail"
+	fi
+	assert_contains "${TEST_LOG_DIR}/output" "could not register ${TEST_LOG_DIR}/UTM.app with LaunchServices"
+}
+
+test_guest_verify_reports_unknown_application() {
+	begin_test "guest-verify-unknown-app"
+	export FAKE_OSASCRIPT_EXIT="1"
+	export FAKE_OSASCRIPT_STDERR='5:36: syntax error: Can’t get application id "com.utmapp.UTM". (-1728)'
+
+	if run_guest_script --verify; then
+		fail "an unknown application must fail the golden image build"
+	fi
+	assert_contains "${TEST_LOG_DIR}/output" "osascript could not address UTM (com.utmapp.UTM), exit status 1:"
+	assert_contains "${TEST_LOG_DIR}/output" "(-1728)"
+	assert_not_contains "${TEST_LOG_DIR}/output" "did not answer Apple Events within"
 }
 
 test_guest_preparation_is_idempotent() {
@@ -1258,6 +1302,9 @@ run_test test_utm_preparation_retries_transient_ssh_failure
 run_test test_utm_preparation_can_be_disabled
 run_test test_worker_cycle_prepares_utm_before_config
 run_test test_guest_clears_quarantine_and_grants_ssh_automation
+run_test test_guest_registers_utm_with_launchservices
+run_test test_guest_launchservices_failure_is_fatal
+run_test test_guest_verify_reports_unknown_application
 run_test test_guest_preparation_is_idempotent
 run_test test_guest_verify_launches_and_quits_utm
 run_test test_guest_verify_failure_is_fatal
