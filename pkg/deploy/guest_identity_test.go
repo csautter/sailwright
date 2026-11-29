@@ -440,7 +440,10 @@ func TestConfigureNamedUTMGuestUsesBundleUUID(t *testing.T) {
 					if timeout <= 0 || timeout > tc.budget {
 						t.Fatalf("lookup timeout %s outside the remaining budget %s", timeout, tc.budget)
 					}
+					// Answer in-process: spawning the mock under a sub-second
+					// deadline flakes on loaded hosts (release kit KIT-04).
 					time.Sleep(lookupTime)
+					return strings.ToLower(guestIdentityTestUTMUUID) + "\n", nil
 				} else if timeout != instanceIDQueryTimeout {
 					t.Fatalf("lookup timeout %s, want %s", timeout, instanceIDQueryTimeout)
 				}
