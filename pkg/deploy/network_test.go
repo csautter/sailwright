@@ -335,6 +335,41 @@ func TestLibvirtUserPortForwardExposure(t *testing.T) {
 	}
 }
 
+func utmTemplateDisablesHostIsolation(data []byte) bool {
+	adapters := utmNetworkAdapters(data)
+	if len(adapters) == 0 {
+		return false
+	}
+	for _, adapter := range adapters {
+		values, valid := plistDictionary(adapter)
+		isolation := values["IsolateFromHost"]
+		if !valid || isolation.XMLName.Local != "false" || len(isolation.Children) != 0 || strings.TrimSpace(isolation.Text) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func TestUtmTemplateDisablesHostIsolation(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		isolation string
+		want      bool
+	}{
+		{"LF", "<key>IsolateFromHost</key>\n\t\t\t<false/>", true},
+		{"CRLF", "<key>IsolateFromHost</key>\r\n\t\t\t<false/>", true},
+		{"true", "<key>IsolateFromHost</key>\n\t\t\t<true/>", false},
+		{"missing", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plist := `<plist><dict><key>Network</key><array><dict><key>Mode</key><string>Shared</string>` + tc.isolation + `</dict></array></dict></plist>`
+			if got := utmTemplateDisablesHostIsolation([]byte(plist)); got != tc.want {
+				t.Errorf("host isolation disabled = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestShippedUtmTemplatesDefaultToSharedNat(t *testing.T) {
 	t.Setenv(UtmNetworkModeEnvVar, "")
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
@@ -360,7 +395,7 @@ func TestShippedUtmTemplatesDefaultToSharedNat(t *testing.T) {
 			if strings.Contains(string(data), "<string>Bridged</string>") {
 				t.Fatalf("%s must not contain Bridged mode by default", template)
 			}
-			if !strings.Contains(string(data), "<key>IsolateFromHost</key>\n\t\t\t<false/>") {
+			if !utmTemplateDisablesHostIsolation(data) {
 				t.Fatalf("%s must keep IsolateFromHost=false so host SSH/WinRM reaches Shared guests", template)
 			}
 		})
