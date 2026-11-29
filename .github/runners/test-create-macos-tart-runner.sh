@@ -945,7 +945,7 @@ test_guest_launchservices_failure_is_fatal() {
 test_guest_verify_reports_unknown_application() {
 	begin_test "guest-verify-unknown-app"
 	export FAKE_OSASCRIPT_EXIT="1"
-	export FAKE_OSASCRIPT_STDERR='5:36: syntax error: Can’t get application id "com.utmapp.UTM". (-1728)'
+	export FAKE_OSASCRIPT_STDERR="5:36: syntax error: Can't get application id \"com.utmapp.UTM\". (-1728)"
 
 	if run_guest_script --verify; then
 		fail "an unknown application must fail the golden image build"
