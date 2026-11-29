@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1075,9 +1076,10 @@ func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMac
 	if err != nil {
 		return "", fmt.Errorf("failed to extract UTM MAC address from %q: %w", configPath, err)
 	}
-	// An existing Bridged bundle is attached to a physical network rather than a
-	// UTM bridge, so its guest-reported address is validated against that network.
-	bridged := vm.Name != "" && alchemy_deploy.UtmConfigNetworkMode(content).Mode == "bridged"
+	var bridgeAttachments []string
+	if vm.Name != "" {
+		bridgeAttachments = alchemy_deploy.UtmConfigBridgeInterfaces(content)
+	}
 	var servicePort int
 	if options.waitForService {
 		servicePort, err = resolveUtmGuestServicePort(projectDir, vm)
@@ -1138,14 +1140,22 @@ func discoverUtmVMIPv4WithOptions(projectDir string, vm alchemy_build.VirtualMac
 			interfaces, _ := options.listInterfaces()
 			networks = utmSharedBridgeNetworks(interfaces)
 			agentNetworks := networks
-			if bridged {
-				agentNetworks = utmAttachedPrivateNetworks(interfaces)
+			var ambiguousAttachment bool
+			if len(bridgeAttachments) > 0 {
+				agentNetworks, ambiguousAttachment = utmBridgedNetworks(interfaces, bridgeAttachments)
 			}
 			if len(agentNetworks) > 0 {
 				if uuid == "" {
 					uuid = readUtmBundleUUID(projectDir, configPath, deadline, options)
 				}
 				addresses := readUtmGuestAddresses(projectDir, uuid, agentNetworks, deadline, options)
+				if ambiguousAttachment {
+					// If multiple links could carry the address, verify the
+					// neighbor belongs to this VM before trusting the route.
+					addresses = slices.DeleteFunc(addresses, func(ip string) bool {
+						return !utmNeighborHasMAC(projectDir, ip, macAddress, deadline, options)
+					})
+				}
 				if len(addresses) > 0 {
 					primeNeeded = false
 					return resolveNamedCandidates(addresses, "addresses reported by the guest agent")

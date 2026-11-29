@@ -51,21 +51,54 @@ func utmSharedBridgeNetworks(interfaces []utmHostInterface) []*net.IPNet {
 	return networks
 }
 
-// utmAttachedPrivateNetworks returns the private IPv4 networks of every active
-// host interface, which includes the physical network of a Bridged guest.
-func utmAttachedPrivateNetworks(interfaces []utmHostInterface) []*net.IPNet {
-	var networks []*net.IPNet
+// utmBridgedNetworks returns the on-link IPv4 networks of the configured
+// interfaces. For UTM's automatic selection, only Ethernet interfaces can
+// supply candidates; Shared bridges and tunnel interfaces are excluded.
+func utmBridgedNetworks(interfaces []utmHostInterface, attachments []string) (networks []*net.IPNet, ambiguous bool) {
+	automatic := slices.Contains(attachments, "")
+	var eligibleInterfaces int
 	for _, iface := range interfaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
+		if !slices.Contains(attachments, iface.Name) && !(automatic && strings.HasPrefix(iface.Name, "en")) {
+			continue
+		}
+		before := len(networks)
 		for _, addr := range iface.Addrs {
-			if network, ok := addr.(*net.IPNet); ok && isPrivateIPv4(network.IP) {
+			if network, ok := addr.(*net.IPNet); ok && network.IP.To4() != nil {
 				networks = append(networks, network)
 			}
 		}
+		if len(networks) > before {
+			eligibleInterfaces++
+		}
 	}
-	return networks
+	return networks, eligibleInterfaces > 1
+}
+
+func inUtmGuestSubnet(address string, networks []*net.IPNet) bool {
+	ip := net.ParseIP(address).To4()
+	if ip == nil || (!ip.IsGlobalUnicast() && !ip.IsLinkLocalUnicast()) {
+		return false
+	}
+	return slices.ContainsFunc(networks, func(network *net.IPNet) bool {
+		if !network.Contains(ip) || ip.Equal(network.IP) {
+			return false
+		}
+		prefix, bits := network.Mask.Size()
+		if bits != 32 || prefix == 0 {
+			return false
+		}
+		// Both addresses in a /31 are usable. On larger subnets reject
+		// the network and directed broadcast addresses.
+		if prefix == 31 {
+			return true
+		}
+		hostMask := ^ipv4ToUint32(net.IP(network.Mask))
+		hostBits := ipv4ToUint32(ip) & hostMask
+		return hostBits != 0 && hostBits != hostMask
+	})
 }
 
 // readUtmConfigXML reads config.plist and converts a binary plist to XML within
@@ -160,7 +193,7 @@ func readUtmGuestAddresses(projectDir, uuid string, networks []*net.IPNet, deadl
 	var addresses []string
 	for line := range strings.Lines(output) {
 		ip := strings.TrimSpace(line)
-		if inUtmSharedBridgeSubnet(ip, networks) && !slices.Contains(addresses, ip) {
+		if inUtmGuestSubnet(ip, networks) && !slices.Contains(addresses, ip) {
 			addresses = append(addresses, ip)
 		}
 	}

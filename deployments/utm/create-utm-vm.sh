@@ -106,12 +106,7 @@ if [[ "$os" == ubuntu* ]]; then
 fi
 
 vm_name="$os-$arch${instance_name:+-$instance_name}-dev-alchemy"
-if [ "$network_mode_plist" = "Bridged" ] && [ "$allow_insecure_credentials" != 1 ] &&
-	[ ! -f "$utm_vm_dir/$vm_name.utm/config.plist" ]; then
-	echo "Refusing to create a Bridged UTM VM with the image's default guest credentials: use Shared networking, run \`sailwright create\` so its guest-security guard applies, or pass --allow-insecure-credentials to accept the risk." >&2
-	exit 1
-fi
-mkdir -p "$utm_vm_dir/$vm_name.utm/Data"
+final_bundle="$utm_vm_dir/$vm_name.utm"
 
 if [ "$os" = "Windows11" ] && [ ! -f "$qemu_img" ]; then
 	echo "The required qcow2 image for Windows 11 $arch is missing. Please run the create-qemu-qcow2-disk.sh script first."
@@ -143,112 +138,88 @@ generate_uuid() {
 os_lower=$(echo "$os" | awk '{print tolower($0)}')
 os_lower_first_part=$(echo "$os_lower" | cut -d'-' -f1)
 
-# utm_network_mode_awk rewrites (check=0) or verifies (check=1) the Mode of
-# every adapter in the top-level Network array. It scans the whole document by
-# tags, so whitespace and line breaks between elements do not matter. It exits
-# non-zero unless every adapter has exactly one string Mode (equal to the mode
-# when verifying), so a template it cannot interpret is refused.
-utm_network_mode_awk() {
-	awk -v mode="$1" -v check="$2" '
-		{ doc = doc $0 "\n" }
-		END {
-			rest = doc; out = ""; depth = 0; net_depth = -1; bad = 0
-			in_key = 0; key_text = ""; pending_key = ""; pending_depth = -1
-			adapters = 0; adapter_modes = 0; in_mode = 0; mode_text = ""
-			while (match(rest, /<[^>]*>/)) {
-				text = substr(rest, 1, RSTART - 1)
-				tag = substr(rest, RSTART, RLENGTH)
-				rest = substr(rest, RSTART + RLENGTH)
-				if (in_key) { key_text = key_text text }
-				if (in_mode) {
-					if (tag != "</string>") { bad = 1; mode_text = mode_text text tag; continue }
-					mode_text = mode_text text
-					if (check && mode_text != mode) { bad = 1 }
-					out = out mode tag
-					in_mode = 0; depth--
-					continue
-				}
-				out = out text
-				if (tag ~ /^<[?!]/) { out = out tag; continue }
-				if (tag ~ /^<\//) {
-					if (tag == "</key>" && in_key) {
-						in_key = 0; pending_key = key_text; pending_depth = depth
-					}
-					if (net_depth > 0 && depth == net_depth + 1 && tag == "</dict>") {
-						if (adapter_modes != 1) { bad = 1 }
-					}
-					if (depth == net_depth) { net_depth = -2 }
-					depth--
-					out = out tag
-					continue
-				}
-				self_closing = (tag ~ /\/>$/)
-				name = tag; sub(/^</, "", name); sub(/[[:space:]\/>].*$/, "", name)
-				element_depth = depth + 1
-				is_value = (pending_key != "" && element_depth == pending_depth && name != "key")
-				if (is_value && pending_key == "Network" && pending_depth == 3 && net_depth == -1) {
-					if (name == "array" && !self_closing) { net_depth = element_depth } else { bad = 1 }
-				}
-				if (net_depth > 0 && element_depth == net_depth + 1) {
-					if (name == "dict" && !self_closing) { adapters++; adapter_modes = 0 } else { bad = 1 }
-				}
-				if (is_value && pending_key == "Mode" && net_depth > 0 && pending_depth == net_depth + 2) {
-					adapter_modes++
-					if (name == "string" && !self_closing) {
-						out = out tag; depth++; in_mode = 1; mode_text = ""
-						pending_key = ""
-						continue
-					}
-					if (name == "string" && !check) { tag = "<string>" mode "</string>" } else { bad = 1 }
-				}
-				if (is_value) { pending_key = "" }
-				if (name == "key" && !self_closing) { in_key = 1; key_text = "" }
-				if (!self_closing) { depth++ }
-				out = out tag
-			}
-			out = out rest
-			if (bad || in_mode || net_depth != -2 || adapters == 0) { exit 1 }
-			if (!check) { printf "%s", out }
-		}
-	'
+# Validate each dictionary before reading its values so duplicate keys cannot
+# hide a different Network section or adapter Mode.
+render_utm_network() {
+	python3 -I - "$1" "$network_mode_plist" "$allow_insecure_credentials" <<'PYTHON'
+import sys
+import xml.etree.ElementTree as ET
+
+path, override, allow_insecure_credentials = sys.argv[1:]
+
+def dictionary(node):
+    result = {}
+    if node.tag != "dict" or len(node) % 2:
+        raise ValueError("expected a plist dictionary")
+    for key, value in zip(node[::2], node[1::2]):
+        if key.tag != "key" or len(key) or key.text in result:
+            raise ValueError("invalid or duplicate plist key")
+        result[key.text] = value
+    return result
+
+def network_modes(root):
+    if root.tag != "plist" or len(root) != 1:
+        raise ValueError("expected one plist root dictionary")
+    network = dictionary(root[0]).get("Network")
+    if network is None or network.tag != "array" or not len(network):
+        raise ValueError("expected a top-level Network array with adapters")
+    modes = []
+    for adapter in network:
+        mode = dictionary(adapter).get("Mode")
+        if mode is None or mode.tag != "string" or len(mode):
+            raise ValueError("expected one string Mode per adapter")
+        modes.append(mode)
+    return modes
+
+try:
+    plist = ET.parse(path)
+    modes = network_modes(plist.getroot())
+    if override:
+        for mode in modes:
+            mode.text = override
+        plist.write(path, encoding="utf-8", xml_declaration=True)
+        modes = network_modes(ET.parse(path).getroot())
+        if any(mode.text != override for mode in modes):
+            raise ValueError("rendered adapter Mode differs from requested Mode")
+    if any(mode.text not in {"Shared", "Bridged", "Host", "Emulated"} for mode in modes):
+        raise ValueError("unrecognized Network adapter Mode")
+except (ET.ParseError, OSError, ValueError) as err:
+    sys.exit(f"Cannot set UTM network mode: {err}")
+
+if any(mode.text == "Bridged" for mode in modes) and allow_insecure_credentials != "1":
+    sys.exit("Refusing to create a Bridged UTM VM with the image's default guest credentials: "
+             "use Shared networking, run sailwright create so its guest-security guard applies, "
+             "or pass --allow-insecure-credentials to accept the risk.")
+PYTHON
 }
 
-apply_utm_network_mode() {
-	utm_network_mode_awk "$1" 0
-}
-
-verify_utm_network_mode() {
-	utm_network_mode_awk "$1" 1
-}
-
-if [ ! -f "$utm_vm_dir/$vm_name.utm/config.plist" ]; then
+bundle_dir="$final_bundle"
+stage_dir=""
+if [ ! -f "$final_bundle/config.plist" ]; then
+	if [ -e "$final_bundle" ] || [ -L "$final_bundle" ]; then
+		echo "UTM bundle already exists without config.plist: $final_bundle" >&2
+		exit 1
+	fi
+	mkdir -p "$utm_vm_dir"
+	stage_dir=$(mktemp -d "$utm_vm_dir/.sailwright-utm.XXXXXXXX")
+	trap 'rm -rf -- "$stage_dir"' EXIT
+	bundle_dir="$stage_dir/$vm_name.utm"
+	mkdir -p "$bundle_dir/Data"
 	echo "Creating UTM VM config..."
 
-	config_tmp="$utm_vm_dir/$vm_name.utm/config.plist.tmp"
 	QCOW_IMAGE="$os-$arch.qcow2" \
 		VM_NAME="$vm_name" \
 		MAC_ADDRESS="$mac_address" \
 		UUID="$(generate_uuid)" \
 		UUID_CD="$(generate_uuid)" \
 		UUID_DISK="$(generate_uuid)" \
-		envsubst <"$project_root/deployments/utm/$os_lower_first_part-$arch/config.plist" >"$config_tmp"
-
-	if [ -n "$network_mode_plist" ]; then
-		rendered_tmp="$config_tmp.rendered"
-		if ! apply_utm_network_mode "$network_mode_plist" <"$config_tmp" >"$rendered_tmp" ||
-			! verify_utm_network_mode "$network_mode_plist" <"$rendered_tmp"; then
-			rm -f "$config_tmp" "$rendered_tmp"
-			echo "Cannot set UTM network mode $network_mode_plist: the config.plist template has no recognizable Network adapter Mode." >&2
-			exit 1
-		fi
-		rm -f "$config_tmp"
-		mv "$rendered_tmp" "$utm_vm_dir/$vm_name.utm/config.plist"
-	else
-		mv "$config_tmp" "$utm_vm_dir/$vm_name.utm/config.plist"
-	fi
+		envsubst <"$project_root/deployments/utm/$os_lower_first_part-$arch/config.plist" >"$bundle_dir/config.plist"
+	render_utm_network "$bundle_dir/config.plist"
+else
+	mkdir -p "$bundle_dir/Data"
 fi
 
-utm_qcow2="$utm_vm_dir/$vm_name.utm/Data/$os_lower-$arch.qcow2"
+utm_qcow2="$bundle_dir/Data/$os_lower-$arch.qcow2"
 if [ ! -f "$utm_qcow2" ]; then
 	echo "Copying the qcow2 image to UTM VM directory..."
 	# An APFS clone shares the image's blocks with the cache until either file
@@ -264,5 +235,13 @@ if [ ! -f "$utm_qcow2" ]; then
 	fi
 else
 	echo "The qcow2 image already exists in the UTM VM directory. Skipping copy."
+fi
+if [ -n "$stage_dir" ]; then
+	# Move into the parent by basename and refuse a competing publication.
+	mv -n "$bundle_dir" "$utm_vm_dir/"
+	if [ -d "$bundle_dir" ]; then
+		echo "UTM bundle already exists: $final_bundle" >&2
+		exit 1
+	fi
 fi
 echo "$os $arch UTM VM setup is complete. You can now open UTM and start the VM."

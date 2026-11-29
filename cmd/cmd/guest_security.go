@@ -49,23 +49,29 @@ func warnGuestSecurity(writer io.Writer, vm alchemy_build.VirtualMachineConfig, 
 }
 
 func checkGuestSecurity(vm alchemy_build.VirtualMachineConfig, creating, allow bool, writer io.Writer) error {
+	_, err := guestSecurityDecision(vm, creating, allow, writer)
+	return err
+}
+
+func guestSecurityDecision(vm alchemy_build.VirtualMachineConfig, creating, allow bool, writer io.Writer) (bool, error) {
 	if vm.OS == "local" {
-		return nil
+		return false, nil
 	}
 	network, origin, private, err := guestSecurityInfo(vm, creating)
 	if err != nil {
-		return err
+		return false, err
 	}
 	warnGuestSecurity(writer, vm, network, origin, private)
 	configPath := filepath.Join(alchemy_build.GetDirectoriesInstance().ConfigDir, "config.yaml")
 	configAllow, err := readGuestSecurityOverride(configPath)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if network.Mode != "nat" && !private && !allow && !configAllow {
-		return fmt.Errorf("refusing %s networking with non-private guest credentials for %s: use NAT, change the guest password and configure its credentials, or rebuild with private credentials; to accept the risk explicitly, use --allow-insecure-credentials or security.allow_insecure_credentials: true in %s", network.Mode, createCommandArguments(vm), configPath)
+	acknowledged := allow || configAllow
+	if network.Mode != "nat" && !private && !acknowledged {
+		return false, fmt.Errorf("refusing %s networking with non-private guest credentials for %s: use NAT, change the guest password and configure its credentials, or rebuild with private credentials; to accept the risk explicitly, use --allow-insecure-credentials or security.allow_insecure_credentials: true in %s", network.Mode, createCommandArguments(vm), configPath)
 	}
-	return nil
+	return acknowledged, nil
 }
 
 func guardGuestSecurity(vm alchemy_build.VirtualMachineConfig, creating, allow bool) error {

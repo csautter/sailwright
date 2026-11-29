@@ -43,14 +43,19 @@ func mockMacOSLifecycle(t *testing.T) (alchemy_build.VirtualMachineConfig, strin
 	script := `#!/bin/sh
 set -eu
 printf '%s %s\n' "${0##*/}" "$*" >> "$MOCK_STATE/calls"
+read_uuid() {
+  uuid=$(sed -n 's|.*<key>UUID</key><string>\([^<]*\)</string>.*|\1|p' "$1")
+  if [ -n "$uuid" ]; then printf '%s' "$uuid"; else cat "$1"; fi
+}
 case "${0##*/}" in
  plutil)
   [ "$1" = '-extract' ] && [ "$2" = 'Information.UUID' ] && [ "$3" = 'raw' ] && [ "$4" = '-o' ] && [ "$5" = '-' ]
-  cat "$6"; exit;;
+  read_uuid "$6"; exit;;
  bash)
   [ "$1" != '-lc' ]
-  mkdir -p "$MOCK_BUNDLE"
-  printf 'bbbbbbbb-1111-2222-3333-444444444444' > "$MOCK_BUNDLE/config.plist"
+  staged="$SAILWRIGHT_UTM_VM_DIR/${MOCK_BUNDLE##*/}"
+  mkdir -p "$staged"
+  printf '%s' '<plist><dict><key>Information</key><dict><key>UUID</key><string>bbbbbbbb-1111-2222-3333-444444444444</string></dict><key>Network</key><array><dict><key>Mode</key><string>Shared</string></dict></array></dict></plist>' > "$staged/config.plist"
   exit;;
  stat) cat "$MOCK_STATE/stat"; exit;;
 esac
@@ -82,7 +87,7 @@ case "$*" in
   if [ -f "$MOCK_STATE/preserve" ] && [ -f "$MOCK_BUNDLE/disk" ]; then exit 12; fi
   rm -rf "$MOCK_BUNDLE"
   : > "$MOCK_STATE/ids";;
- *'open POSIX file'*) cat "$MOCK_BUNDLE/config.plist" > "$MOCK_STATE/ids";;
+ *'open POSIX file'*) read_uuid "$MOCK_BUNDLE/config.plist" > "$MOCK_STATE/ids";;
  *'stop targetVM by request'*) printf 'stopped\n' > "$MOCK_STATE/status";;
  *'start targetVM'*)
   grep -q 'bbbbbbbb-1111-2222-3333-444444444444' "$MOCK_STATE/ids"

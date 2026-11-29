@@ -465,12 +465,33 @@ func TestRunUtmDeployOnMacOSNetworkMode(t *testing.T) {
 		VirtualizationEngine: alchemy_build.VirtualizationEngineUtm,
 	}
 	t.Setenv("SAILWRIGHT_UTM_VM_DIR", t.TempDir())
+	bundle, err := utmVirtualMachinePath(vm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderMode := func(t *testing.T, mode string, env []string) {
+		t.Helper()
+		dir, _ := strings.CutPrefix(env[0], "SAILWRIGHT_UTM_VM_DIR=")
+		rendered := filepath.Join(dir, filepath.Base(bundle))
+		t.Cleanup(func() { _ = os.RemoveAll(bundle) })
+		if err := os.MkdirAll(rendered, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		plist := `<plist version="1.0"><dict><key>Network</key><array><dict><key>Mode</key><string>` + mode + `</string></dict></array></dict></plist>`
+		if err := os.WriteFile(filepath.Join(rendered, "config.plist"), []byte(plist), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(rendered, "disk"), []byte("copied disk"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	t.Run("default omits network flag", func(t *testing.T) {
 		t.Setenv(UtmNetworkModeEnvVar, "")
 		var gotArgs []string
-		runUtmDeployCommandWithEnv = func(_ string, _ time.Duration, _ string, args []string, _ []string, _ string) error {
+		runUtmDeployCommandWithEnv = func(_ string, _ time.Duration, _ string, args []string, env []string, _ string) error {
 			gotArgs = append([]string(nil), args...)
+			renderMode(t, "Shared", env)
 			return nil
 		}
 		if err := RunUtmDeployOnMacOS(vm); err != nil {
@@ -481,47 +502,38 @@ func TestRunUtmDeployOnMacOSNetworkMode(t *testing.T) {
 		}
 	})
 
-	bundle, err := utmVirtualMachinePath(vm)
-	if err != nil {
-		t.Fatal(err)
-	}
-	configPath := filepath.Join(bundle, "config.plist")
-	renderMode := func(t *testing.T, mode string) {
-		t.Helper()
-		t.Cleanup(func() { _ = os.RemoveAll(bundle) })
-		if err := os.MkdirAll(bundle, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		plist := `<plist version="1.0"><dict><key>Network</key><array><dict><key>Mode</key><string>` + mode + `</string></dict></array></dict></plist>`
-		if err := os.WriteFile(configPath, []byte(plist), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
 	t.Run("rendered mode that differs from the plan fails", func(t *testing.T) {
 		t.Setenv(UtmNetworkModeEnvVar, "shared")
-		runUtmDeployCommandWithEnv = func(_ string, _ time.Duration, _ string, _ []string, _ []string, _ string) error {
-			renderMode(t, "Bridged")
+		mode := "Bridged"
+		runUtmDeployCommandWithEnv = func(_ string, _ time.Duration, _ string, _ []string, env []string, _ string) error {
+			renderMode(t, mode, env)
 			return nil
 		}
 		err := RunUtmDeployOnMacOS(vm)
-		if err == nil || !strings.Contains(err.Error(), "rendered network mode bridged") {
+		if err == nil || !strings.Contains(err.Error(), "rendered UTM adapter Mode differs from requested Shared") {
 			t.Fatalf("expected mode mismatch error, got %v", err)
 		}
-		if _, statErr := os.Stat(configPath); !os.IsNotExist(statErr) {
-			t.Fatalf("mismatched config.plist was kept: %v", statErr)
+		if exists, err := CreateTargetExists(vm); exists || err != nil {
+			t.Fatalf("failed render left a discoverable bundle: exists=%t, err=%v", exists, err)
+		}
+		if entries, err := os.ReadDir(filepath.Dir(bundle)); err != nil || len(entries) != 0 {
+			t.Fatalf("failed render left staged files: %v, %v", entries, err)
+		}
+		mode = "Shared"
+		if err := RunUtmDeployOnMacOS(vm); err != nil {
+			t.Fatalf("retry after fixing the render: %v", err)
 		}
 	})
 
 	t.Run("bridged passes --network bridged", func(t *testing.T) {
 		t.Setenv(UtmNetworkModeEnvVar, "bridged")
 		var gotArgs []string
-		runUtmDeployCommandWithEnv = func(_ string, _ time.Duration, _ string, args []string, _ []string, _ string) error {
+		runUtmDeployCommandWithEnv = func(_ string, _ time.Duration, _ string, args []string, env []string, _ string) error {
 			gotArgs = append([]string(nil), args...)
-			renderMode(t, "Bridged")
+			renderMode(t, "Bridged", env)
 			return nil
 		}
-		if err := RunUtmDeployOnMacOS(vm); err != nil {
+		if err := RunUtmDeployOnMacOSWithCredentialAcknowledgement(vm, true); err != nil {
 			t.Fatal(err)
 		}
 		idx := slices.Index(gotArgs, "--network")
@@ -536,9 +548,9 @@ func TestRunUtmDeployOnMacOSNetworkMode(t *testing.T) {
 	t.Run("shared passes --network shared", func(t *testing.T) {
 		t.Setenv(UtmNetworkModeEnvVar, "Shared")
 		var gotArgs []string
-		runUtmDeployCommandWithEnv = func(_ string, _ time.Duration, _ string, args []string, _ []string, _ string) error {
+		runUtmDeployCommandWithEnv = func(_ string, _ time.Duration, _ string, args []string, env []string, _ string) error {
 			gotArgs = append([]string(nil), args...)
-			renderMode(t, "Shared")
+			renderMode(t, "Shared", env)
 			return nil
 		}
 		if err := RunUtmDeployOnMacOS(vm); err != nil {
@@ -574,7 +586,7 @@ func TestCreateUtmVmScriptNetworkModes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping bash script test on Windows")
 	}
-	for _, bin := range []string{"bash", "envsubst", "awk", "rsync"} {
+	for _, bin := range []string{"bash", "envsubst", "awk", "rsync", "python3"} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skipf("skipping create-utm-vm.sh execution test: %s not on PATH", bin)
 		}
@@ -644,6 +656,21 @@ func TestCreateUtmVmScriptNetworkModes(t *testing.T) {
 	if string(afterData) != string(data) {
 		t.Fatal("existing UTM config.plist was modified on re-run")
 	}
+	incompleteDir := t.TempDir()
+	incompleteBundle := filepath.Join(incompleteDir, filepath.Base(filepath.Dir(defaultPlist)))
+	if err := os.Mkdir(incompleteBundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	existingDisk := filepath.Join(incompleteBundle, "existing-disk")
+	if err := os.WriteFile(existingDisk, []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runScript(incompleteDir, nil); err == nil || !strings.Contains(out, "already exists") {
+		t.Fatalf("expected refusal to replace incomplete bundle: %v\n%s", err, out)
+	}
+	if disk, err := os.ReadFile(existingDisk); err != nil || string(disk) != "existing" {
+		t.Fatalf("pre-existing bundle was changed: %v", err)
+	}
 
 	// Direct Bridged invocation without the credential-risk acknowledgement is
 	// refused before any bundle is created, from the flag or the variable.
@@ -707,8 +734,13 @@ func TestCreateUtmVmScriptNetworkModes(t *testing.T) {
 	const header = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 `
+	const sharedNetwork = `<key>Network</key><array><dict><key>Mode</key><string>Shared</string></dict></array>`
+	const sharedTemplate = header + `<plist><dict>` + sharedNetwork + `</dict></plist>`
+	bridgedTemplate := strings.Replace(sharedTemplate, ">Shared<", ">Bridged<", 1)
 	for _, tc := range []struct {
 		name, template, request, wantMode string
+		unacknowledged                    bool
+		ambiguous                         bool
 	}{
 		{
 			name:    "blank line between Mode key and value",
@@ -735,6 +767,20 @@ func TestCreateUtmVmScriptNetworkModes(t *testing.T) {
 			request:  "shared",
 			template: header + `<plist version="1.0"><dict><key>Network</key><array><dict><key>Mode</key><integer>1</integer></dict></array></dict></plist>`,
 		},
+		{
+			name: "duplicate top-level Network is refused", request: "shared", ambiguous: true,
+			template: header + `<plist><dict>` + sharedNetwork + sharedNetwork + `</dict></plist>`,
+		},
+		{
+			name: "multiple root dictionaries are refused", request: "shared", ambiguous: true,
+			template: header + `<plist><dict>` + sharedNetwork + `</dict><dict>` + sharedNetwork + `</dict></plist>`,
+		},
+		{
+			name: "unacknowledged Bridged template", template: bridgedTemplate, unacknowledged: true,
+		},
+		{
+			name: "acknowledged Bridged template", template: bridgedTemplate, wantMode: "bridged",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := t.TempDir()
@@ -750,17 +796,48 @@ func TestCreateUtmVmScriptNetworkModes(t *testing.T) {
 				t.Fatal(err)
 			}
 			utmDir := t.TempDir()
-			cmd := exec.Command("bash", overrideScript, "--arch", "arm64", "--os", "ubuntu-server", "--network", tc.request, "--allow-insecure-credentials")
-			cmd.Env = append(os.Environ(), "PATH="+pathEnv, "DEV_ALCHEMY_CACHE_DIR="+cacheDir, "SAILWRIGHT_UTM_VM_DIR="+utmDir, UtmNetworkModeEnvVar+"=")
-			out, err := cmd.CombinedOutput()
+			t.Setenv("SAILWRIGHT_UTM_VM_DIR", utmDir)
+			args := []string{overrideScript, "--arch", "arm64", "--os", "ubuntu-server"}
+			if tc.request != "" {
+				args = append(args, "--network", tc.request)
+			}
+			if !tc.unacknowledged {
+				args = append(args, "--allow-insecure-credentials")
+			}
+			run := func() ([]byte, error) {
+				cmd := exec.Command("bash", args...)
+				cmd.Env = append(os.Environ(), "PATH="+pathEnv, "DEV_ALCHEMY_CACHE_DIR="+cacheDir, UtmNetworkModeEnvVar+"=")
+				return cmd.CombinedOutput()
+			}
+			out, err := run()
 			bundleConfig := filepath.Join(utmDir, "ubuntu-server-arm64-dev-alchemy.utm", "config.plist")
 			rendered, readErr := os.ReadFile(bundleConfig)
 			if tc.wantMode == "" {
-				if err == nil || !strings.Contains(string(out), "Cannot set UTM network mode") {
+				message := "Cannot set UTM network mode"
+				if tc.unacknowledged {
+					message = "--allow-insecure-credentials"
+				}
+				if err == nil || !strings.Contains(string(out), message) {
 					t.Fatalf("expected a clean refusal, got %v\n%s", err, out)
 				}
 				if !os.IsNotExist(readErr) {
 					t.Fatalf("refused render published config.plist: %v", readErr)
+				}
+				vm := alchemy_build.VirtualMachineConfig{
+					OS: "ubuntu", UbuntuType: "server", Arch: "arm64",
+					HostOs: alchemy_build.HostOsDarwin, VirtualizationEngine: alchemy_build.VirtualizationEngineUtm,
+				}
+				if exists, err := CreateTargetExists(vm); exists || err != nil {
+					t.Fatalf("refused render left a discoverable bundle: exists=%t, err=%v", exists, err)
+				}
+				if tc.ambiguous && utmNetworkMode([]byte(tc.template)).Mode != "unknown" {
+					t.Fatal("Go verifier accepted ambiguous Network configuration")
+				}
+				if err := os.WriteFile(templatePath, []byte(sharedTemplate), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if out, err := run(); err != nil {
+					t.Fatalf("retry after fixing template: %v\n%s", err, out)
 				}
 				return
 			}

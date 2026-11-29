@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -152,5 +153,81 @@ func TestUtmInspectionSharesOneQueryBudget(t *testing.T) {
 	// Without an active budget a later inspection is unaffected.
 	if _, err := inspectUtmStartTarget(vm); err != nil {
 		t.Fatalf("budget leaked into a later inspection: %v", err)
+	}
+}
+
+func TestUtmQueryBudgetOverlappingScopes(t *testing.T) {
+	oldNow := utmQueryNow
+	t.Cleanup(func() { utmQueryNow = oldNow })
+	utmQueryNow = func() time.Time { return time.Unix(1_700_000_000, 0) }
+
+	startBudget := func(budget time.Duration) func() {
+		started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = WithUtmQueryBudget(budget, func() error {
+				close(started)
+				<-release
+				return nil
+			})
+		}()
+		<-started
+		return sync.OnceFunc(func() {
+			close(release)
+			<-done
+		})
+	}
+	check := func(t *testing.T, want time.Duration) {
+		t.Helper()
+		if got, ok := utmQueryTimeout(time.Hour); !ok || got != want {
+			t.Errorf("timeout = %s, %t, want %s", got, ok, want)
+		}
+	}
+	for _, firstExitsFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("first scope exits first=%t", firstExitsFirst), func(t *testing.T) {
+			endFirst := startBudget(time.Second)
+			defer endFirst()
+			endSecond := startBudget(2 * time.Second)
+			defer endSecond()
+			check(t, time.Second)
+			if firstExitsFirst {
+				endFirst()
+				check(t, 2*time.Second)
+				endSecond()
+			} else {
+				endSecond()
+				check(t, time.Second)
+				endFirst()
+			}
+			check(t, time.Hour)
+		})
+	}
+}
+
+func TestBinaryUtmNetworkInspectionUsesRemainingListingBudget(t *testing.T) {
+	vm, bundle, _ := mockMacOSLifecycle(t)
+	writeMacFixture(t, filepath.Join(bundle, "config.plist"), "bplist00fixture")
+	now := time.Unix(1_700_000_000, 0)
+	oldNow, oldRun := utmQueryNow, runNetworkCommand
+	t.Cleanup(func() { utmQueryNow, runNetworkCommand = oldNow, oldRun })
+	utmQueryNow = func() time.Time { return now }
+	var timeouts []time.Duration
+	runNetworkCommand = func(_ string, timeout time.Duration, _ string, _ []string) (string, error) {
+		timeouts = append(timeouts, timeout)
+		now = now.Add(timeout)
+		return `<plist><dict><key>Network</key><array><dict><key>Mode</key><string>Shared</string></dict></array></dict></plist>`, nil
+	}
+
+	_ = WithUtmQueryBudget(2*time.Second, func() error {
+		if got := InspectNetworkMode(vm, false); got.Mode != "nat" {
+			t.Errorf("first row = %+v, want nat", got)
+		}
+		if got := InspectNetworkMode(vm, false); got.Mode != "unknown" || !strings.Contains(got.Detail, "budget exhausted") {
+			t.Errorf("late row = %+v, want exhausted budget", got)
+		}
+		return nil
+	})
+	if len(timeouts) != 1 || timeouts[0] != 2*time.Second {
+		t.Fatalf("conversion timeouts = %v, want one two-second conversion", timeouts)
 	}
 }

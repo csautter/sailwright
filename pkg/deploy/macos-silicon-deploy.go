@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -35,28 +36,27 @@ const UtmListingQueryBudget = 90 * time.Second
 
 var utmQueryNow = time.Now
 
-// utmQueryDeadline is the deadline of the innermost active query budget. The
-// CLI inspects targets sequentially; nested budgets only shorten it.
-var utmQueryDeadline struct {
+// UTM query scopes share the earliest active deadline. Each scope owns its
+// own entry, so scopes can finish in either order.
+var utmQueryBudgets = struct {
 	sync.Mutex
-	at time.Time
-}
+	active map[time.Time]int
+}{active: make(map[time.Time]int)}
 
 // WithUtmQueryBudget runs fn with all UTM queries bounded by budget from now,
-// or by an earlier enclosing budget. Mutations are not affected.
+// or by an earlier active budget. Mutations are not affected.
 func WithUtmQueryBudget(budget time.Duration, fn func() error) error {
-	utmQueryDeadline.Lock()
-	previous := utmQueryDeadline.at
 	at := utmQueryNow().Add(budget)
-	if !previous.IsZero() && previous.Before(at) {
-		at = previous
-	}
-	utmQueryDeadline.at = at
-	utmQueryDeadline.Unlock()
+	utmQueryBudgets.Lock()
+	utmQueryBudgets.active[at]++
+	utmQueryBudgets.Unlock()
 	defer func() {
-		utmQueryDeadline.Lock()
-		utmQueryDeadline.at = previous
-		utmQueryDeadline.Unlock()
+		utmQueryBudgets.Lock()
+		defer utmQueryBudgets.Unlock()
+		utmQueryBudgets.active[at]--
+		if utmQueryBudgets.active[at] == 0 {
+			delete(utmQueryBudgets.active, at)
+		}
 	}()
 	return fn()
 }
@@ -64,17 +64,13 @@ func WithUtmQueryBudget(budget time.Duration, fn func() error) error {
 // utmQueryTimeout clamps a query timeout to the active budget. ok is false
 // once the budget is spent.
 func utmQueryTimeout(desired time.Duration) (time.Duration, bool) {
-	utmQueryDeadline.Lock()
-	at := utmQueryDeadline.at
-	utmQueryDeadline.Unlock()
-	if at.IsZero() {
-		return desired, true
+	utmQueryBudgets.Lock()
+	defer utmQueryBudgets.Unlock()
+	now := utmQueryNow()
+	for at := range utmQueryBudgets.active {
+		desired = min(desired, at.Sub(now))
 	}
-	remaining := at.Sub(utmQueryNow())
-	if remaining <= 0 {
-		return 0, false
-	}
-	return min(desired, remaining), true
+	return max(0, desired), desired > 0
 }
 
 var errUtmQueryBudgetExhausted = fmt.Errorf("UTM inspection time budget exhausted: %w", context.DeadlineExceeded)
@@ -86,6 +82,12 @@ var (
 )
 
 func RunUtmDeployOnMacOS(config alchemy_build.VirtualMachineConfig) error {
+	return RunUtmDeployOnMacOSWithCredentialAcknowledgement(config, false)
+}
+
+// RunUtmDeployOnMacOSWithCredentialAcknowledgement passes the caller's
+// explicit acceptance of the image credentials to the offline bundle creator.
+func RunUtmDeployOnMacOSWithCredentialAcknowledgement(config alchemy_build.VirtualMachineConfig, acknowledged bool) error {
 	if err := alchemy_build.ValidateInstance(config); err != nil {
 		return err
 	}
@@ -116,18 +118,27 @@ func RunUtmDeployOnMacOS(config alchemy_build.VirtualMachineConfig) error {
 	if networkMode != "" {
 		args = append(args, "--network", strings.ToLower(networkMode))
 	}
-	if networkMode == "Bridged" {
-		// create runs this only after its guest-security guard accepted the
-		// planned Bridged network with the image's default credentials.
+	if acknowledged {
 		args = append(args, "--allow-insecure-credentials")
 	}
 	bundlePath, err := utmVirtualMachinePath(config)
 	if err != nil {
 		return err
 	}
-	configPath := path.Join(bundlePath, "config.plist")
-	_, statErr := os.Stat(configPath)
-	renderingConfig := errors.Is(statErr, os.ErrNotExist)
+	var stage string
+	if _, err := os.Lstat(bundlePath); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			return fmt.Errorf("create UTM bundle parent: %w", err)
+		}
+		stage, err = os.MkdirTemp(directory, ".sailwright-utm-")
+		if err != nil {
+			return fmt.Errorf("stage UTM bundle: %w", err)
+		}
+		defer os.RemoveAll(stage)
+		directory = stage
+	} else if err != nil {
+		return fmt.Errorf("check UTM bundle: %w", err)
+	}
 
 	if err := runUtmDeployCommandWithEnv(
 		projectDir,
@@ -139,16 +150,47 @@ func RunUtmDeployOnMacOS(config alchemy_build.VirtualMachineConfig) error {
 	); err != nil {
 		return fmt.Errorf("UTM deploy failed for %s:%s: %w", vmName, config.Arch, err)
 	}
-	// The guard approved the planned mode; check the configuration the script
-	// rendered with the same parser before the bundle can be started.
-	if networkMode != "" && renderingConfig {
-		want := map[string]string{"Shared": "nat", "Bridged": "bridged"}[networkMode]
-		if got := InspectNetworkMode(config, false); got.Mode != want {
-			_ = os.Remove(configPath)
-			return fmt.Errorf("UTM deploy for %s:%s rendered network mode %s (%s) instead of %s; removed the config.plist", vmName, config.Arch, got.Mode, got.Detail, networkMode)
+	if stage != "" {
+		renderedBundle := filepath.Join(stage, filepath.Base(bundlePath))
+		if err := verifyRenderedUtmNetwork(filepath.Join(renderedBundle, "config.plist"), networkMode, acknowledged); err != nil {
+			return fmt.Errorf("UTM deploy for %s:%s: %w", vmName, config.Arch, err)
+		}
+		if _, err := os.Lstat(bundlePath); err == nil {
+			return fmt.Errorf("UTM bundle already exists: %q", bundlePath)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("check UTM bundle before publishing: %w", err)
+		}
+		if err := os.Rename(renderedBundle, bundlePath); err != nil {
+			return fmt.Errorf("publish UTM bundle: %w", err)
 		}
 	}
 	log.Printf("UTM deploy completed for %s:%s", vmName, config.Arch)
+	return nil
+}
+
+func verifyRenderedUtmNetwork(file, requestedMode string, acknowledged bool) error {
+	// #nosec G304 -- file is the config.plist in the newly staged UTM bundle.
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return fmt.Errorf("read rendered UTM configuration: %w", err)
+	}
+	adapters := utmNetworkAdapters(data)
+	if len(adapters) == 0 {
+		return fmt.Errorf("cannot verify rendered UTM network adapters")
+	}
+	for _, adapter := range adapters {
+		values, valid := plistDictionary(adapter)
+		mode := values["Mode"]
+		if !valid || mode.XMLName.Local != "string" || len(mode.Children) != 0 {
+			return fmt.Errorf("cannot verify rendered UTM adapter Mode")
+		}
+		if requestedMode != "" && mode.Text != requestedMode {
+			return fmt.Errorf("rendered UTM adapter Mode differs from requested %s", requestedMode)
+		}
+	}
+	if got := utmNetworkMode(data); got.Mode != "nat" && !acknowledged {
+		return fmt.Errorf("rendered UTM network mode %s requires --allow-insecure-credentials", got.Mode)
+	}
 	return nil
 }
 

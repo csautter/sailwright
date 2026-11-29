@@ -219,7 +219,7 @@ func TestWaitForNamedUtmGuestAddressDoesNotStarveMACCandidatesWithStaleLease(t *
 	}
 }
 
-func TestDiscoverNamedBridgedUtmAddressAcceptsGuestOnAttachedNetwork(t *testing.T) {
+func TestDiscoverNamedBridgedUtmAddressValidatesAttachedNetwork(t *testing.T) {
 	vm := alchemy_build.VirtualMachineConfig{
 		Name: "named", OS: "ubuntu", UbuntuType: "server", Arch: "arm64",
 		HostOs: alchemy_build.HostOsDarwin, VirtualizationEngine: alchemy_build.VirtualizationEngineUtm,
@@ -235,38 +235,65 @@ func TestDiscoverNamedBridgedUtmAddressAcceptsGuestOnAttachedNetwork(t *testing.
   <array><dict>
     <key>MacAddress</key><string>A6:E3:1E:AD:7B:67</string>
     <key>Mode</key><string>Bridged</string>
+    %s
   </dict></array>
 </dict></plist>`
-	interfaces := func() ([]utmHostInterface, error) {
-		shared, _ := testUtmBridgeInterfaces()
-		lan := &net.IPNet{IP: net.IPv4(10, 20, 0, 5), Mask: net.CIDRMask(24, 32)}
-		return append(shared, utmHostInterface{Name: "en0", Flags: net.FlagUp, Addrs: []net.Addr{lan}}), nil
-	}
-
-	for _, binary := range []bool{false, true} {
-		t.Run(fmt.Sprintf("binary=%t", binary), func(t *testing.T) {
-			content := config
-			if binary {
+	for _, tc := range []struct {
+		name, host, guest                   string
+		binary, multiLink, explicit, reject bool
+	}{
+		{name: "private LAN", host: "10.20.0.5", guest: "10.20.0.42"},
+		{name: "non RFC 1918 LAN", host: "100.64.0.5", guest: "100.64.0.42", binary: true},
+		{name: "off link", host: "100.64.0.5", guest: "100.64.1.42", reject: true},
+		{name: "directed broadcast", host: "100.64.0.5", guest: "100.64.0.255", reject: true},
+		{name: "other interface", host: "100.64.0.5", guest: "10.20.1.42", multiLink: true, explicit: true, reject: true},
+		{name: "ambiguous automatic attachment", host: "100.64.0.5", guest: "10.20.1.42", multiLink: true, reject: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bridgeInterface string
+			if tc.explicit {
+				bridgeInterface = "<key>BridgeInterface</key><string>en0</string>"
+			}
+			rendered := fmt.Sprintf(config, bridgeInterface)
+			content := rendered
+			if tc.binary {
 				content = "bplist00\x00fixture"
 			}
 			if err := os.WriteFile(configPath, []byte(content), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			got, err := discoverUtmVMIPv4WithOptions(t.TempDir(), vm, utmIPv4DiscoveryOptions{
-				listInterfaces: interfaces,
+				maxAttempts: 1,
+				listInterfaces: func() ([]utmHostInterface, error) {
+					shared, _ := testUtmBridgeInterfaces()
+					attached := append(shared, utmHostInterface{Name: "en0", Flags: net.FlagUp, Addrs: []net.Addr{
+						&net.IPNet{IP: net.ParseIP(tc.host), Mask: net.CIDRMask(24, 32)},
+					}})
+					if tc.multiLink {
+						attached = append(attached, utmHostInterface{Name: "en1", Flags: net.FlagUp, Addrs: []net.Addr{
+							&net.IPNet{IP: net.IPv4(10, 20, 1, 5), Mask: net.CIDRMask(24, 32)},
+						}})
+					}
+					return attached, nil
+				},
 				dhcpLeasesPath: filepath.Join(t.TempDir(), "missing-dhcpd_leases"),
 				runCommand: func(_ string, _ time.Duration, command string, args []string) (string, error) {
 					switch command {
 					case "plutil":
 						if args[0] == "-convert" {
-							if !binary || !reflect.DeepEqual(args, []string{"-convert", "xml1", "-o", "-", configPath}) {
+							if !tc.binary || !reflect.DeepEqual(args, []string{"-convert", "xml1", "-o", "-", configPath}) {
 								t.Fatalf("unexpected plist conversion %v", args)
 							}
-							return config, nil
+							return rendered, nil
 						}
 						return testUtmBundleUUID, nil
 					case utmGuestAddressCommandPath:
-						return "10.20.0.42\n", nil
+						return tc.guest + "\n", nil
+					case "arp":
+						if tc.reject {
+							return "", nil
+						}
+						fallthrough
 					default:
 						t.Fatalf("unexpected command %q with cold neighbor cache", command)
 						return "", nil
@@ -276,13 +303,20 @@ func TestDiscoverNamedBridgedUtmAddressAcceptsGuestOnAttachedNetwork(t *testing.
 					t.Fatal("unexpected ARP priming")
 					return nil, nil
 				},
-				dial: func(context.Context, string, string) (net.Conn, error) {
+				dial: func(_ context.Context, _, address string) (net.Conn, error) {
+					if tc.multiLink && !tc.explicit && address == net.JoinHostPort(tc.guest, "5985") {
+						return nil, errors.New("neighbor not verified")
+					}
 					t.Fatal("unexpected service probe")
 					return nil, nil
 				},
 			})
-			if err != nil || got != "10.20.0.42" {
-				t.Fatalf("discovery = %q, %v, want 10.20.0.42", got, err)
+			if tc.reject {
+				if err == nil || got != "" {
+					t.Fatalf("discovery unexpectedly accepted %q: %v", got, err)
+				}
+			} else if err != nil || got != tc.guest {
+				t.Fatalf("discovery = %q, %v, want %s", got, err, tc.guest)
 			}
 		})
 	}

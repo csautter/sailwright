@@ -377,6 +377,45 @@ func TestUtmCreateGuardDefaultSharedVsExplicitBridged(t *testing.T) {
 		}
 	})
 
+	t.Run("create forwards acknowledgement for a Bridged template", func(t *testing.T) {
+		t.Setenv(alchemy_deploy.UtmNetworkModeEnvVar, "")
+		t.Setenv(createStartedFileEnvVar, "")
+		project := t.TempDir()
+		templatePath := filepath.Join(project, "deployments", "utm", "ubuntu-arm64", "config.plist")
+		if err := os.MkdirAll(filepath.Dir(templatePath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		const bridged = `<plist><dict><key>Network</key><array><dict><key>Mode</key><string>Bridged</string></dict></array></dict></plist>`
+		if err := os.WriteFile(templatePath, []byte(bridged), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dirs.ProjectDir = project
+		oldDeploy, oldRecord := runUtmDeployFunc, recordInstanceFunc
+		t.Cleanup(func() {
+			dirs.ProjectDir = repoRoot
+			runUtmDeployFunc, recordInstanceFunc = oldDeploy, oldRecord
+			createAllowInsecureCredentials = false
+		})
+		recordInstanceFunc = func(alchemy_build.VirtualMachineConfig) error { return nil }
+		vm := targets[0]
+		var called bool
+		runUtmDeployFunc = func(target alchemy_build.VirtualMachineConfig, acknowledged bool) error {
+			called = true
+			if !acknowledged || target.OS != vm.OS || target.Arch != vm.Arch {
+				t.Errorf("got target %v, acknowledgement %t", target, acknowledged)
+			}
+			return nil
+		}
+		for _, flag := range []bool{true, false} {
+			createAllowInsecureCredentials = flag
+			readGuestSecurityOverride = func(string) (bool, error) { return !flag, nil }
+			called = false
+			if err := runDeploy(vm); err != nil || !called {
+				t.Fatalf("flag=%t: deploy called=%t, err=%v", flag, called, err)
+			}
+		}
+	})
+
 	t.Run("invalid SAILWRIGHT_UTM_NETWORK_MODE fails closed as unknown", func(t *testing.T) {
 		t.Setenv(alchemy_deploy.UtmNetworkModeEnvVar, "invalid")
 		readGuestSecurityOverride = func(string) (bool, error) { return false, nil }
