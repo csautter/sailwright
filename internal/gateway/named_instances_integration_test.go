@@ -215,7 +215,7 @@ func TestNamedDestroyNeedsApprovalWithoutConfirmedAbsence(t *testing.T) {
 		{"duplicate base", "destroy-list-output", `{"schema_version":2,"targets":[` + base + "," + base + `]}`},
 		{"UTM registration may be unlisted", "destroy-list-output", `{"schema_version":2,"targets":[` + strings.Replace(base, "qemu", "utm", 1) + `]}`},
 		// Otherwise conclusive output that was truncated or redacted proves nothing.
-		{"truncated listing", "destroy-list-output", strings.Repeat("x", 1<<20) + "\n" + absentWithRow},
+		{"truncated listing", "destroy-list-output", absentWithRow + "\n" + strings.Repeat("x", 1<<20) + "\n"},
 		{"redacted listing", "destroy-list-output", "diagnostic ***\n" + absentWithRow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

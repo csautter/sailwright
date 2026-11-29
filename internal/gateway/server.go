@@ -230,14 +230,27 @@ func (g *Gateway) ServeListener(ctx context.Context, listener net.Listener) erro
 // The individual commands are not audited; one event records the refresh.
 func (g *Gateway) RefreshTargets(ctx context.Context) {
 	sequence := g.catalog.beginRefresh()
+	ctx, cancel := context.WithTimeout(ctx, infoTimeout)
+	defer cancel()
 	ctx = context.WithValue(ctx, quietInfoKey{}, true)
+	// Give every listing the refresh deadline. A slow lifecycle listing should
+	// leave the remaining commands time to populate the catalog.
+	var listings sync.WaitGroup
+	failures := make([]bool, len(listCommands))
+	for i, command := range listCommands {
+		listings.Go(func() {
+			targets, err := g.listTargets(ctx, command)
+			failures[i] = err != nil
+			g.catalog.setRefresh(sequence, command, targets, err)
+		})
+	}
+	listings.Wait()
+
 	var failed []string
-	for _, command := range listCommands {
-		targets, err := g.listTargets(ctx, command)
-		if err != nil {
+	for i, command := range listCommands {
+		if failures[i] {
 			failed = append(failed, command)
 		}
-		g.catalog.setRefresh(sequence, command, targets, err)
 	}
 	g.refreshPlaybooks()
 	event := AuditEvent{Event: "targets_refreshed", BinarySHA256: g.pinned.SHA256}
@@ -263,9 +276,7 @@ func (g *Gateway) refreshTargetsAsync() {
 	g.background.Add(1)
 	go func() {
 		defer g.background.Done()
-		ctx, cancel := context.WithTimeout(g.backgroundCtx, infoTimeout)
-		defer cancel()
-		g.RefreshTargets(ctx)
+		g.RefreshTargets(g.backgroundCtx)
 	}()
 }
 
@@ -276,14 +287,17 @@ func (g *Gateway) listTargets(ctx context.Context, command string) ([]Target, er
 		return nil, err
 	}
 	if code != 0 {
-		return nil, fmt.Errorf("`sailwright %s list --json` exited with %d: %s", command, code, errorSummary(output))
+		return nil, fmt.Errorf("`sailwright %s list --json` exited with %d: %s", command, code, errorSummary(output.text))
 	}
 	// The CLI still exits 0 with only default rows when named discovery fails.
 	// Accepting that would erase known names and ownership; keep the last listing.
-	if strings.Contains(output, namedDiscoveryFailedMarker) {
+	if output.namedDiscoveryFailed {
 		return nil, fmt.Errorf("`sailwright %s list --json` could not discover named VM instances; keeping the previous listing", command)
 	}
-	targets, err := ParseTargetListing([]byte(output))
+	if output.truncated {
+		return nil, fmt.Errorf("`sailwright %s list --json` exceeded the output limit", command)
+	}
+	targets, err := ParseTargetListing([]byte(output.text))
 	if err != nil {
 		return nil, err
 	}
@@ -296,19 +310,35 @@ func (g *Gateway) listTargets(ctx context.Context, command string) ([]Target, er
 	return targets, nil
 }
 
+type infoOutput struct {
+	text                 string
+	truncated            bool
+	namedDiscoveryFailed bool
+}
+
 // runInfo runs a short, read-only command outside the job slot.
-func (g *Gateway) runInfo(ctx context.Context, argv []string) (string, int, error) {
+func (g *Gateway) runInfo(ctx context.Context, argv []string) (infoOutput, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, infoTimeout)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return infoOutput{}, -1, err
+	}
 	var buf limitedBuffer
 	buf.limit = maxInfoOutputBytes
+	var output infoOutput
 	writer := newLineRedactingWriter(g.redactor, &buf)
+	writer.observe = func(line string) {
+		// Remember the warning before redaction can mask part of it, without
+		// retaining or returning any of its unredacted text.
+		output.namedDiscoveryFailed = output.namedDiscoveryFailed || strings.Contains(line, namedDiscoveryFailedMarker)
+	}
 	code, err := g.runner.Run(ctx, argv, g.dirs.Work, writer)
 	_ = writer.Flush()
 	if quiet, _ := ctx.Value(quietInfoKey{}).(bool); !quiet {
 		_ = g.audit.Record(AuditEvent{Event: "info_command", Argv: argv, ExitCode: &code, BinarySHA256: g.pinned.SHA256})
 	}
-	return buf.String(), code, err
+	output.text, output.truncated = buf.String(), buf.truncated
+	return output, code, err
 }
 
 func (g *Gateway) refreshPlaybooks() {
@@ -341,19 +371,22 @@ func (g *Gateway) grammar() GrammarContext {
 
 // limitedBuffer keeps at most limit bytes and drops the rest.
 type limitedBuffer struct {
-	bytes.Buffer
-	limit int
+	buffer    bytes.Buffer
+	limit     int
+	truncated bool
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if room := b.limit - b.Len(); room > 0 {
-		if len(p) > room {
-			_, _ = b.Buffer.Write(p[:room])
-		} else {
-			_, _ = b.Buffer.Write(p)
-		}
+	kept := max(0, min(len(p), b.limit-b.buffer.Len()))
+	if kept < len(p) {
+		b.truncated = true
 	}
+	_, _ = b.buffer.Write(p[:kept])
 	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	return b.buffer.String()
 }
 
 // errorSummary returns the cobra "Error:" line of CLI output, or its last lines.

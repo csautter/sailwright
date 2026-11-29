@@ -289,7 +289,7 @@ func (g *Gateway) toolCommandHelp(ctx context.Context, _ *mcp.CallToolRequest, i
 	if err != nil {
 		return nil, HelpOutput{}, err
 	}
-	return nil, HelpOutput{Text: output}, nil
+	return nil, HelpOutput{Text: output.text}, nil
 }
 
 func (g *Gateway) toolBuild(ctx context.Context, req *mcp.CallToolRequest, in buildInput) (*mcp.CallToolResult, JobView, error) {

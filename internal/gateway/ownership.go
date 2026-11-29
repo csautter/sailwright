@@ -407,14 +407,14 @@ func (g *Gateway) namedDestroyTargetAbsent(ctx context.Context, target VMTarget)
 	ctx, cancel := context.WithTimeout(ctx, infoTimeout)
 	defer cancel()
 	output, code, err := g.runInfo(ctx, []string{"destroy", "list", "--json"})
-	if err != nil || code != 0 || ctx.Err() != nil || len(output) >= maxInfoOutputBytes ||
-		strings.Contains(output, redactedMarker) || strings.Contains(output, namedDiscoveryFailedMarker) {
+	if err != nil || code != 0 || ctx.Err() != nil || output.truncated || output.namedDiscoveryFailed ||
+		strings.Contains(output.text, redactedMarker) {
 		return false
 	}
 	// The CLI emits one JSON document after any diagnostics. A second document
 	// or a legacy listing without the named-instance schema cannot prove absence.
 	var document string
-	for line := range strings.SplitSeq(strings.TrimSpace(output), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(output.text), "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "{") {
 			if document != "" {
