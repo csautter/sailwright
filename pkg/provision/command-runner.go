@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"os/exec"
 	"regexp"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,10 +65,11 @@ func runCommandWithStreamingLogsWithEnvAndObserver(workingDir string, timeout ti
 	}
 
 	var streamsWG sync.WaitGroup
+	redact := newCredentialEnvRedactor(append(os.Environ(), extraEnv...))
 
 	streamOutput := func(output io.Reader, streamName string) {
 		defer streamsWG.Done()
-		logStreamLines(output, logPrefix, streamName, onLine)
+		logStreamLinesRedacted(output, logPrefix, streamName, redact, onLine)
 	}
 
 	streamsWG.Add(2)
@@ -101,6 +105,42 @@ func runCommandWithStreamingLogsWithEnvAndObserver(workingDir string, timeout ti
 // truncated instead of aborting, so the pipe is always drained and the child
 // process never blocks on a full pipe.
 func logStreamLines(output io.Reader, logPrefix, streamName string, onLine func(line string)) {
+	logStreamLinesRedacted(output, logPrefix, streamName, nil, onLine)
+}
+
+// credentialEnvSuffix marks environment variables that carry a raw password,
+// such as ANSIBLE_BECOME_PASS and ANSIBLE_SUDO_PASS. A child such as Ansible can
+// echo their values (for example with ANSIBLE_DEBUG=1), so logs redact them.
+const credentialEnvSuffix = "_PASS"
+
+// newCredentialEnvRedactor returns a function that replaces the values of
+// credential environment variables in a log line, or nil when there are none.
+func newCredentialEnvRedactor(environ []string) func(string) string {
+	var values []string
+	seen := map[string]bool{}
+	for _, entry := range environ {
+		key, value, found := strings.Cut(entry, "=")
+		if !found || value == "" || seen[value] || !strings.HasSuffix(strings.ToUpper(key), credentialEnvSuffix) {
+			continue
+		}
+		seen[value] = true
+		values = append(values, value)
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	// Longer values first, so one value that contains another is fully redacted.
+	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
+	pairs := make([]string, 0, 2*len(values))
+	for _, value := range values {
+		pairs = append(pairs, value, "***REDACTED***")
+	}
+	return strings.NewReplacer(pairs...).Replace
+}
+
+// logStreamLinesRedacted is logStreamLines with redact (if non-nil) applied to
+// every line before it is logged or passed to onLine.
+func logStreamLinesRedacted(output io.Reader, logPrefix, streamName string, redact func(string) string, onLine func(line string)) {
 	reader := bufio.NewReaderSize(output, scannerInitialBufferSize)
 	var line []byte
 	truncated := false
@@ -123,9 +163,13 @@ func logStreamLines(output io.Reader, logPrefix, streamName string, onLine func(
 			if truncated {
 				suffix = " [line truncated]"
 			}
-			log.Printf("%s %s: %s%s", logPrefix, streamName, line, suffix)
+			text := string(line)
+			if redact != nil {
+				text = redact(text)
+			}
+			log.Printf("%s %s: %s%s", logPrefix, streamName, text, suffix)
 			if onLine != nil {
-				onLine(string(line))
+				onLine(text)
 			}
 		}
 		line, truncated = line[:0], false
