@@ -887,3 +887,58 @@ func TestProvisionCommandRejectsAskBecomePassForVMTargets(t *testing.T) {
 		t.Fatalf("expected explicit ask-become-pass validation error, got: %v", err)
 	}
 }
+
+func TestLocalProvisionStatusLine(t *testing.T) {
+	tests := []struct {
+		name    string
+		hostOs  alchemy_build.HostOsType
+		proto   alchemy_provision.LocalWindowsProvisionProtocol
+		check   bool
+		want    string
+		notWant []string
+	}{
+		{
+			name:    "linux shows user-facing name without protocol",
+			hostOs:  alchemy_build.HostOsLinux,
+			proto:   alchemy_provision.LocalWindowsProvisionProtocolWinRM,
+			check:   false,
+			want:    "🔧 Provisioning local host for OS: linux (check=false)",
+			notWant: []string{"debian", "proto="},
+		},
+		{
+			name:   "darwin shows user-facing name without protocol",
+			hostOs: alchemy_build.HostOsDarwin,
+			proto:  alchemy_provision.LocalWindowsProvisionProtocolWinRM,
+			check:  true,
+			want:   "🔧 Provisioning local host for OS: macos (check=true)",
+		},
+		{
+			name:   "windows shows protocol",
+			hostOs: alchemy_build.HostOsWindows,
+			proto:  alchemy_provision.LocalWindowsProvisionProtocolWinRM,
+			check:  false,
+			want:   "🔧 Provisioning local host for OS: windows (proto=winrm, check=false)",
+		},
+		{
+			name:   "windows ssh protocol",
+			hostOs: alchemy_build.HostOsWindows,
+			proto:  alchemy_provision.LocalWindowsProvisionProtocolSSH,
+			check:  true,
+			want:   "🔧 Provisioning local host for OS: windows (proto=ssh, check=true)",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := localProvisionStatusLine(tt.hostOs, tt.proto, tt.check)
+			if got != tt.want {
+				t.Fatalf("expected %q, got %q", tt.want, got)
+			}
+			for _, notWant := range tt.notWant {
+				if strings.Contains(got, notWant) {
+					t.Fatalf("expected status line not to contain %q, got %q", notWant, got)
+				}
+			}
+		})
+	}
+}

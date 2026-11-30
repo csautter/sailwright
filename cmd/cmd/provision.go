@@ -271,7 +271,7 @@ func executeProvision(cmd *cobra.Command, req provisionRequest) error {
 			return err
 		}
 
-		fmt.Printf("🔧 Provisioning local host for OS: %s (proto=%s, check=%t)\n", selectedVM.HostOs, options.LocalWindowsProtocol, req.check)
+		fmt.Println(localProvisionStatusLine(selectedVM.HostOs, options.LocalWindowsProtocol, req.check))
 		if err := runProvision(selectedVM, req.roles, options); err != nil {
 			return fmt.Errorf("failed provisioning local host for host_os=%s: %w", selectedVM.HostOs, err)
 		}
@@ -457,6 +457,31 @@ func localWindowsProvisionConfirmationMessage(options alchemy_provision.Provisio
 	}
 
 	return message
+}
+
+// localProvisionHostDisplayName maps the internal host OS value to the name
+// users know in the pre-run status line.
+func localProvisionHostDisplayName(hostOs alchemy_build.HostOsType) string {
+	switch hostOs {
+	case alchemy_build.HostOsLinux:
+		return "linux"
+	case alchemy_build.HostOsDarwin:
+		return "macos"
+	case alchemy_build.HostOsWindows:
+		return "windows"
+	default:
+		return string(hostOs)
+	}
+}
+
+// localProvisionStatusLine builds the pre-run status line for local
+// provisioning; the Windows transport only applies on a Windows host.
+func localProvisionStatusLine(hostOs alchemy_build.HostOsType, proto alchemy_provision.LocalWindowsProvisionProtocol, check bool) string {
+	displayName := localProvisionHostDisplayName(hostOs)
+	if hostOs == alchemy_build.HostOsWindows {
+		return fmt.Sprintf("🔧 Provisioning local host for OS: %s (proto=%s, check=%t)", displayName, proto, check)
+	}
+	return fmt.Sprintf("🔧 Provisioning local host for OS: %s (check=%t)", displayName, check)
 }
 
 func requiresProvisionConfirmation(vm alchemy_build.VirtualMachineConfig) bool {
