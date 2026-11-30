@@ -2,6 +2,7 @@ package provision
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 	"sync"
@@ -22,6 +23,22 @@ func feedDetectorLines(t *testing.T, detector *ansibleNoHostsDetector, output st
 	for _, line := range strings.Split(output, "\n") {
 		detector.observe(line)
 	}
+}
+
+// ansibleColoredLine wraps text the way ansible's stringc does when
+// ANSIBLE_FORCE_COLOR is set.
+func ansibleColoredLine(colorCode, text string) string {
+	return "\x1b[" + colorCode + "m" + text + "\x1b[0m"
+}
+
+// ansibleColoredRecapLine builds a PLAY RECAP host line in the format of the
+// default callback with color enabled: the host is colored first and then
+// padded to 37 characters (hostcolor), and non-zero counters are colored
+// including their padding (colorize).
+func ansibleColoredRecapLine(host string, ok int) string {
+	hostPart := fmt.Sprintf("%-37s", ansibleColoredLine("0;32", host))
+	okPart := ansibleColoredLine("0;32", fmt.Sprintf("ok=%-4d", ok))
+	return hostPart + " : " + okPart + " changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   "
 }
 
 func TestAnsibleNoHostsDetector_MatchedNoHosts(t *testing.T) {
@@ -46,25 +63,35 @@ PLAY RECAP *********************************************************************
 localhost                  : ok=1    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
 `
 
-	ansiColoredOutput := `PLAY [all] *********************************************************************
+	coloredNoHostsOutput := "\x1b[1;35m[WARNING]: Could not match supplied host pattern, ignoring: localhost\x1b[0m\n" +
+		"\n" +
+		"PLAY [all] *********************************************************************\n" +
+		ansibleColoredLine("0;36", "skipping: no hosts matched") + "\n" +
+		"\n" +
+		"PLAY RECAP *********************************************************************\n"
 
-TASK [Gathering Facts] *********************************************************
-ok: [localhost]
-
-PLAY RECAP *********************************************************************
-\x1b[1;34mlocalhost\x1b[0m                  : \x1b[1;32mok=2\x1b[0m    \x1b[1;33mchanged=0\x1b[0m    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
-`
+	coloredMultiPlayOutput := "PLAY [first] *******************************************************************\n" +
+		ansibleColoredLine("0;36", "skipping: no hosts matched") + "\n" +
+		"\n" +
+		"PLAY [second] ******************************************************************\n" +
+		"\n" +
+		"TASK [Do something] ************************************************************\n" +
+		ansibleColoredLine("0;32", "ok: [localhost]") + "\n" +
+		"\n" +
+		"PLAY RECAP *********************************************************************\n" +
+		ansibleColoredRecapLine("localhost", 1) + "\n"
 
 	tests := []struct {
 		name        string
 		output      string
 		wantNoHosts bool
 	}{
-		{name: "real run with no matched host", output: ansibleNoHostsOutput, wantNoHosts: true},
-		{name: "check mode with no matched host", output: ansibleNoHostsOutput, wantNoHosts: true},
+		// Check mode (--check) prints identical lines, so it needs no separate case.
+		{name: "run with no matched host", output: ansibleNoHostsOutput, wantNoHosts: true},
 		{name: "normal run with matched host", output: normalOutput, wantNoHosts: false},
 		{name: "multi-play run with one skipped play and one matched host", output: multiPlayOutput, wantNoHosts: false},
-		{name: "ansi colored recap host line", output: ansiColoredOutput, wantNoHosts: false},
+		{name: "colored run with no matched host", output: coloredNoHostsOutput, wantNoHosts: true},
+		{name: "colored multi-play run with one skipped play and one matched host", output: coloredMultiPlayOutput, wantNoHosts: false},
 	}
 
 	for _, test := range tests {
