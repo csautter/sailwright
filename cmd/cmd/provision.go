@@ -129,11 +129,16 @@ Use sailwright provision catalog to discover tools and setups.
 Important Ansible options exposed directly:
   --check, --dry-run      Run ansible-playbook with --check.
   -K, --ask-become-pass   Ask for the sudo password that tasks with become need. Local macOS and Linux provisioning only.
-                          Local runs detect this on their own: unless running as root, sudo is passwordless
-                          (NOPASSWD), a password file is set (-- --become-password-file <path>,
-                          ANSIBLE_BECOME_PASSWORD_FILE or become_password_file in ansible.cfg) or the
-                          passthrough args only inspect the play (--list-tasks, --syntax-check, ...),
-                          Sailwright asks in a terminal and stops before Ansible starts without one.
+                          For non-root runs without a credential, Sailwright asks in a terminal or stops
+                          before Ansible starts without one. It skips this for inspection (--list-tasks,
+                          --syntax-check, --version, --help, etc.) and for passwordless sudo on the
+                          default local target. A custom inventory or Ansible args that may redirect
+                          the play skip the local sudo probe. Check the destination warning before
+                          entering a password.
+                          Pass -- --become-password-file <path> or set ANSIBLE_BECOME_PASSWORD_FILE
+                          even if the file is configured in ansible.cfg. Sailwright also treats
+                          non-empty ANSIBLE_BECOME_PASS, ANSIBLE_BECOME_PASSWORD or ANSIBLE_SUDO_PASS
+                          as a supplied credential.
   --proto PROTO          For local Windows provisioning, select winrm (default) or ssh.
   --force-winrm-uninstall For local Windows WinRM provisioning, force cleanup to disable WinRM.
   --force-ssh-uninstall   For local Windows SSH provisioning, force cleanup to disable sshd, remove SSH firewall rules, and remove the transient user without uninstalling OpenSSH Server.
@@ -250,16 +255,8 @@ func executeProvision(cmd *cobra.Command, req provisionRequest) error {
 		if cmd.Flags().Changed("proto") && selectedVM.HostOs != alchemy_build.HostOsWindows {
 			return fmt.Errorf("❌ --proto is only supported for local Windows provisioning")
 		}
-		if req.askBecomePass {
-			if selectedVM.HostOs == alchemy_build.HostOsWindows {
-				return fmt.Errorf("❌ --ask-become-pass is not supported for local Windows provisioning; Sailwright connects with a temporary administrator account")
-			}
-			if !isInteractiveInput(cmd.InOrStdin()) {
-				return fmt.Errorf("❌ --ask-become-pass needs an interactive terminal; pass `-- --become-password-file <path>` instead")
-			}
-			if hasBecomePasswordFileArg(req.extraArgs) {
-				return fmt.Errorf("❌ --ask-become-pass cannot be combined with --become-password-file; use one of them")
-			}
+		if req.askBecomePass && selectedVM.HostOs == alchemy_build.HostOsWindows {
+			return fmt.Errorf("❌ --ask-become-pass is not supported for local Windows provisioning; Sailwright connects with a temporary administrator account")
 		}
 		if selectedVM.HostOs == alchemy_build.HostOsWindows &&
 			options.LocalWindowsProtocol == alchemy_provision.LocalWindowsProvisionProtocolSSH &&
@@ -272,22 +269,17 @@ func executeProvision(cmd *cobra.Command, req provisionRequest) error {
 			return fmt.Errorf("❌ --force-ssh-uninstall is only supported with local Windows --proto ssh")
 		}
 		if selectedVM.HostOs != alchemy_build.HostOsWindows {
+			interactive := isInteractiveInput(cmd.InOrStdin())
 			decision, err := resolveLocalBecomePassword(becomeDecisionInput{
 				extraArgs:     req.extraArgs,
 				inventoryPath: options.InventoryPath,
 				askBecomePass: req.askBecomePass,
-				interactive:   isInteractiveInput(cmd.InOrStdin()),
-				projectDir:    alchemy_build.GetDirectoriesInstance().ProjectDir,
+				interactive:   interactive,
 			}, localBecome)
 			if err != nil {
 				return err
 			}
-			if decision.basis != "" {
-				fmt.Fprintln(cmd.OutOrStdout(), decision.basis)
-			}
-			if decision.warning != "" {
-				fmt.Fprintln(cmd.OutOrStdout(), decision.warning)
-			}
+			writeBecomeDecision(cmd.ErrOrStderr(), interactive, decision)
 			options.AskBecomePass = decision.ask
 		}
 
@@ -426,18 +418,6 @@ func splitProvisionArgs(cmd *cobra.Command, args []string) (string, []string) {
 	}
 
 	return args[0], extraAnsibleArgs
-}
-
-// hasBecomePasswordFileArg reports whether the passthrough Ansible args already supply
-// a become password file, which ansible-playbook rejects together with --ask-become-pass.
-func hasBecomePasswordFileArg(args []string) bool {
-	for _, arg := range args {
-		name, _, _ := strings.Cut(arg, "=")
-		if name == "--become-password-file" || name == "--become-pass-file" {
-			return true
-		}
-	}
-	return false
 }
 
 func confirmProvisionIntent(cmd *cobra.Command, vm alchemy_build.VirtualMachineConfig, options alchemy_provision.ProvisionOptions, assumeYes bool) error {

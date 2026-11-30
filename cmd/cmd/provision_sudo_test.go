@@ -13,13 +13,13 @@ import (
 	alchemy_provision "github.com/csautter/dev-alchemy/pkg/provision"
 )
 
-// TestMain keeps every test in this package away from the real sudo: by default the
-// detection sees root, so local runs need no password unless a test says otherwise.
+// TestMain keeps tests away from the real sudo and controlling terminal.
 func TestMain(m *testing.M) {
 	localBecome = localBecomeProbe{
 		isRoot:           func() bool { return true },
 		sudoPasswordless: func() bool { panic("tests must not run sudo") },
 	}
+	openProvisionTTY = func() (io.WriteCloser, error) { return nil, os.ErrNotExist }
 	os.Exit(m.Run())
 }
 
@@ -38,16 +38,12 @@ func (f *fakeBecomeProbe) probe() localBecomeProbe {
 	}
 }
 
-// isolateAnsibleBecomeEnv hides password files that the developer's environment or
-// Ansible config may set, so the detection sees none unless a test adds one.
+// isolateAnsibleBecomeEnv clears inherited credentials for one test.
 func isolateAnsibleBecomeEnv(t *testing.T) {
 	t.Helper()
-	t.Setenv("ANSIBLE_BECOME_PASSWORD_FILE", "")
-	emptyConfig := filepath.Join(t.TempDir(), "ansible.cfg")
-	if err := os.WriteFile(emptyConfig, []byte("[defaults]\n"), 0o600); err != nil {
-		t.Fatal(err)
+	for _, name := range ansibleBecomeCredentialEnv {
+		t.Setenv(name, "")
 	}
-	t.Setenv("ANSIBLE_CONFIG", emptyConfig)
 }
 
 func TestResolveLocalBecomePassword(t *testing.T) {
@@ -65,25 +61,28 @@ func TestResolveLocalBecomePassword(t *testing.T) {
 		{name: "passwordless sudo", in: becomeDecisionInput{}, probe: fakeBecomeProbe{passwordless: true}, wantBasis: "passwordless", wantSudo: 1},
 		{name: "password with terminal", in: becomeDecisionInput{interactive: true}, wantAsk: true, wantBasis: "as with -K", wantSudo: 1},
 		{name: "password without terminal", in: becomeDecisionInput{}, wantErr: []string{"-K", "--ask-become-pass", "-- --become-password-file <path>", "ANSIBLE_BECOME_PASSWORD_FILE", "approve-sudo"}, wantSudo: 1},
-		{name: "-K already set", in: becomeDecisionInput{askBecomePass: true}, wantAsk: true},
+		{name: "-K already set", in: becomeDecisionInput{askBecomePass: true, interactive: true}, wantAsk: true},
 		{name: "password file after --", in: becomeDecisionInput{extraArgs: []string{"--become-password-file=/tmp/pw"}}, wantBasis: "--become-password-file"},
-		// R-02: a prompt is not a supplied password.
+		// Explicit prompts still require an interactive terminal.
 		{name: "-K after -- with terminal", in: becomeDecisionInput{extraArgs: []string{"-K"}, interactive: true}, wantBasis: "Ansible asks"},
 		{name: "-K on both sides is passed once", in: becomeDecisionInput{extraArgs: []string{"--diff", "--ask-become-pass"}, askBecomePass: true, interactive: true}, wantBasis: "Ansible asks"},
 		{name: "-K after -- without terminal", in: becomeDecisionInput{extraArgs: []string{"-K"}}, wantErr: []string{"-K", "--become-password-file <path>"}},
 		{name: "-vK cluster without terminal", in: becomeDecisionInput{extraArgs: []string{"-vK"}}, wantErr: []string{"interactive terminal"}},
-		{name: "K as a value is no prompt", in: becomeDecisionInput{extraArgs: []string{"-eK=1", "-t", "-K"}, interactive: true}, wantAsk: true, wantBasis: "as with -K", wantWarning: "WARNING", wantSudo: 1},
-		// R-05: inspection-only modes run no task; check mode still does.
+		{name: "K as a value is no prompt", in: becomeDecisionInput{extraArgs: []string{"-eK=1", "-t", "-K"}, interactive: true}, wantAsk: true, wantBasis: "as with -K", wantWarning: "WARNING"},
+		// Check mode can still run tasks that require sudo.
 		{name: "list tasks", in: becomeDecisionInput{extraArgs: []string{"--list-tasks"}}, wantBasis: "--list-tasks runs no tasks"},
 		{name: "syntax check", in: becomeDecisionInput{extraArgs: []string{"--syntax-check"}}, wantBasis: "--syntax-check"},
 		{name: "list hosts", in: becomeDecisionInput{extraArgs: []string{"--list-hosts"}}, wantBasis: "--list-hosts"},
 		{name: "list tags", in: becomeDecisionInput{extraArgs: []string{"--list-tags"}}, wantBasis: "--list-tags"},
 		{name: "check mode keeps detection", in: becomeDecisionInput{extraArgs: []string{"--check"}}, wantErr: []string{"no terminal"}, wantSudo: 1},
-		// R-06: redirects name the possible remote recipient before the prompt.
-		{name: "custom inventory warns", in: becomeDecisionInput{inventoryPath: "inv.yml", interactive: true}, wantAsk: true, wantWarning: "--inventory-path can point the play at another host", wantSudo: 1},
-		{name: "extra vars warn", in: becomeDecisionInput{extraArgs: []string{"-e", "ansible_host=10.0.0.5"}, interactive: true}, wantAsk: true, wantWarning: "args after --", wantSudo: 1},
-		{name: "limit warns", in: becomeDecisionInput{extraArgs: []string{"--limit=other"}, interactive: true}, wantAsk: true, wantWarning: "receive the sudo password", wantSudo: 1},
-		{name: "no warning without redirect", in: becomeDecisionInput{extraArgs: []string{"--diff", "-vv"}, interactive: true}, wantAsk: true, wantSudo: 1},
+		// Redirects can change the recipient of the sudo password.
+		{name: "custom inventory warns", in: becomeDecisionInput{inventoryPath: "inv.yml", interactive: true}, wantAsk: true, wantWarning: "--inventory-path can point the play at another host"},
+		{name: "extra vars warn", in: becomeDecisionInput{extraArgs: []string{"-e", "ansible_host=10.0.0.5"}, interactive: true}, wantAsk: true, wantWarning: "args after --"},
+		{name: "limit warns", in: becomeDecisionInput{extraArgs: []string{"--limit=other"}, interactive: true}, wantAsk: true, wantWarning: "receive the sudo password"},
+		{name: "target-preserving args keep probe", in: becomeDecisionInput{extraArgs: []string{"--diff", "-vvC", "--tags", "debug", "--skip-tags=setup", "-tsample", "--start-at-task", "Hello", "--step", "-f", "2", "--forks=4"}, interactive: true}, wantAsk: true, wantSudo: 1},
+		{name: "additional playbook warns", in: becomeDecisionInput{extraArgs: []string{"other.yml"}, interactive: true}, wantAsk: true, wantWarning: "args after --"},
+		{name: "file with redirect", in: becomeDecisionInput{inventoryPath: "inv.yml", extraArgs: []string{"--become-password-file", "/tmp/pw", "-c", "ssh"}}, wantBasis: "supplied"},
+		{name: "inspection with redirect", in: becomeDecisionInput{inventoryPath: "inv.yml", extraArgs: []string{"--list-tasks"}}, wantBasis: "runs no tasks"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,37 +160,6 @@ func TestSudoIsPasswordlessProbe(t *testing.T) {
 	}
 }
 
-func TestAnsibleConfigWithBecomePasswordFile(t *testing.T) {
-	project := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("ANSIBLE_CONFIG", "")
-	if got := ansibleConfigWithBecomePasswordFile(project); got != "" {
-		t.Fatalf("expected no config, got %q", got)
-	}
-	projectConfig := filepath.Join(project, "ansible.cfg")
-	if err := os.WriteFile(projectConfig, []byte("[privilege_escalation]\nbecome_password_file = /x\n[defaults]\nroles_path = ./roles\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := ansibleConfigWithBecomePasswordFile(project); got != "" {
-		t.Fatalf("only [defaults] counts, got %q", got)
-	}
-	if err := os.WriteFile(projectConfig, []byte("[defaults]\n# become_password_file = /x\nBecome_Password_File = /run/pw\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := ansibleConfigWithBecomePasswordFile(project); got != projectConfig {
-		t.Fatalf("expected the project config, got %q", got)
-	}
-	// ANSIBLE_CONFIG wins over the project config, as in Ansible.
-	envConfig := filepath.Join(t.TempDir(), "custom.cfg")
-	if err := os.WriteFile(envConfig, []byte("[defaults]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("ANSIBLE_CONFIG", envConfig)
-	if got := ansibleConfigWithBecomePasswordFile(project); got != "" {
-		t.Fatalf("ANSIBLE_CONFIG must take precedence, got %q", got)
-	}
-}
-
 // useBecomeProbe replaces the detection probe for one test.
 func useBecomeProbe(t *testing.T, probe localBecomeProbe) {
 	t.Helper()
@@ -202,10 +170,12 @@ func useBecomeProbe(t *testing.T, probe localBecomeProbe) {
 
 // sudoRun is the result of runLocalSudoProvision.
 type sudoRun struct {
-	options alchemy_provision.ProvisionOptions
-	ran     bool
-	output  string
-	err     error
+	options                alchemy_provision.ProvisionOptions
+	ran                    bool
+	output                 string
+	diagnostics            string
+	diagnosticsBeforeStart string
+	err                    error
 }
 
 // runLocalSudoProvision runs `sailwright <args>` through cobra against a stubbed
@@ -228,9 +198,11 @@ func runLocalSudoProvision(t *testing.T, terminal bool, args ...string) sudoRun 
 	resetFlags()
 	currentHostLocalProvisionVirtualMachineFunc = linuxLocalProvisionVirtualMachine
 	result := sudoRun{}
+	var out, diagnostics bytes.Buffer
 	runProvisionFunc = func(_ alchemy_build.VirtualMachineConfig, options alchemy_provision.ProvisionOptions) error {
 		result.ran = true
 		result.options = options
+		result.diagnosticsBeforeStart = diagnostics.String()
 		return nil
 	}
 	var stdin io.Reader = strings.NewReader("")
@@ -242,13 +214,13 @@ func runLocalSudoProvision(t *testing.T, terminal bool, args ...string) sudoRun 
 		t.Cleanup(func() { _ = devNull.Close() })
 		stdin = devNull
 	}
-	var out bytes.Buffer
 	rootCmd.SetArgs(args)
 	rootCmd.SetIn(stdin)
 	rootCmd.SetOut(&out)
-	rootCmd.SetErr(io.Discard)
+	rootCmd.SetErr(&diagnostics)
 	result.err = rootCmd.Execute()
 	result.output = out.String()
+	result.diagnostics = diagnostics.String()
 	return result
 }
 
@@ -377,34 +349,69 @@ func TestProvisionLocalHonorsPasswordFileEnv(t *testing.T) {
 	if !run.ran || run.options.AskBecomePass || fake.sudoCalls != 0 {
 		t.Fatalf("expected Ansible without a prompt or sudo probe, got ran=%t ask=%t sudo=%d", run.ran, run.options.AskBecomePass, fake.sudoCalls)
 	}
-	if !strings.Contains(run.output, "ANSIBLE_BECOME_PASSWORD_FILE") || strings.Contains(run.output, "s3cr3t") {
-		t.Fatalf("unexpected output: %s", run.output)
+	if !strings.Contains(run.diagnostics, "ANSIBLE_BECOME_PASSWORD_FILE") {
+		t.Fatal("expected a decision naming the password-file environment variable")
+	}
+	if strings.Contains(run.output+run.diagnostics, "s3cr3t") {
+		t.Fatal("password-file contents appeared in the output")
 	}
 }
 
-func TestProvisionLocalHonorsAnsibleConfigPasswordFile(t *testing.T) {
-	isolateAnsibleBecomeEnv(t)
-	config := filepath.Join(t.TempDir(), "ansible.cfg")
-	if err := os.WriteFile(config, []byte("[defaults]\nbecome_password_file = /run/secrets/pw\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("ANSIBLE_CONFIG", config)
-	fake := &fakeBecomeProbe{}
-	useBecomeProbe(t, fake.probe())
-	run := runLocalSudoProvision(t, false, "provision", "local")
-	if run.err != nil {
-		t.Fatal(run.err)
-	}
-	if !run.ran || run.options.AskBecomePass || fake.sudoCalls != 0 {
-		t.Fatalf("expected Ansible without a prompt or sudo probe, got ran=%t ask=%t sudo=%d", run.ran, run.options.AskBecomePass, fake.sudoCalls)
+func TestProvisionLocalHonorsBecomePasswordEnv(t *testing.T) {
+	for _, name := range []string{"ANSIBLE_BECOME_PASS", "ANSIBLE_BECOME_PASSWORD", "ANSIBLE_SUDO_PASS"} {
+		t.Run(name, func(t *testing.T) {
+			isolateAnsibleBecomeEnv(t)
+			const syntheticPassword = "test-only-become-credential"
+			t.Setenv(name, syntheticPassword)
+			fake := &fakeBecomeProbe{}
+			useBecomeProbe(t, fake.probe())
+			run := runLocalSudoProvision(t, false, "provision", "local")
+			if run.err != nil || !run.ran || run.options.AskBecomePass || fake.sudoCalls != 0 {
+				t.Fatal("expected detached provisioning to start without a prompt or probe")
+			}
+			if len(run.options.ExtraArgs) != 0 {
+				t.Fatal("credential handling added unexpected Ansible arguments")
+			}
+			if strings.Contains(run.output+run.diagnostics, syntheticPassword) {
+				t.Fatal("the credential appeared in the output")
+			}
+		})
 	}
 }
 
-// TestProvisionLocalInspectionModesSkipDetection: listing and syntax checks run no
-// task, so a job without a terminal needs no sudo credential; --check still does.
+func TestProvisionLocalRequiresExplicitPasswordFile(t *testing.T) {
+	for _, source := range []string{"project ansible.cfg", "ANSIBLE_CONFIG override"} {
+		t.Run(source, func(t *testing.T) {
+			isolateAnsibleBecomeEnv(t)
+			usePlainRoleProject(t)
+			config := filepath.Join(alchemy_build.GetDirectoriesInstance().ProjectDir, "ansible.cfg")
+			t.Setenv("ANSIBLE_CONFIG", "")
+			if source == "ANSIBLE_CONFIG override" {
+				config = filepath.Join(t.TempDir(), "custom.cfg")
+				t.Setenv("ANSIBLE_CONFIG", config)
+			}
+			if err := os.WriteFile(config, []byte("[defaults]\nbecome_password_file = /run/secrets/pw\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			fake := &fakeBecomeProbe{}
+			useBecomeProbe(t, fake.probe())
+			run := runLocalSudoProvision(t, false, "provision", "local", "--role", "plain")
+			if run.ran || fake.sudoCalls != 1 || run.err == nil {
+				t.Fatalf("expected an early stop after the sudo probe, got ran=%t sudo=%d err=%v", run.ran, fake.sudoCalls, run.err)
+			}
+			for _, hint := range []string{"ansible.cfg", "-- --become-password-file <path>", "ANSIBLE_BECOME_PASSWORD_FILE"} {
+				if !strings.Contains(run.err.Error(), hint) {
+					t.Fatalf("expected the error to name %q, got %v", hint, run.err)
+				}
+			}
+		})
+	}
+}
+
 func TestProvisionLocalInspectionModesSkipDetection(t *testing.T) {
 	isolateAnsibleBecomeEnv(t)
-	for _, mode := range []string{"--syntax-check", "--list-hosts", "--list-tasks", "--list-tags"} {
+	for _, mode := range []string{"--syntax-check", "--list-hosts", "--list-tasks", "--list-tags", "--version", "--help", "-h"} {
 		fake := &fakeBecomeProbe{}
 		useBecomeProbe(t, fake.probe())
 		run := runLocalSudoProvision(t, false, "provision", "local", "--", mode)
@@ -423,9 +430,7 @@ func TestProvisionLocalInspectionModesSkipDetection(t *testing.T) {
 	}
 }
 
-// TestProvisionLocalWarnsBeforePromptWhenRedirected: the operator learns before
-// typing the password that it may go to the host the inventory targets.
-func TestProvisionLocalWarnsBeforePromptWhenRedirected(t *testing.T) {
+func TestProvisionLocalRedirectsSkipControllerProbe(t *testing.T) {
 	isolateAnsibleBecomeEnv(t)
 	for _, tc := range []struct {
 		args []string
@@ -434,28 +439,75 @@ func TestProvisionLocalWarnsBeforePromptWhenRedirected(t *testing.T) {
 		{[]string{"provision", "local", "--inventory-path", "inv.yml"}, "--inventory-path can point the play at another host"},
 		{[]string{"provision", "local", "--", "-e", "ansible_host=10.0.0.5"}, "args after -- can point the play at another host"},
 		{[]string{"provision", "local", "--", "-i", "other.yml"}, "args after --"},
+		{[]string{"provision", "local", "--", "--extra-var", "x=1"}, "args after --"},
 	} {
-		fake := &fakeBecomeProbe{}
-		useBecomeProbe(t, fake.probe())
-		run := runLocalSudoProvision(t, true, tc.args...)
-		if run.err != nil {
-			t.Fatal(run.err)
-		}
-		if !run.options.AskBecomePass {
-			t.Fatalf("%v: expected the automatic prompt", tc.args)
-		}
-		if !strings.Contains(run.output, "WARNING: ") || !strings.Contains(run.output, tc.want) || !strings.Contains(run.output, "receive the sudo password") {
-			t.Fatalf("%v: output lacks the redirect warning: %s", tc.args, run.output)
-		}
+		t.Run(strings.Join(tc.args[2:], " "), func(t *testing.T) {
+			fake := &fakeBecomeProbe{passwordless: true}
+			useBecomeProbe(t, fake.probe())
+			run := runLocalSudoProvision(t, false, tc.args...)
+			if run.ran || run.err == nil || !strings.Contains(run.err.Error(), "target's sudo policy is unknown") {
+				t.Fatalf("expected the detached run to stop early, got ran=%t err=%v", run.ran, run.err)
+			}
+
+			run = runLocalSudoProvision(t, true, tc.args...)
+			if run.err != nil {
+				t.Fatal(run.err)
+			}
+			if !run.ran || !run.options.AskBecomePass || fake.sudoCalls != 0 {
+				t.Fatalf("expected a prompt without a controller probe, got ran=%t ask=%t sudo=%d", run.ran, run.options.AskBecomePass, fake.sudoCalls)
+			}
+			if !strings.Contains(run.diagnosticsBeforeStart, "WARNING: ") || !strings.Contains(run.diagnosticsBeforeStart, tc.want) ||
+				!strings.Contains(run.diagnosticsBeforeStart, "receive the sudo password") {
+				t.Fatalf("stderr lacked the destination warning before Ansible started: %s", run.diagnosticsBeforeStart)
+			}
+		})
 	}
+}
+
+func TestProvisionLocalWritesSudoDiagnosticsWithStdoutRedirected(t *testing.T) {
+	isolateAnsibleBecomeEnv(t)
 	fake := &fakeBecomeProbe{}
 	useBecomeProbe(t, fake.probe())
-	run := runLocalSudoProvision(t, true, "provision", "local", "--", "--diff")
-	if run.err != nil {
-		t.Fatal(run.err)
-	}
-	if strings.Contains(run.output, "WARNING") {
-		t.Fatalf("unexpected warning without a redirect: %s", run.output)
+	for _, ttyAvailable := range []bool{false, true} {
+		name := "stderr fallback"
+		if ttyAvailable {
+			name = "controlling terminal"
+		}
+		t.Run(name, func(t *testing.T) {
+			var ttyPath string
+			if ttyAvailable {
+				tty, err := os.CreateTemp(t.TempDir(), "tty")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = tty.Close() })
+				ttyPath = tty.Name()
+				previous := openProvisionTTY
+				openProvisionTTY = func() (io.WriteCloser, error) { return tty, nil }
+				t.Cleanup(func() { openProvisionTTY = previous })
+			}
+			run := runLocalSudoProvision(t, true, "provision", "local", "--inventory-path", "inv.yml")
+			if run.err != nil || !run.ran || !run.options.AskBecomePass {
+				t.Fatalf("expected an interactive run with an automatic prompt, got ran=%t ask=%t err=%v", run.ran, run.options.AskBecomePass, run.err)
+			}
+			if strings.Contains(run.output, "sudo password:") || strings.Contains(run.output, "WARNING:") {
+				t.Fatal("sudo diagnostics appeared in redirected stdout")
+			}
+			got := run.diagnosticsBeforeStart
+			if ttyAvailable {
+				contents, err := os.ReadFile(ttyPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != "" {
+					t.Fatalf("expected diagnostics only on the terminal, got stderr %q", got)
+				}
+				got = string(contents)
+			}
+			if !strings.Contains(got, "WARNING:") || !strings.Contains(got, "sudo password: asking for it") {
+				t.Fatalf("expected the destination warning and decision on %s, got %q", name, got)
+			}
+		})
 	}
 }
 

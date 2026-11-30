@@ -51,6 +51,7 @@ func TestWizardUsesSharedSudoDetection(t *testing.T) {
 }
 
 func testWizardFlow(t *testing.T, preview, apply, needsSudo bool) {
+	isolateAnsibleBecomeEnv(t)
 	dirs := alchemy_build.GetDirectoriesInstance()
 	previousDirs := *dirs
 	defer func() { *dirs = previousDirs }()

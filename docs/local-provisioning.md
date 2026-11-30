@@ -18,7 +18,7 @@ use this guide for wrapper-specific behavior and flags.
 Run `sailwright provision` in a terminal. Choose this computer or a VM, then
 choose tools (roles) or a complete setup (playbook). The wizard offers a preview
 by default and asks before applying it. For local Linux and macOS targets it
-requests the sudo password through Ansible when passwordless sudo is unavailable.
+requests the sudo password through Ansible when a non-root run may need it.
 Local Windows runs explain temporary system setup and UAC elevation; `--yes`
 skips that confirmation.
 
@@ -79,22 +79,22 @@ not exercise the Homebrew bootstrap or a `sudo` password prompt.
 ## sudo password on macOS and Linux
 
 Roles that install system packages run their tasks with `become`, which uses
-`sudo`. Sailwright detects before Ansible starts whether the run needs the
-`sudo` password, for direct commands, the wizard and the agent gateway alike,
-and prints the reason on one line. Every run counts as possibly needing it,
-whatever roles or playbook you select: the play gathers facts, and inventory or
-role variables such as `ansible_become` can enable `become` anywhere. Sailwright
-skips the password only when:
+`sudo`. For direct commands, the wizard and the agent gateway, Sailwright
+decides whether to ask for a password before Ansible starts. The play gathers
+facts, and inventory or role variables such as `ansible_become` can enable
+`become` even if the tasks in the selected roles have no `become` setting.
+Sailwright skips the automatic prompt in these cases.
 
-- you run as root,
-- `sudo` lets you run a shell without a password (`NOPASSWD`),
-- a password file is set: `-- --become-password-file <path>`, the
-  `ANSIBLE_BECOME_PASSWORD_FILE` environment variable, or `become_password_file`
-  in the `[defaults]` section of the ansible.cfg Ansible uses (`ANSIBLE_CONFIG`,
-  the project's `ansible.cfg`, `~/.ansible.cfg` or `/etc/ansible/ansible.cfg`;
-  Sailwright never reads the password file itself), or
-- the args after `--` only inspect the play: `--syntax-check`, `--list-hosts`,
-  `--list-tasks` or `--list-tags`.
+- You run as root.
+- The default local target uses passwordless sudo (`NOPASSWD`).
+- You pass `-- --become-password-file <path>` or set
+  `ANSIBLE_BECOME_PASSWORD_FILE`. If you set `become_password_file` in
+  `ansible.cfg`, also pass the path using one of these explicit settings.
+- `ANSIBLE_BECOME_PASS`, `ANSIBLE_BECOME_PASSWORD` or `ANSIBLE_SUDO_PASS` is
+  non-empty. Sailwright treats these as supplied credentials. The Ansible
+  become plugin determines which variables it uses.
+- Ansible runs in inspection mode with `--syntax-check`, `--list-hosts`,
+  `--list-tasks`, `--list-tags`, `--version`, `--help` or `-h` after `--`.
 
 `--check` keeps the detection, because Ansible still escalates for fact
 gathering and for tasks that run in check mode.
@@ -119,11 +119,14 @@ sailwright provision local -K --check
 `-K` after `--` works the same way: Ansible prompts itself, and Sailwright does
 not add a second prompt.
 
-When `--inventory-path` or inventory, limit or extra-vars args after `--`
-(`-i`, `-l`, `-e`) are set, the play may target another host than this one.
-Sailwright then prints a `WARNING:` line before the prompt: Ansible sends the
-password to whatever host the inventory targets, so enter that host's password,
-and only if you trust it.
+With `--inventory-path` or Ansible arguments that may redirect the play,
+Sailwright skips the local sudo probe because the target's sudo policy is
+unknown. It treats arguments after `--` as potential redirects except for known
+options that preserve the target, such as verbosity, `--check`, `--diff` and
+`--tags`. Before Ansible prompts, Sailwright writes the decision and any
+destination warning to the controlling terminal, or to stderr if the terminal
+is unavailable. Ansible sends the password to the target host. Enter that
+host's password only if you trust it.
 
 On macOS, the Java role installs Temurin JDKs from Adoptium's `.pkg`
 installers through `become` rather than Homebrew casks, because casks run their

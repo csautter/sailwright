@@ -1,13 +1,12 @@
 package cmd
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -55,25 +54,27 @@ type becomeDecisionInput struct {
 	inventoryPath string
 	askBecomePass bool
 	interactive   bool
-	// projectDir is where ansible-playbook runs, so an ansible.cfg there applies.
-	projectDir string
 }
 
 // becomeDecision is the outcome of the sudo password detection for one local run.
 type becomeDecision struct {
 	// ask makes Sailwright pass --ask-become-pass to Ansible.
 	ask bool
-	// basis is a one-line reason for the log, or "".
+	// basis is a one-line reason for the decision.
 	basis string
 	// warning names a possible remote recipient of the password, or "".
 	warning string
 }
 
-// sudoPasswordRemedies names every way to supply the sudo password when a run needs
-// it and has no terminal to ask for it.
-const sudoPasswordRemedies = "run it in a terminal (Sailwright then asks, as with -K / --ask-become-pass), " +
-	"pass `-- --become-password-file <path>` or set ANSIBLE_BECOME_PASSWORD_FILE; " +
-	"through the agent gateway, approve with approve-sudo"
+const sudoPasswordFileHint = "Pass `-- --become-password-file <path>` or set ANSIBLE_BECOME_PASSWORD_FILE, " +
+	"including when become_password_file is already set in ansible.cfg."
+
+var ansibleBecomeCredentialEnv = [...]string{
+	"ANSIBLE_BECOME_PASSWORD_FILE",
+	"ANSIBLE_BECOME_PASS",
+	"ANSIBLE_BECOME_PASSWORD",
+	"ANSIBLE_SUDO_PASS",
+}
 
 // resolveLocalBecomePassword decides whether a local macOS or Linux run must hand
 // the sudo password to Ansible (as with -K). Every non-root run without a supplied
@@ -83,58 +84,67 @@ const sudoPasswordRemedies = "run it in a terminal (Sailwright then asks, as wit
 // detection, because Ansible still escalates for fact gathering and for tasks that
 // run in check mode; the inspection-only modes such as --list-tasks skip it.
 func resolveLocalBecomePassword(in becomeDecisionInput, probe localBecomeProbe) (becomeDecision, error) {
-	if ansibleArgsPromptForBecomePass(in.extraArgs) {
+	args := classifyAnsibleBecomeArgs(in.extraArgs)
+	if in.askBecomePass {
 		if !in.interactive {
-			return becomeDecision{}, errors.New("❌ -K / --ask-become-pass after -- needs an interactive terminal; " +
-				"pass `-- --become-password-file <path>` or set ANSIBLE_BECOME_PASSWORD_FILE instead")
+			return becomeDecision{}, errors.New("❌ --ask-become-pass needs an interactive terminal. " + sudoPasswordFileHint)
+		}
+		if args.hasPasswordFile {
+			return becomeDecision{}, errors.New("❌ --ask-become-pass cannot be combined with --become-password-file. Use one of them.")
+		}
+	}
+	warning := becomeRedirectWarning(in.inventoryPath, args.mayRedirect)
+	if args.asks {
+		if !in.interactive {
+			return becomeDecision{}, errors.New("❌ -K / --ask-become-pass after -- needs an interactive terminal. " + sudoPasswordFileHint)
 		}
 		// ansible-playbook prompts itself; a second --ask-become-pass is not needed.
-		return becomeDecision{basis: "sudo password: Ansible asks for it (-K after --)"}, nil
+		return becomeDecision{basis: "sudo password: Ansible asks for it (-K after --)", warning: warning}, nil
 	}
 	if in.askBecomePass {
-		return becomeDecision{ask: true}, nil
+		return becomeDecision{ask: true, basis: "sudo password: asking for it (-K / --ask-become-pass)", warning: warning}, nil
 	}
-	if hasBecomePasswordFileArg(in.extraArgs) {
+	if args.hasPasswordFile {
 		return becomeDecision{basis: "sudo password: supplied through --become-password-file after --"}, nil
 	}
-	if strings.TrimSpace(os.Getenv("ANSIBLE_BECOME_PASSWORD_FILE")) != "" {
-		return becomeDecision{basis: "sudo password: supplied through ANSIBLE_BECOME_PASSWORD_FILE"}, nil
+	for _, name := range ansibleBecomeCredentialEnv {
+		if os.Getenv(name) != "" {
+			return becomeDecision{basis: "sudo password: supplied through " + name}, nil
+		}
 	}
-	if cfg := ansibleConfigWithBecomePasswordFile(in.projectDir); cfg != "" {
-		return becomeDecision{basis: "sudo password: supplied through become_password_file in " + cfg}, nil
-	}
-	if mode := ansibleInspectionMode(in.extraArgs); mode != "" {
+	if mode := args.inspectionMode; mode != "" {
 		return becomeDecision{basis: "sudo password: not needed, " + mode + " runs no tasks"}, nil
 	}
 	if probe.isRoot() {
 		return becomeDecision{basis: "sudo password: not needed, running as root"}, nil
 	}
-	if probe.sudoPasswordless() {
+
+	reason := "the play may use become and sudo is not passwordless"
+	if warning != "" {
+		reason = "the play may use become and the target's sudo policy is unknown"
+	} else if probe.sudoPasswordless() {
 		return becomeDecision{basis: "sudo password: not needed, sudo is passwordless"}, nil
 	}
 	if !in.interactive {
-		return becomeDecision{}, errors.New("❌ local provisioning may need the sudo password (Ansible escalates with become for fact gathering " +
-			"and tasks; sudo is not passwordless) and there is no terminal to ask for it; " + sudoPasswordRemedies)
+		return becomeDecision{}, fmt.Errorf("❌ local provisioning may need the sudo password (%s), but there is no terminal to ask for it. "+
+			"Run it in a terminal to be prompted as with -K / --ask-become-pass. %s "+
+			"Through the agent gateway, approve with approve-sudo", reason, sudoPasswordFileHint)
 	}
 	return becomeDecision{
 		ask:     true,
-		basis:   "sudo password: asking for it, as with -K (the play may use become; sudo is not passwordless)",
-		warning: becomeRedirectWarning(in.inventoryPath, in.extraArgs),
+		basis:   "sudo password: asking for it, as with -K (" + reason + ")",
+		warning: warning,
 	}, nil
 }
 
-// becomeRedirectWarning explains why the sudo password asked for a local run may go
-// to another host, or returns "". A custom inventory and the passthrough inventory,
-// limit and extra-vars args (e.g. -e ansible_host=...) can point the play away from
-// this machine; Ansible then sends the password to whatever host the inventory
-// targets. It follows the gateway's approval warning.
-func becomeRedirectWarning(inventoryPath string, extraArgs []string) string {
+// becomeRedirectWarning identifies options that can change the password recipient.
+func becomeRedirectWarning(inventoryPath string, argsMayRedirect bool) string {
 	var reasons []string
 	if strings.TrimSpace(inventoryPath) != "" {
 		reasons = append(reasons, "--inventory-path")
 	}
-	if ansibleArgsMayRedirect(extraArgs) {
-		reasons = append(reasons, "inventory, limit or extra-vars args after --")
+	if argsMayRedirect {
+		reasons = append(reasons, "Ansible args after --")
 	}
 	if len(reasons) == 0 {
 		return ""
@@ -143,27 +153,90 @@ func becomeRedirectWarning(inventoryPath string, extraArgs []string) string {
 		"Enter the password of the host the inventory targets, and only if you trust that host."
 }
 
+var openProvisionTTY = func() (io.WriteCloser, error) {
+	return os.OpenFile("/dev/tty", os.O_WRONLY, 0)
+}
+
+func writeBecomeDecision(stderr io.Writer, interactive bool, decision becomeDecision) {
+	message := decision.basis + "\n"
+	if decision.warning != "" {
+		message += decision.warning + "\n"
+	}
+	// Ansible prompts on the controlling terminal even if stdout is redirected.
+	if interactive {
+		if tty, err := openProvisionTTY(); err == nil {
+			_, writeErr := io.WriteString(tty, message)
+			_ = tty.Close()
+			if writeErr == nil {
+				return
+			}
+		}
+	}
+	_, _ = io.WriteString(stderr, message)
+}
+
+type ansibleBecomeArgs struct {
+	asks            bool
+	hasPasswordFile bool
+	inspectionMode  string
+	mayRedirect     bool
+}
+
+func classifyAnsibleBecomeArgs(args []string) ansibleBecomeArgs {
+	var options ansibleBecomeArgs
+	scanAnsibleArgs(args, func(name, value string) {
+		switch name {
+		case "-K", "--ask-become-pass", "--ask-sudo-pass":
+			options.asks = true
+		case "--become-password-file", "--become-pass-file":
+			options.hasPasswordFile = options.hasPasswordFile || value != ""
+		case "--syntax-check", "--list-hosts", "--list-tasks", "--list-tags", "--version", "--help", "-h":
+			if options.inspectionMode == "" {
+				options.inspectionMode = name
+			}
+		case "-v", "--verbose", "-C", "--check", "-D", "--diff", "-t", "--tags", "--skip-tags", "--start-at-task", "--step", "-f", "--forks":
+			// These options preserve the target.
+		default:
+			// Treat other spellings (including long-option abbreviations) and
+			// extra positional args as potentially changing the target.
+			options.mayRedirect = true
+		}
+	})
+	return options
+}
+
 // ansibleShortValueFlags are the ansible-playbook short options that take a value,
 // so the rest of a short-option cluster (or the next arg) is that value.
 const ansibleShortValueFlags = "ietlucfMT"
 
-// scanAnsibleArgs calls visit with each option name of the passthrough args: long
-// options without their =value, and each letter of a short-option cluster such as
-// -vK as "-v" and "-K". Values of options are skipped where the syntax shows them.
-func scanAnsibleArgs(args []string, visit func(name string)) {
+// scanAnsibleArgs visits exact option names (including each flag in a short
+// cluster). It separates known values and marks positional arguments with "".
+func scanAnsibleArgs(args []string, visit func(name, value string)) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if arg == "--" {
+			visit("", "")
+			return
+		}
 		if strings.HasPrefix(arg, "--") {
-			name, _, _ := strings.Cut(arg, "=")
-			visit(name)
+			name, value, inline := strings.Cut(arg, "=")
+			switch name {
+			case "--become-password-file", "--become-pass-file", "--tags", "--skip-tags", "--start-at-task", "--forks":
+				if !inline && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					i++
+					value = args[i]
+				}
+			}
+			visit(name, value)
 			continue
 		}
 		if !strings.HasPrefix(arg, "-") || len(arg) < 2 {
+			visit("", "")
 			continue
 		}
 		for j := 1; j < len(arg); j++ {
 			letter := arg[j]
-			visit("-" + string(letter))
+			visit("-"+string(letter), "")
 			if strings.IndexByte(ansibleShortValueFlags, letter) >= 0 {
 				if j == len(arg)-1 {
 					i++ // the value is the next arg
@@ -172,102 +245,4 @@ func scanAnsibleArgs(args []string, visit func(name string)) {
 			}
 		}
 	}
-}
-
-// ansibleArgsPromptForBecomePass reports whether the passthrough args make
-// ansible-playbook prompt for the become password, including clusters such as -vK.
-func ansibleArgsPromptForBecomePass(args []string) bool {
-	found := false
-	scanAnsibleArgs(args, func(name string) {
-		switch name {
-		case "-K", "--ask-become-pass", "--ask-sudo-pass":
-			found = true
-		}
-	})
-	return found
-}
-
-// ansibleInspectionMode returns the first passthrough inspection-only mode, which
-// makes ansible-playbook run no task, or "".
-func ansibleInspectionMode(args []string) string {
-	mode := ""
-	scanAnsibleArgs(args, func(name string) {
-		switch name {
-		case "--syntax-check", "--list-hosts", "--list-tasks", "--list-tags":
-			if mode == "" {
-				mode = name
-			}
-		}
-	})
-	return mode
-}
-
-// ansibleArgsMayRedirect reports whether the passthrough args can change which host
-// the play targets: inventories, limits and extra vars such as ansible_host.
-func ansibleArgsMayRedirect(args []string) bool {
-	found := false
-	scanAnsibleArgs(args, func(name string) {
-		switch name {
-		case "-i", "--inventory", "--inventory-file", "-l", "--limit", "-e", "--extra-vars":
-			found = true
-		}
-	})
-	return found
-}
-
-// ansibleConfigWithBecomePasswordFile returns the effective ansible.cfg when its
-// [defaults] section sets become_password_file, or "". It follows Ansible's lookup
-// order (ANSIBLE_CONFIG, ansible.cfg in the directory the play runs in,
-// ~/.ansible.cfg, /etc/ansible/ansible.cfg) and only reads the config, never the
-// password file itself.
-func ansibleConfigWithBecomePasswordFile(projectDir string) string {
-	var candidates []string
-	if env := strings.TrimSpace(os.Getenv("ANSIBLE_CONFIG")); env != "" {
-		if info, err := os.Stat(env); err == nil && info.IsDir() { // #nosec G703 -- ANSIBLE_CONFIG is the operator's own Ansible config path.
-			env = filepath.Join(env, "ansible.cfg")
-		}
-		candidates = append(candidates, env)
-	}
-	if projectDir != "" {
-		candidates = append(candidates, filepath.Join(projectDir, "ansible.cfg"))
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		candidates = append(candidates, filepath.Join(home, ".ansible.cfg"))
-	}
-	candidates = append(candidates, "/etc/ansible/ansible.cfg")
-	for _, path := range candidates {
-		data, err := os.ReadFile(path) // #nosec G304 G703 -- Ansible config files from Ansible's own lookup order.
-		if err != nil {
-			continue
-		}
-		// Ansible uses the first config file it finds.
-		if ansibleConfigSetsBecomePasswordFile(data) {
-			return path
-		}
-		return ""
-	}
-	return ""
-}
-
-func ansibleConfigSetsBecomePasswordFile(data []byte) bool {
-	section := ""
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || line[0] == '#' || line[0] == ';' {
-			continue
-		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			key, value, ok = strings.Cut(line, ":")
-		}
-		if ok && section == "defaults" && strings.EqualFold(strings.TrimSpace(key), "become_password_file") && strings.TrimSpace(value) != "" {
-			return true
-		}
-	}
-	return false
 }
