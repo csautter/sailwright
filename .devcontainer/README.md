@@ -139,6 +139,7 @@ OpenCode v2 installs when the container is created, and VS Code installs the
 OpenCode extension. Use `opencode --version` in a new terminal to verify the
 installation. Its database and sessions live in the checkout's
 `<clone>-opencode-data` Docker volume at `~/.local/share/opencode`.
+If installation fails, rerun `bash .devcontainer/install-opencode.sh` inside the container.
 
 ## Clone window colors
 

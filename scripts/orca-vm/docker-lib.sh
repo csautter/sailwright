@@ -526,6 +526,7 @@ ensure_codex_volume() {
 }
 
 opencode_volume() {
+    # Reserve room for the -opencode suffix so long checkout names cannot truncate it.
     local volume="${ORCA_DOCKER_OPENCODE_VOLUME:-$(sanitize_name "orca-${REPO_NAME}" | cut -c1-54)-opencode}"
     [[ "$volume" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]+$ ]] || die "invalid ORCA_DOCKER_OPENCODE_VOLUME name: ${volume}"
     printf '%s' "$volume"
@@ -626,13 +627,12 @@ compose_run_args() {
           (if $s.privileged then "--privileged" else empty end)'
 }
 
-# Builds DOCKER_RUN_ARGS and prepares the checkout's OpenCode data volume.
+# Builds DOCKER_RUN_ARGS.
 collect_run_args() {
     local claude_vol codex_vol opencode_vol
     claude_vol="$(claude_volume)" || return 1
     codex_vol="$(codex_volume)" || return 1
     opencode_vol="$(opencode_volume)" || return 1
-    ensure_opencode_volume "$opencode_vol" || return 1
     DOCKER_RUN_ARGS=(
         --mount "type=volume,source=${claude_vol},target=${CONTAINER_HOME}/.claude"
         --mount "type=volume,source=${codex_vol},target=${CONTAINER_HOME}/.codex"

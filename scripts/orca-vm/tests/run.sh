@@ -104,15 +104,7 @@ worktree:
 sharedDirectories:
   - not-this
 EOF
-cat >"${TMP}/bin/docker" <<EOF
-#!/bin/sh
-if [ "\$1 \$2" = 'volume inspect' ]; then
-    [ "\$3" != --format ] || printf '%s\n' "${REPO}"
-    exit 0
-fi
-echo "docker stub: \$*" >&2
-exit 1
-EOF
+printf '#!/bin/sh\necho "docker stub: $*" >&2\nexit 1\n' >"${TMP}/bin/docker"
 chmod +x "${TMP}/bin/docker"
 
 # Runs a snippet with the library sourced in a fresh bash; prints its stdout.
@@ -471,8 +463,6 @@ if [ "\$1" = compose ]; then
 elif [ "\$1 \$2 \$3" = 'image inspect --format' ]; then
     cat "${TMP}/cb/base-id"
     exit \$?
-elif [ "\$1 \$2 \$3" = 'volume inspect --format' ]; then
-    printf '%s\n' "${REPO}"
 fi
 exit 0
 EOF
@@ -499,6 +489,8 @@ assert_true "compose: per-checkout claude volume" \
     grep -qxF 'type=volume,source=orca-fixture-repo-claude,target=/root/.claude' <<<"$run_args"
 assert_true "compose: per-checkout OpenCode volume" \
     grep -qxF 'type=volume,source=orca-fixture-repo-opencode,target=/root/.local/share/opencode' <<<"$run_args"
+assert_true "compose: collecting run arguments does not inspect or create volumes" \
+    bash -c '! grep -q "^volume " "$1"' _ "${TMP}/cb/docker.log"
 assert_true "compose: VS Code OpenCode volume excluded" \
     bash -c '! grep -q vscode-opencode-data <<<"$1"' _ "$run_args"
 assert_true "compose: missing bind source skipped" bash -c "! grep -q missing <<<\"\$1\"" _ "$run_args"
@@ -566,7 +558,6 @@ for endpoint in unix:///Users/dev/.colima/default/docker.sock unix:///Users/dev/
         DOCKER_HOST="$endpoint" TEST_UNAME_S=Darwin TEST_DRAIN_STDIN=1 TEST_COLIMA_OUT=present \
         TEST_DOCKER_TRUSTED_IMAGE=orca-test:1 TEST_DOCKER_RUN_RC=0 \
         dlib bin "IMAGE_TAG=orca-test:1; is_compose() { return 0; }
-            ensure_opencode_volume() { return 0; }
             compose_run_args() { printf '%s\n' --device '${DARWIN_DEV}:/dev/kvm' --device '${DARWIN_DEV}-2:/dev/kvm2' --privileged; }
             collect_run_args; printf '%s\n' \"\${DOCKER_RUN_ARGS[@]}\""
     )"
