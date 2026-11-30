@@ -197,6 +197,9 @@ checkout, remove the Orca containers using the volume, then run
 
 - Turn on **Settings → Experimental → Cloud VM** in Orca; the recipe only shows
   up under **Run on** after that, and only while `orca.yaml` is on `main`.
+- Do not accept Orca's **Import setup script** suggestion for this
+  `devcontainer.json`: it only takes over `postCreateCommand` and runs it on
+  the host without a container. Use the recipe above instead.
 - Works on macOS and on Windows (Orca runs `scripts/orca-vm/recipe.cmd`, which
   starts the scripts with Git Bash). Needs Docker, `jq` and Git for Windows
   (`winget install jqlang.jq` for `jq`).
