@@ -61,6 +61,19 @@ func (d *ansibleNoHostsDetector) matchedNoHosts() bool {
 	return d.noHostsMatched && d.recapHostLines == 0
 }
 
+// ansibleProvisionRunResult decides the result of a finished ansible-playbook
+// run. A command failure is returned unchanged; a successful run that matched
+// no host fails with an error wrapping errAnsibleNoHostsMatched.
+func ansibleProvisionRunResult(runErr error, detector *ansibleNoHostsDetector, args []string) error {
+	if runErr != nil {
+		return runErr
+	}
+	if detector.matchedNoHosts() {
+		return ansibleNoHostsMatchedError(args)
+	}
+	return nil
+}
+
 // ansibleNoHostsMatchedError builds the error returned when ansible-playbook
 // matched no host. It names the inventory and the host pattern from the
 // ansible-playbook arguments (last occurrence wins) so the user can see why

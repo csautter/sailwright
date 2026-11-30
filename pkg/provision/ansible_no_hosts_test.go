@@ -128,6 +128,49 @@ func TestAnsibleNoHostsDetector_ObserveIsConcurrentSafe(t *testing.T) {
 	}
 }
 
+func TestAnsibleProvisionRunResult(t *testing.T) {
+	args := []string{"playbooks/setup.yml", "-i", "./inventory/localhost.yaml", "-l", "localhost"}
+	commandErr := errors.New("exit status 2")
+
+	tests := []struct {
+		name         string
+		runErr       error
+		output       string
+		wantErr      error
+		wantNoHosts  bool
+		wantNilError bool
+	}{
+		{name: "command failure wins over no matched host", runErr: commandErr, output: ansibleNoHostsOutput, wantErr: commandErr},
+		{name: "command failure with matched host", runErr: commandErr, output: ansibleColoredRecapLine("localhost", 1), wantErr: commandErr},
+		{name: "successful run with no matched host", output: ansibleNoHostsOutput, wantNoHosts: true},
+		{name: "successful run with matched host", output: ansibleColoredRecapLine("localhost", 2), wantNilError: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			detector := &ansibleNoHostsDetector{}
+			feedDetectorLines(t, detector, test.output)
+
+			err := ansibleProvisionRunResult(test.runErr, detector, args)
+
+			switch {
+			case test.wantNilError:
+				if err != nil {
+					t.Fatalf("expected nil error, got %v", err)
+				}
+			case test.wantNoHosts:
+				if !errors.Is(err, errAnsibleNoHostsMatched) {
+					t.Fatalf("expected error wrapping errAnsibleNoHostsMatched, got %v", err)
+				}
+			default:
+				if err != test.wantErr {
+					t.Fatalf("expected command error %v returned unchanged, got %v", test.wantErr, err)
+				}
+			}
+		})
+	}
+}
+
 func TestAnsibleNoHostsMatchedError(t *testing.T) {
 	t.Run("inventory and limit from args", func(t *testing.T) {
 		err := ansibleNoHostsMatchedError([]string{

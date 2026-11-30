@@ -2321,15 +2321,7 @@ func runAnsibleProvisionCommand(projectDir string, args []string, timeout time.D
 		)
 	}
 
-	if runErr != nil {
-		return runErr
-	}
-
-	if noHosts.matchedNoHosts() {
-		return ansibleNoHostsMatchedError(args)
-	}
-
-	return nil
+	return ansibleProvisionRunResult(runErr, noHosts, args)
 }
 
 func runAnsibleViaCygwinBash(workingDir string, ansibleArgs []string, timeout time.Duration, logPrefix string, runtimeEnv []string, onLine func(line string)) error {
