@@ -30,6 +30,15 @@ func runCommandWithStreamingLogs(workingDir string, timeout time.Duration, execu
 }
 
 func runCommandWithStreamingLogsWithEnv(workingDir string, timeout time.Duration, executable string, args []string, extraEnv []string, logPrefix string) error {
+	return runCommandWithStreamingLogsWithEnvAndObserver(workingDir, timeout, executable, args, extraEnv, logPrefix, nil)
+}
+
+// runCommandWithStreamingLogsWithEnvAndObserver is like
+// runCommandWithStreamingLogsWithEnv, but additionally invokes onLine with
+// every output line that is logged (the line text after truncation, without
+// the log prefix). onLine may be nil; when it is non-nil it is called from
+// two goroutines (one per stream) and must be safe for concurrent use.
+func runCommandWithStreamingLogsWithEnvAndObserver(workingDir string, timeout time.Duration, executable string, args []string, extraEnv []string, logPrefix string, onLine func(line string)) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
@@ -56,7 +65,7 @@ func runCommandWithStreamingLogsWithEnv(workingDir string, timeout time.Duration
 
 	streamOutput := func(output io.Reader, streamName string) {
 		defer streamsWG.Done()
-		logStreamLines(output, logPrefix, streamName)
+		logStreamLines(output, logPrefix, streamName, onLine)
 	}
 
 	streamsWG.Add(2)
@@ -91,7 +100,7 @@ func runCommandWithStreamingLogsWithEnv(workingDir string, timeout time.Duration
 // scannerMaxBufferSize (Ansible prints whole module results at -vvv) are
 // truncated instead of aborting, so the pipe is always drained and the child
 // process never blocks on a full pipe.
-func logStreamLines(output io.Reader, logPrefix, streamName string) {
+func logStreamLines(output io.Reader, logPrefix, streamName string, onLine func(line string)) {
 	reader := bufio.NewReaderSize(output, scannerInitialBufferSize)
 	var line []byte
 	truncated := false
@@ -115,6 +124,9 @@ func logStreamLines(output io.Reader, logPrefix, streamName string) {
 				suffix = " [line truncated]"
 			}
 			log.Printf("%s %s: %s%s", logPrefix, streamName, line, suffix)
+			if onLine != nil {
+				onLine(string(line))
+			}
 		}
 		line, truncated = line[:0], false
 		if err != nil {
