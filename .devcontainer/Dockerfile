@@ -218,7 +218,7 @@ RUN arch="$(dpkg --print-architecture)" \
         xorriso \
     && rm -rf /var/lib/apt/lists/*
 
-RUN go install github.com/securego/gosec/v2/cmd/gosec@v2.29.0
+RUN go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
 
 # postCreateCommand installs the binary for the configured root user.
 RUN ln -s /root/.opencode/bin/opencode /usr/local/bin/opencode
