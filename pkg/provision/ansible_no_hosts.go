@@ -96,6 +96,10 @@ func ansibleNoHostsMatchedError(args []string) error {
 			inventory = strings.TrimPrefix(arg, "--inventory=")
 		case strings.HasPrefix(arg, "--limit="):
 			limit = strings.TrimPrefix(arg, "--limit=")
+		case strings.HasPrefix(arg, "-i") && !strings.HasPrefix(arg, "--"):
+			inventory = strings.TrimPrefix(arg, "-i")
+		case strings.HasPrefix(arg, "-l") && !strings.HasPrefix(arg, "--"):
+			limit = strings.TrimPrefix(arg, "-l")
 		}
 	}
 
@@ -110,7 +114,7 @@ func ansibleNoHostsMatchedError(args []string) error {
 	}
 
 	return fmt.Errorf(
-		"%w (%s, %s); nothing was provisioned. Check that sailwright runs from the project directory and that the inventory contains the target host (for local provisioning: localhost)",
+		"%w (%s, %s); nothing was provisioned. Check that sailwright runs from the project directory and that the inventory contains the target host",
 		errAnsibleNoHostsMatched,
 		inventoryPart,
 		hostPatternPart,

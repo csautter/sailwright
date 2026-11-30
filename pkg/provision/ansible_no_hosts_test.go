@@ -193,6 +193,19 @@ func TestAnsibleNoHostsMatchedError(t *testing.T) {
 		}
 	})
 
+	t.Run("attached short flag values", func(t *testing.T) {
+		err := ansibleNoHostsMatchedError([]string{
+			"playbooks/setup.yml", "-iinv.yml", "-llocalhost",
+		})
+
+		message := err.Error()
+		for _, want := range []string{`inventory "inv.yml"`, `host pattern "localhost"`} {
+			if !strings.Contains(message, want) {
+				t.Fatalf("expected message to contain %q, got %q", want, message)
+			}
+		}
+	})
+
 	t.Run("long flag inventory without limit", func(t *testing.T) {
 		err := ansibleNoHostsMatchedError([]string{
 			"playbooks/setup.yml", "--inventory=custom.yml",
