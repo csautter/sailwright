@@ -37,11 +37,20 @@ func TestWizardPreviewApplyAndCommand(t *testing.T) {
 	}{
 		{"preview and apply", true, true}, {"preview only", true, false}, {"apply without preview", false, true}, {"decline without preview", false, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) { testWizardFlow(t, tc.preview, tc.apply) })
+		t.Run(tc.name, func(t *testing.T) { testWizardFlow(t, tc.preview, tc.apply, false) })
 	}
 }
 
-func testWizardFlow(t *testing.T, preview, apply bool) {
+// TestWizardUsesSharedSudoDetection checks that the wizard hands the sudo password
+// to Ansible through the detection shared with the direct CLI.
+func TestWizardUsesSharedSudoDetection(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local Windows provisioning uses no sudo")
+	}
+	testWizardFlow(t, true, true, true)
+}
+
+func testWizardFlow(t *testing.T, preview, apply, needsSudo bool) {
 	dirs := alchemy_build.GetDirectoriesInstance()
 	previousDirs := *dirs
 	defer func() { *dirs = previousDirs }()
@@ -88,6 +97,9 @@ func testWizardFlow(t *testing.T, preview, apply bool) {
 	checks := []bool{}
 	runProvisionFunc = func(vm alchemy_build.VirtualMachineConfig, opts provision.ProvisionOptions) error {
 		checks = append(checks, opts.Check)
+		if opts.AskBecomePass != needsSudo {
+			t.Fatalf("AskBecomePass = %t, want %t", opts.AskBecomePass, needsSudo)
+		}
 		if _, err := os.Stat(opts.PlaybookPath); err != nil {
 			t.Fatal(err)
 		}
@@ -97,9 +109,13 @@ func testWizardFlow(t *testing.T, preview, apply bool) {
 	defer func() { provisionCmd.SetOut(nil); provisionCmd.SetIn(nil) }()
 	provisionCmd.SetOut(&output)
 	provisionCmd.SetIn(strings.NewReader(""))
-	oldNeedsSudo := wizardNeedsSudoPasswordFunc
-	defer func() { wizardNeedsSudoPasswordFunc = oldNeedsSudo }()
-	wizardNeedsSudoPasswordFunc = func() bool { return false }
+	oldProbe := localBecome
+	defer func() { localBecome = oldProbe }()
+	localBecome = localBecomeProbe{
+		isRoot:            func() bool { return false },
+		sudoPasswordless:  func() bool { return !needsSudo },
+		rolesMayUseBecome: func([]string) (bool, string, error) { return true, "tool", nil },
+	}
 	if err := provisionWizard(provisionCmd); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +132,7 @@ func testWizardFlow(t *testing.T, preview, apply bool) {
 	if !slices.Equal(checks, expected) {
 		t.Fatalf("runs: %v, expected: %v", checks, expected)
 	}
-	if !strings.Contains(output.String(), "sailwright provision local --role tool") {
+	if !strings.Contains(output.String(), "sailwright provision local --role tool") || strings.Contains(output.String(), "--ask-become-pass") {
 		t.Fatalf("output: %s", output.String())
 	}
 	files, _ := filepath.Glob(filepath.Join(root, "cache/selected-playbooks/*.yml"))

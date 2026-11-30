@@ -3,8 +3,6 @@ package cmd
 import (
 	"fmt"
 	"os"
-	"os/exec"
-	"os/user"
 	"runtime"
 	"strings"
 
@@ -133,7 +131,7 @@ func wizardSelectContent(cmd *cobra.Command, sel *wizardSelection) error {
 	}))
 }
 
-// wizardConfirmExecution asks about preview, sudo and Windows elevation.
+// wizardConfirmExecution asks about preview and Windows elevation.
 func wizardConfirmExecution(cmd *cobra.Command, sel *wizardSelection) error {
 	sel.preview = true
 	if err := runWizardForm(cmd, huh.NewConfirm().Title("Preview first (no changes)?").Value(&sel.preview)); err != nil {
@@ -143,9 +141,7 @@ func wizardConfirmExecution(cmd *cobra.Command, sel *wizardSelection) error {
 		return nil
 	}
 	if sel.vm.HostOs != alchemy_build.HostOsWindows {
-		if !sel.askBecomePass {
-			sel.askBecomePass = wizardNeedsSudoPasswordFunc()
-		}
+		// executeProvision detects the sudo password need for every entry point.
 		return nil
 	}
 	if sel.assumeYes {
@@ -198,16 +194,6 @@ func wizardExecute(cmd *cobra.Command, sel wizardSelection) error {
 	}
 	applied = true
 	return executeProvision(cmd, request(false))
-}
-
-// wizardNeedsSudoPasswordFunc is replaceable so tests never invoke sudo.
-var wizardNeedsSudoPasswordFunc = wizardNeedsSudoPassword
-
-func wizardNeedsSudoPassword() bool {
-	if current, err := user.Current(); err == nil && current.Uid == "0" {
-		return false
-	}
-	return exec.Command("sudo", "-n", "true").Run() != nil
 }
 
 func wizardCommand(cmd *cobra.Command, vm alchemy_build.VirtualMachineConfig, roles []string, playbook string, preview, ask, yes bool) string {

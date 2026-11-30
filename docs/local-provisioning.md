@@ -79,8 +79,23 @@ not exercise the Homebrew bootstrap or a `sudo` password prompt.
 ## sudo password on macOS and Linux
 
 Roles that install system packages run their tasks with `become`, which uses
-`sudo`. If `sudo` asks for a password on your machine, add `--ask-become-pass`
-(short: `-K`) and Sailwright prompts for it once before the run:
+`sudo`. Sailwright detects before Ansible starts whether the run needs the
+`sudo` password, for direct commands, the wizard and the agent gateway alike,
+and prints the reason on one line. It skips the password when you run as
+root, when `sudo` is passwordless (`NOPASSWD`), when you pass the password
+yourself after `--`, or when the selected `--role`s contain no `become`. A
+playbook, a custom `--inventory-path` or passthrough args such as `-b` or `-e`
+count as "may need become". `--check` keeps the detection, because Ansible
+still escalates for fact gathering and for tasks that run in check mode.
+
+A cached `sudo` timestamp does not count as passwordless: the detection runs
+`sudo -k -n true`, which ignores the cached timestamp. If a password is
+needed, Sailwright hands it to Ansible instead, so runs that outlast the
+`sudo` timeout do not fail with "Premature end of stream waiting for become
+success".
+
+In a terminal, Sailwright then prompts once before the run, exactly as with
+`--ask-become-pass` (short: `-K`), which you can still pass yourself:
 
 ```bash
 sailwright provision local --ask-become-pass
@@ -91,9 +106,10 @@ On macOS, the Java role installs Temurin JDKs from Adoptium's `.pkg`
 installers through `become` rather than Homebrew casks, because casks run their
 own `sudo` that this password does not reach.
 
-The prompt needs an interactive terminal. For scripted runs, pass a password
-file to Ansible instead: `sailwright provision local -- --become-password-file
-<path>`. The flag is not available for local Windows provisioning, which
+The prompt needs an interactive terminal. Without one, a run that needs the
+password stops before Ansible starts and names both options. For scripted
+runs, pass a password file to Ansible instead: `sailwright provision local --
+--become-password-file <path>`. The flag is not available for local Windows provisioning, which
 connects through a temporary administrator account, or for VM targets, where
 Sailwright sets the credentials itself.
 
