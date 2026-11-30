@@ -15,11 +15,12 @@
 #   <HOME>/.codex-host, .codex-auth.json dropped (host Codex login is never shared)
 #   <HOME>/.codex                        -> <HOME>/.codex-host (read-only seed)
 #   <HOME>/.claude                       -> <HOME>/.claude-host (read-only seed)
-#   <HOME>/.local/share/opencode         -> <HOME>/.opencode-host (credentials linked)
+#   <HOME>/.local/share/opencode         -> <HOME>/.opencode-host (legacy binds only)
+#   devcontainer OpenCode volume         dropped
 #   everything else                      unchanged
 # plus the per-checkout Docker volumes orca-<repo>-claude at <HOME>/.claude and
-# orca-<repo>-codex at <HOME>/.codex, which keep Claude and Codex logins,
-# settings and history across workspace recreation;
+# orca-<repo>-codex at <HOME>/.codex and orca-<repo>-opencode at
+# <HOME>/.local/share/opencode, which keep agent state across workspace recreation;
 # plus a read-write bind of every worktree.sharedDirectories entry of orca.yaml
 # (git-ignored working directories) into the container's primary checkout;
 # Orca links them into each worktree it creates there.
@@ -466,7 +467,10 @@ translate_mount() {
         "${CONTAINER_HOME}/.codex-host"|"${CONTAINER_HOME}/.codex-auth.json") return 0 ;;
         "${CONTAINER_HOME}/.codex") new_target="${CONTAINER_HOME}/.codex-host"; seed_ro=true ;;
         "${CONTAINER_HOME}/.claude") new_target="${CONTAINER_HOME}/.claude-host"; seed_ro=true ;;
-        "${CONTAINER_HOME}/.local/share/opencode") new_target="${CONTAINER_HOME}/.opencode-host" ;;
+        "${CONTAINER_HOME}/.local/share/opencode")
+            case ",$spec," in *,type=volume,*) return 0 ;; esac
+            new_target="${CONTAINER_HOME}/.opencode-host"
+            ;;
         *) printf '%s' "$spec"; return 0 ;;
     esac
     local IFS=','
@@ -519,6 +523,21 @@ ensure_codex_volume() {
         || docker volume create --label "${LABEL_REPO}=${REPO_ROOT}" "$volume" >/dev/null \
         || return 1
     assert_codex_volume_owned "$volume"
+}
+
+opencode_volume() {
+    local volume="${ORCA_DOCKER_OPENCODE_VOLUME:-$(sanitize_name "orca-${REPO_NAME}" | cut -c1-54)-opencode}"
+    [[ "$volume" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]+$ ]] || die "invalid ORCA_DOCKER_OPENCODE_VOLUME name: ${volume}"
+    printf '%s' "$volume"
+}
+
+ensure_opencode_volume() {
+    local volume="$1" repo
+    docker volume inspect "$volume" >/dev/null 2>&1 \
+        || docker volume create --label "${LABEL_REPO}=${REPO_ROOT}" "$volume" >/dev/null \
+        || return 1
+    repo="$(docker volume inspect --format "{{index .Labels \"${LABEL_REPO}\"}}" "$volume")" || return 1
+    [ "$repo" = "$REPO_ROOT" ] || die "OpenCode volume ${volume} belongs to another checkout or has no owner label; set ORCA_DOCKER_OPENCODE_VOLUME to a unique name"
 }
 
 # Prints the worktree.sharedDirectories entries of orca.yaml, one per line.
@@ -607,14 +626,17 @@ compose_run_args() {
           (if $s.privileged then "--privileged" else empty end)'
 }
 
-# Builds the `docker run` arguments from devcontainer.json into DOCKER_RUN_ARGS.
+# Builds DOCKER_RUN_ARGS and prepares the checkout's OpenCode data volume.
 collect_run_args() {
-    local claude_vol codex_vol
+    local claude_vol codex_vol opencode_vol
     claude_vol="$(claude_volume)" || return 1
     codex_vol="$(codex_volume)" || return 1
+    opencode_vol="$(opencode_volume)" || return 1
+    ensure_opencode_volume "$opencode_vol" || return 1
     DOCKER_RUN_ARGS=(
         --mount "type=volume,source=${claude_vol},target=${CONTAINER_HOME}/.claude"
         --mount "type=volume,source=${codex_vol},target=${CONTAINER_HOME}/.codex"
+        --mount "type=volume,source=${opencode_vol},target=${CONTAINER_HOME}/.local/share/opencode"
     )
     local raw spec key value dir pending=""
     if is_compose; then
@@ -720,8 +742,7 @@ share_opencode_auth() {
             log "opencode auth: no ${id} login on the host (sign in with 'opencode auth login')"
             continue
         fi
-        # The opencode add-on installs to ~/.opencode/bin, which a
-        # non-interactive exec does not have on PATH.
+        # Fall back to the home-directory binary for older workspaces.
         rc=0
         printf '%s' "$creds" | cexec -i "$name" sh -c \
             'b="$(command -v opencode 2>/dev/null || echo "$HOME/.opencode/bin/opencode")"; [ -x "$b" ] || exit 127; exec "$b" auth import' \

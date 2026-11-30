@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs on the host before the devcontainer starts (initializeCommand).
 #
-# Writes .devcontainer/.generated/compose.local.yaml with the bind mounts for
+# Writes .devcontainer/.generated/compose.local.yaml with the mounts for
 # this machine. Optional mounts (agent configs, sibling repos) are only added
 # when their source exists, so a missing path never stops the container from
 # starting. Extra personal mounts go in .devcontainer/mounts.local.
@@ -286,9 +286,18 @@ fi
 
 # VS Code's remote Machine settings (clone-color.sh writes the window color
 # there) get a volume per clone; the rest of .vscode-server/data stays shared.
+CONTAINER_HOME=/root
 MACHINE_VOLUME="$(printf '%s' "$REPO_NAME" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_.-' '-')-vscode-machine"
-printf '      - vscode-machine:/root/.vscode-server/data/Machine\n' >>"$TMP_FILE"
-MOUNTED+=("volume $MACHINE_VOLUME -> /root/.vscode-server/data/Machine")
+VOLUMES=("vscode-machine:$CONTAINER_HOME/.vscode-server/data/Machine")
+
+# Keep the OpenCode database in Docker storage for this checkout.
+OPENCODE_VOLUME="${MACHINE_VOLUME%-vscode-machine}-opencode-data"
+VOLUMES+=("$OPENCODE_VOLUME:$CONTAINER_HOME/.local/share/opencode")
+for volume in "${VOLUMES[@]}"; do
+  printf '      - %s\n' "$(yaml_quote "$volume")" >>"$TMP_FILE"
+done
+MOUNTED+=("volume $MACHINE_VOLUME -> $CONTAINER_HOME/.vscode-server/data/Machine"
+         "volume $OPENCODE_VOLUME -> $CONTAINER_HOME/.local/share/opencode")
 
 # Agent configuration, mounted when present on the host.
 # Only the skills and agents directories of ~/.agents, never the whole tree:
@@ -341,7 +350,8 @@ if [ -f "$LOCAL_FILE" ]; then
   done <"$LOCAL_FILE"
 fi
 
-printf 'volumes:\n  vscode-machine:\n    name: %s\n' "$(yaml_quote "$MACHINE_VOLUME")" >>"$TMP_FILE"
+printf 'volumes:\n  vscode-machine:\n    name: %s\n  %s:\n    name: %s\n' \
+  "$(yaml_quote "$MACHINE_VOLUME")" "$(yaml_quote "$OPENCODE_VOLUME")" "$(yaml_quote "$OPENCODE_VOLUME")" >>"$TMP_FILE"
 
 mv "$TMP_FILE" "$OUT_FILE"
 trap - EXIT
