@@ -5,6 +5,75 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.30.0](https://github.com/csautter/sailwright/compare/v0.29.0...v0.30.0) (2026-11-30)
+
+
+### Added
+
+* **devcontainer:** install KVM/libvirt session VM tooling and default URI ([69bd34f](https://github.com/csautter/sailwright/commit/69bd34f99c8d3395264972c24bb4ee247c67b681))
+* **gh-runner-func:** repository allowlist and Idempotency-Key retries ([d227412](https://github.com/csautter/sailwright/commit/d227412cf8acc67f32272205aacc237ec21f7318)), closes [#299](https://github.com/csautter/sailwright/issues/299)
+* host test protocol, host agent and KVM in Orca workspaces ([83e4e8b](https://github.com/csautter/sailwright/commit/83e4e8bb83f1a61334afa8319615e9161059250f))
+* **host-agent:** add host test request protocol ([0cfda80](https://github.com/csautter/sailwright/commit/0cfda80adee333ed3d54d38186576e2c5dbb9fee))
+* **host-agent:** add launch hook, auto-mode templates, and dry-run tests ([c65e159](https://github.com/csautter/sailwright/commit/c65e1594bcf65f843a5f00cf07b1ace36e18821d))
+* **orca-vm:** add compose devices passthrough and optional /dev/kvm host setup ([cade584](https://github.com/csautter/sailwright/commit/cade584b8bc1420dd93e15a39be84d81cf124ebf))
+* **orca-vm:** add KVM self-test preflight, tests, and devcontainer docs ([4f33a70](https://github.com/csautter/sailwright/commit/4f33a70e70152dbaf96ff80a33ec208b40486dcc))
+
+
+### Fixed
+
+* **broker:** bind Blob requests to the deployment storage account (R-04) ([9e88d2e](https://github.com/csautter/sailwright/commit/9e88d2e00798c0a18da5bbe2bbe628b06fee2366))
+* **broker:** defer keyed registration tokens until network readiness (R-02) ([6ca809a](https://github.com/csautter/sailwright/commit/6ca809ad4dc07f9015f71ac0bd15e2a78147ab4a))
+* **broker:** fall back after definitive Spot rejection (R-03) ([d4e19d0](https://github.com/csautter/sailwright/commit/d4e19d0bdc02f74cc0e3500dbbb95da67538ee48))
+* **broker:** persist keyed resource group binding (R-06) ([269b473](https://github.com/csautter/sailwright/commit/269b4730aa2e1a0cfe688764858ca2994452e4a2))
+* **broker:** preserve ARM write reconciliation (R-01) ([757527b](https://github.com/csautter/sailwright/commit/757527b497d2941f4bddeb7ece1f6d0cbbc85629))
+* **ci:** verify Hyper-V host IPv4 before runner registration ([8401786](https://github.com/csautter/sailwright/commit/8401786add0feeb23331dea271796a85eb6e1f37))
+* **deploy:** restrict UTM bundle parent permissions ([d1d2bc3](https://github.com/csautter/sailwright/commit/d1d2bc3c8107c2f2d321e48112ab60dbb4e24aa7))
+* **devcontainer:** install missing VM runtime packages and sync preflight checks ([c5829da](https://github.com/csautter/sailwright/commit/c5829da7bb30ebf08238725c70144995eb06beca))
+* **devcontainer:** probe devices on the active Docker engine ([884485d](https://github.com/csautter/sailwright/commit/884485d55071854fd119244b1b908505d9c3b0b9))
+* **devcontainer:** require trusted local image for Docker device probe ([a1ba042](https://github.com/csautter/sailwright/commit/a1ba042dd1532d6a8239eb6391ef41110707e551))
+* **gateway:** keep the target catalog when named discovery fails ([3f289af](https://github.com/csautter/sailwright/commit/3f289af71086ce0933c2eeadff57f0bf8f1d7c1e))
+* **gateway:** preserve target listings across failed refreshes ([adb935d](https://github.com/csautter/sailwright/commit/adb935d2f14861d1698bfe50c6a6e407259a96bd))
+* **gateway:** require approval for unlisted QEMU named destroys ([01e8beb](https://github.com/csautter/sailwright/commit/01e8beb9601b4cf026925d6f03ebede286aba9eb))
+* **gateway:** skip destroy for confirmed absent named VMs ([9b25a99](https://github.com/csautter/sailwright/commit/9b25a99b7d3360331d0d2c6fe31fb012bc45c463))
+* **gh-runner:** broker least privilege, repository allowlist and idempotent retries ([a168ad8](https://github.com/csautter/sailwright/commit/a168ad8e0f7c6b9f10725b33613bb3224a78bcdd))
+* **gh-runner:** remove CI identity's Function App access and narrow broker role ([d91093f](https://github.com/csautter/sailwright/commit/d91093fc7642bdfed9d1099b49439300db6c89c5))
+* **gh-runner:** serialize keyed runner provisioning ([e7c6000](https://github.com/csautter/sailwright/commit/e7c6000243e3d829335177175d75425095fab6d5))
+* **host-agent:** guard sailwright update alongside self-update ([be71aa3](https://github.com/csautter/sailwright/commit/be71aa3b89cfacc300f9d55403926c99ac592587))
+* **host-agent:** harden cleanup, key scanning, prefixes, and lock retention ([cb082aa](https://github.com/csautter/sailwright/commit/cb082aa09ece7dae612aa52a411618519027d658))
+* **host-agent:** harden host test launch and cleanup evidence ([518c7ad](https://github.com/csautter/sailwright/commit/518c7adecb3b8f78bef72f04930b9ef6a7115e58))
+* **host-agent:** harden launch hook isolation, CLI invocation, and permission rules ([ff527a6](https://github.com/csautter/sailwright/commit/ff527a6cc7ca6640257fe71fcc528fa4e5fc1ed8))
+* **host-agent:** retain lock on out-of-range Windows hook exits ([0b45bb7](https://github.com/csautter/sailwright/commit/0b45bb7e05e35d6a1ed5cf1f99dd5492b69dca02))
+* **host-agent:** validate results before trusted publication ([c0a7bd0](https://github.com/csautter/sailwright/commit/c0a7bd0e203ff16cf2464b46ad87e568d51b7350))
+* **orca-vm:** probe Linux Docker VM for /dev/kvm on non-Linux hosts ([674f127](https://github.com/csautter/sailwright/commit/674f127761b0471310e762745a555f1f48bb9ce8))
+* **packer:** clear machine IDs before shutting down qemu ubuntu builds ([5ec53c4](https://github.com/csautter/sailwright/commit/5ec53c4ded83c29bb9ee345d7fcb62cf659c20fb))
+* preserve authoritative VM listings through output capture ([7093227](https://github.com/csautter/sailwright/commit/7093227b4dc9eeca70efc210894ce22eb92f9a30))
+* **provision:** discover IPv4 for unnamed bridged UTM guests ([3689ece](https://github.com/csautter/sailwright/commit/3689ece4decf6dc93dbe9ac3b10de2732d53a498))
+* **provision:** discover IPv4 for unnamed bridged UTM guests ([e258737](https://github.com/csautter/sailwright/commit/e2587370cf85ebe25bce0a74515328c925704ed3))
+* **provision:** verify UTM lease owners and read Bridged or binary configs ([8dfc2a9](https://github.com/csautter/sailwright/commit/8dfc2a99623d28042d79fbe1bf5dae656ceeceb6))
+* **release:** preserve publishing across pushes to main ([b4d87bf](https://github.com/csautter/sailwright/commit/b4d87bf79184f42f300cf9280b7e4648bc6fc938))
+* **release:** preserve publishing across pushes to main ([358ea07](https://github.com/csautter/sailwright/commit/358ea07a403b0a71ef7a108d7b0b81b592fd4911))
+* **runners:** keep golden image provisioning steps intact over SSH stdin ([cbd3d23](https://github.com/csautter/sailwright/commit/cbd3d23c544d12a80b44b243e2a39a1ab8700c7c))
+* **runners:** pin Python 3.15 and check the default python3 in the image ([d9b3d99](https://github.com/csautter/sailwright/commit/d9b3d999f4bd45fded1f61dc1ebc77dfc7d3dd1c))
+* **runners:** provision Azure CLI as a Homebrew cask ([e5dfddc](https://github.com/csautter/sailwright/commit/e5dfddc3fe04eb3ae53b01cc681da92d97e8b68f))
+* **runners:** reliable golden image provisioning (stdin, UTM, disk, Python 3.15) ([6752bff](https://github.com/csautter/sailwright/commit/6752bff87dbf95af1f9c445dfa642f1d1227fd61))
+* **runners:** silence SC1091 for the sourced runner script in CI ([6dbdf67](https://github.com/csautter/sailwright/commit/6dbdf673986592eada616f4055218d2a5714972d))
+* **utm:** allow cold UTM launch within query timeout ([e13643c](https://github.com/csautter/sailwright/commit/e13643ce7275e150fd6d82da1aacb33d1fe7dca7))
+* **utm:** apply the network mode override structurally and verify it ([369ff71](https://github.com/csautter/sailwright/commit/369ff7149377e094ce2198c1b3ec7dba754e474e))
+* **utm:** default new UTM VMs to Shared (NAT) with explicit bridged opt-in ([4dcf1c5](https://github.com/csautter/sailwright/commit/4dcf1c52ccb4cbae31ece0fba336f6e69803248d))
+* **utm:** default new UTM VMs to Shared (NAT) with explicit bridged opt-in ([d64589a](https://github.com/csautter/sailwright/commit/d64589a2d34b52f9f6f563c62828baef16a45525))
+* **utm:** keep named guest identity setup consistent across retries ([8f330c4](https://github.com/csautter/sailwright/commit/8f330c4be0b8dbab77c8090a4a01b5e796d9835a))
+* **utm:** normalize lifecycle listing states ([ff3af68](https://github.com/csautter/sailwright/commit/ff3af685d6b4db48caa066fdd56cecb6a2acbe83))
+* **utm:** refresh booting renderers and accept annotated /etc/hostname ([5ba332c](https://github.com/csautter/sailwright/commit/5ba332cb2492709f546073a9680c78487c53687b))
+* **utm:** require credential-risk acceptance for direct Bridged creation ([8722219](https://github.com/csautter/sailwright/commit/8722219f719a6e3592b970c66523bdf478d7d38c))
+* **utm:** resolve current guest IP when ARP has multiple matches ([6ca6b4c](https://github.com/csautter/sailwright/commit/6ca6b4c4869c20eea86572583b1a48d7ca3b0cc0))
+* **utm:** retry multi-ARP lookup, honor lease expiry, and report probe budget exhaustion ([e5a0f40](https://github.com/csautter/sailwright/commit/e5a0f40cd2b3f4f03d0bd7b498bdd49140b38b78))
+* **utm:** retry queries and keep targets with unknown state ([1503eaf](https://github.com/csautter/sailwright/commit/1503eafea36b814a851acc41bbfdf3b4517ab046))
+* **utm:** share one query budget across a target inspection and listing ([9048fe5](https://github.com/csautter/sailwright/commit/9048fe505a0bea36bbdcbb82a01a5aa4c0d18e0d))
+* **utm:** use numeric arp -an and bounded bridge probing for IPv4 discovery ([49e0b94](https://github.com/csautter/sailwright/commit/49e0b944600b836167fc891720729aa58a5abfcf))
+* **utm:** verify named guest identity before reporting start success ([81fa324](https://github.com/csautter/sailwright/commit/81fa32458c08f2d838c24a82542e5869ab3d1cc7))
+* **utm:** wait for named guest address and service ([1feb91d](https://github.com/csautter/sailwright/commit/1feb91d629830b9e25f0217544015ec8fbc1a117))
+* verify UTM bundles and bridged guest addresses ([cd4a51c](https://github.com/csautter/sailwright/commit/cd4a51ca1994bb0c1aa89c39ebafef6b08954bd6))
+
 ## [0.29.0](https://github.com/csautter/sailwright/compare/v0.28.0...v0.29.0) (2026-11-26)
 
 
