@@ -130,14 +130,15 @@ Important Ansible options exposed directly:
   --check, --dry-run      Run ansible-playbook with --check.
   -K, --ask-become-pass   Ask for the sudo password that tasks with become need. Local macOS and Linux provisioning only.
                           For non-root runs without a credential, Sailwright asks in a terminal or stops
-                          before Ansible starts without one. It skips this for inspection (--list-tasks,
+                          before Ansible starts without one (stdin and a controlling terminal are needed). It skips this for inspection (--list-tasks,
                           --syntax-check, --version, --help, etc.) and for passwordless sudo on the
                           default local target. A custom inventory or Ansible args that may redirect
                           the play skip the local sudo probe. Check the destination warning before
                           entering a password.
                           Pass -- --become-password-file <path> or set ANSIBLE_BECOME_PASSWORD_FILE
                           even if the file is configured in ansible.cfg. Sailwright also treats
-                          non-empty ANSIBLE_BECOME_PASS or ANSIBLE_SUDO_PASS as a supplied credential.
+                          non-empty ANSIBLE_BECOME_PASS or ANSIBLE_SUDO_PASS as a supplied credential and
+                          redacts *_PASS values from the logged Ansible output.
   --proto PROTO          For local Windows provisioning, select winrm (default) or ssh.
   --force-winrm-uninstall For local Windows WinRM provisioning, force cleanup to disable WinRM.
   --force-ssh-uninstall   For local Windows SSH provisioning, force cleanup to disable sshd, remove SSH firewall rules, and remove the transient user without uninstalling OpenSSH Server.
@@ -268,7 +269,7 @@ func executeProvision(cmd *cobra.Command, req provisionRequest) error {
 			return fmt.Errorf("❌ --force-ssh-uninstall is only supported with local Windows --proto ssh")
 		}
 		if selectedVM.HostOs != alchemy_build.HostOsWindows {
-			interactive := isInteractiveInput(cmd.InOrStdin())
+			interactive := canPromptForBecomePassword(cmd.InOrStdin())
 			decision, err := resolveLocalBecomePassword(becomeDecisionInput{
 				extraArgs:     req.extraArgs,
 				inventoryPath: options.InventoryPath,

@@ -91,9 +91,12 @@ Sailwright skips the automatic prompt in these cases.
   `ANSIBLE_BECOME_PASSWORD_FILE`. If you set `become_password_file` in
   `ansible.cfg`, also pass the path using one of these explicit settings.
 - `ANSIBLE_BECOME_PASS` or `ANSIBLE_SUDO_PASS` is non-empty. Ansible's sudo
-  become plugin reads these variables.
+  become plugin reads these variables. Sailwright redacts the values of
+  environment variables ending in `_PASS` from the Ansible output it logs.
 - Ansible runs in inspection mode with `--syntax-check`, `--list-hosts`,
   `--list-tasks`, `--list-tags`, `--version`, `--help` or `-h` after `--`.
+  Only these exact arguments count, not letters inside other arguments or
+  option values. `--help`, `-h` and `--version` also win over `-K` after `--`.
 
 `--check` keeps the detection, because Ansible still escalates for fact
 gathering and for tasks that run in check mode.
@@ -122,7 +125,8 @@ With `--inventory-path` or Ansible arguments that may redirect the play,
 Sailwright skips the local sudo probe because the target's sudo policy is
 unknown. It treats arguments after `--` as potential redirects except for known
 options that preserve the target, such as verbosity, `--check`, `--diff` and
-`--tags`. Before Ansible prompts, Sailwright writes the decision and any
+`--tags`. An unknown option and the argument after it, such as
+`--ssh-common-args '-o ProxyCommand=...'`, count as potential redirects. Before Ansible prompts, Sailwright writes the decision and any
 destination warning to the controlling terminal, or to stderr if the terminal
 is unavailable. Ansible sends the password to the target host. Enter that
 host's password only if you trust it.
@@ -131,8 +135,9 @@ On macOS, the Java role installs Temurin JDKs from Adoptium's `.pkg`
 installers through `become` rather than Homebrew casks, because casks run their
 own `sudo` that this password does not reach.
 
-The prompt needs an interactive terminal, also for `-K` after `--`. Without
-one, a run that needs the password stops before Ansible starts and names the
+The prompt needs an interactive terminal, also for `-K` after `--`: stdin must
+be a terminal and the process must have a controlling terminal (`/dev/tty`),
+where Ansible prompts. Without one, a run that needs the password stops before Ansible starts and names the
 options. For scripted runs, pass a password file to Ansible instead:
 `sailwright provision local -- --become-password-file <path>` or
 `ANSIBLE_BECOME_PASSWORD_FILE=<path>`. The `-K` flag is not available for local Windows provisioning, which

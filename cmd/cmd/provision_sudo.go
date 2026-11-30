@@ -84,9 +84,13 @@ var ansibleBecomeCredentialEnv = [...]string{
 // run in check mode; the inspection-only modes such as --list-tasks skip it.
 func resolveLocalBecomePassword(in becomeDecisionInput, probe localBecomeProbe) (becomeDecision, error) {
 	args := classifyAnsibleBecomeArgs(in.extraArgs)
+	if args.helpOrVersionOnly() && !in.askBecomePass {
+		// ansible-playbook prints help or version before it would prompt for -K.
+		return becomeDecision{basis: "sudo password: not needed, " + args.inspectionMode + " runs no tasks"}, nil
+	}
 	if in.askBecomePass {
 		if !in.interactive {
-			return becomeDecision{}, errors.New("❌ --ask-become-pass needs an interactive terminal. " + sudoPasswordFileHint)
+			return becomeDecision{}, errors.New("❌ -K / --ask-become-pass needs an interactive terminal (a controlling terminal Ansible can prompt on). " + sudoPasswordFileHint)
 		}
 		if args.hasPasswordFile {
 			return becomeDecision{}, errors.New("❌ --ask-become-pass cannot be combined with --become-password-file. Use one of them.")
@@ -95,7 +99,7 @@ func resolveLocalBecomePassword(in becomeDecisionInput, probe localBecomeProbe) 
 	warning := becomeRedirectWarning(in.inventoryPath, args.mayRedirect)
 	if args.asks {
 		if !in.interactive {
-			return becomeDecision{}, errors.New("❌ -K / --ask-become-pass after -- needs an interactive terminal. " + sudoPasswordFileHint)
+			return becomeDecision{}, errors.New("❌ -K / --ask-become-pass after -- needs an interactive terminal (a controlling terminal Ansible can prompt on). " + sudoPasswordFileHint)
 		}
 		// ansible-playbook prompts itself; a second --ask-become-pass is not needed.
 		return becomeDecision{basis: "sudo password: Ansible asks for it (-K after --)", warning: warning}, nil
@@ -125,7 +129,7 @@ func resolveLocalBecomePassword(in becomeDecisionInput, probe localBecomeProbe) 
 		return becomeDecision{basis: "sudo password: not needed, sudo is passwordless"}, nil
 	}
 	if !in.interactive {
-		return becomeDecision{}, fmt.Errorf("❌ local provisioning may need the sudo password (%s), but there is no terminal to ask for it. "+
+		return becomeDecision{}, fmt.Errorf("❌ local provisioning may need the sudo password (%s), but there is no terminal to ask for it (no usable controlling terminal). "+
 			"Run it in a terminal to be prompted as with -K / --ask-become-pass. %s "+
 			"Through the agent gateway, approve with approve-sudo", reason, sudoPasswordFileHint)
 	}
@@ -150,6 +154,27 @@ func becomeRedirectWarning(inventoryPath string, argsMayRedirect bool) string {
 	}
 	return "⚠️  WARNING: " + strings.Join(reasons, " and ") + " can point the play at another host, which would then receive the sudo password. " +
 		"Enter the password of the host the inventory targets, and only if you trust that host."
+}
+
+// hasControllingTerminal reports whether this process can open its controlling
+// terminal for reading and writing. Ansible prompts for -K there, not on stdin, so
+// a terminal on stdin alone (for example in a new session without a controlling
+// terminal) is not enough. Tests replace it.
+var hasControllingTerminal = defaultHasControllingTerminal
+
+func defaultHasControllingTerminal() bool {
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	_ = tty.Close()
+	return true
+}
+
+// canPromptForBecomePassword reports whether a local run is interactive for the
+// sudo password decision: stdin is a terminal and the controlling terminal is usable.
+func canPromptForBecomePassword(stdin io.Reader) bool {
+	return isInteractiveInput(stdin) && hasControllingTerminal()
 }
 
 var openProvisionTTY = func() (io.WriteCloser, error) {
@@ -183,64 +208,116 @@ type ansibleBecomeArgs struct {
 
 func classifyAnsibleBecomeArgs(args []string) ansibleBecomeArgs {
 	var options ansibleBecomeArgs
-	scanAnsibleArgs(args, func(name, value string) {
+	scanAnsibleArgs(args, func(name, value string, whole bool) {
 		switch name {
 		case "-K", "--ask-become-pass", "--ask-sudo-pass":
 			options.asks = true
 		case "--become-password-file", "--become-pass-file":
 			options.hasPasswordFile = options.hasPasswordFile || value != ""
 		case "--syntax-check", "--list-hosts", "--list-tasks", "--list-tags", "--version", "--help", "-h":
-			if options.inspectionMode == "" {
+			// Only a whole option token counts; "-h" inside a short-option cluster
+			// or an inline "--help=x" is not an inspection request.
+			if !whole {
+				options.mayRedirect = true
+			} else if options.inspectionMode == "" {
 				options.inspectionMode = name
 			}
 		case "-v", "--verbose", "-C", "--check", "-D", "--diff", "-t", "--tags", "--skip-tags", "--start-at-task", "--step", "-f", "--forks":
 			// These options preserve the target.
 		default:
-			// Treat other spellings (including long-option abbreviations) and
-			// extra positional args as potentially changing the target.
+			// Treat other spellings (including long-option abbreviations), values of
+			// options this scanner does not know and extra positional args as
+			// potentially changing the target.
 			options.mayRedirect = true
 		}
 	})
 	return options
 }
 
-// ansibleShortValueFlags are the ansible-playbook short options that take a value,
-// so the rest of a short-option cluster (or the next arg) is that value.
-const ansibleShortValueFlags = "ietlucfMT"
+// helpOrVersionOnly reports whether ansible-playbook only prints its help or
+// version: it does that before any password prompt.
+func (a ansibleBecomeArgs) helpOrVersionOnly() bool {
+	switch a.inspectionMode {
+	case "--help", "-h", "--version":
+		return true
+	}
+	return false
+}
 
-// scanAnsibleArgs visits exact option names (including each flag in a short
-// cluster). It separates known values and marks positional arguments with "".
-func scanAnsibleArgs(args []string, visit func(name, value string)) {
+// ansibleShortFlags are the ansible-playbook short options without a value, and
+// ansibleShortValueFlags those with a value: the rest of a short-option cluster
+// (or the next arg) is that value.
+const (
+	ansibleShortFlags      = "bCDhJKkv"
+	ansibleShortValueFlags = "cefilMTtu"
+)
+
+// isAnsibleOptionToken mirrors argparse: a token is an option when it starts with
+// "-", is longer than "-" and has no space. Other tokens are values or positional.
+func isAnsibleOptionToken(arg string) bool {
+	return len(arg) > 1 && arg[0] == '-' && !strings.ContainsAny(arg, " \t\n")
+}
+
+// isKnownAnsibleLongOption reports whether scanAnsibleArgs knows how many values
+// the long option takes. The value-taking ones among them are consumed above.
+func isKnownAnsibleLongOption(name string) bool {
+	switch name {
+	case "--become-password-file", "--become-pass-file", "--tags", "--skip-tags", "--start-at-task", "--forks",
+		"--ask-become-pass", "--ask-sudo-pass", "--syntax-check", "--list-hosts", "--list-tasks", "--list-tags",
+		"--version", "--help", "--verbose", "--check", "--diff", "--step":
+		return true
+	}
+	return false
+}
+
+// scanAnsibleArgs visits option names. whole is true when the token was exactly
+// that option. Short-option clusters are split only while every letter is a known
+// ansible-playbook short option; an unknown letter is visited once and ends the
+// token. Values of known value options are passed along. The token after an
+// unknown long option counts as its value. Positional args, those values and
+// tokens after "--" are visited as name "".
+func scanAnsibleArgs(args []string, visit func(name, value string, whole bool)) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
-			visit("", "")
+			visit("", "", false)
 			return
+		}
+		if !isAnsibleOptionToken(arg) {
+			visit("", "", false)
+			continue
 		}
 		if strings.HasPrefix(arg, "--") {
 			name, value, inline := strings.Cut(arg, "=")
 			switch name {
 			case "--become-password-file", "--become-pass-file", "--tags", "--skip-tags", "--start-at-task", "--forks":
-				if !inline && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				if !inline && i+1 < len(args) && !isAnsibleOptionToken(args[i+1]) {
 					i++
 					value = args[i]
 				}
 			}
-			visit(name, value)
-			continue
-		}
-		if !strings.HasPrefix(arg, "-") || len(arg) < 2 {
-			visit("", "")
+			visit(name, value, !inline)
+			if !inline && !isKnownAnsibleLongOption(name) && i+1 < len(args) {
+				// The option may take a value; that value can redirect the play
+				// and is never scanned as options.
+				i++
+				visit("", "", false)
+			}
 			continue
 		}
 		for j := 1; j < len(arg); j++ {
 			letter := arg[j]
-			visit("-"+string(letter), "")
+			name := "-" + string(letter)
 			if strings.IndexByte(ansibleShortValueFlags, letter) >= 0 {
+				visit(name, arg[j+1:], false)
 				if j == len(arg)-1 {
 					i++ // the value is the next arg
 				}
 				break
+			}
+			visit(name, "", len(arg) == 2)
+			if strings.IndexByte(ansibleShortFlags, letter) < 0 {
+				break // not a real short-option cluster
 			}
 		}
 	}

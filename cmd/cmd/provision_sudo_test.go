@@ -20,6 +20,9 @@ func TestMain(m *testing.M) {
 		sudoPasswordless: func() bool { panic("tests must not run sudo") },
 	}
 	openProvisionTTY = func() (io.WriteCloser, error) { return nil, os.ErrNotExist }
+	// A terminal on stdin counts as interactive unless a test removes the
+	// controlling terminal; the developer's own terminal never matters.
+	hasControllingTerminal = func() bool { return true }
 	os.Exit(m.Run())
 }
 
@@ -554,5 +557,127 @@ func TestProvisionLocalWindowsSkipsDetection(t *testing.T) {
 	}
 	if captured.AskBecomePass || fake.sudoCalls != 0 || strings.Contains(out.String(), "sudo password") {
 		t.Fatalf("expected Windows to skip the sudo detection, got ask=%t sudo=%d", captured.AskBecomePass, fake.sudoCalls)
+	}
+}
+
+// useControllingTerminal sets whether the process has a usable controlling terminal.
+func useControllingTerminal(t *testing.T, available bool) {
+	t.Helper()
+	previous := hasControllingTerminal
+	hasControllingTerminal = func() bool { return available }
+	t.Cleanup(func() { hasControllingTerminal = previous })
+}
+
+// TestProvisionLocalOptionValuesAreNotShortFlags: letters inside an option value,
+// such as "-W %h" in an SSH option, are no inspection flags and must not skip the
+// sudo detection.
+func TestProvisionLocalOptionValuesAreNotShortFlags(t *testing.T) {
+	isolateAnsibleBecomeEnv(t)
+	for _, extra := range [][]string{
+		{"--ssh-common-args", "-o ProxyCommand=ssh -W %h:%p bastion"},
+		{"--ssh-common-args=-o ProxyCommand=ssh -W %h:%p bastion"},
+		{"--ssh-extra-args", "-h"},
+		{"-vh"},
+		{"--help=x"},
+	} {
+		t.Run(strings.Join(extra, " "), func(t *testing.T) {
+			fake := &fakeBecomeProbe{passwordless: true}
+			useBecomeProbe(t, fake.probe())
+			args := append([]string{"provision", "local", "--"}, extra...)
+			run := runLocalSudoProvision(t, false, args...)
+			if run.ran || run.err == nil || !strings.Contains(run.err.Error(), "target's sudo policy is unknown") {
+				t.Fatalf("expected the detached run to stop early, got ran=%t err=%v", run.ran, run.err)
+			}
+
+			run = runLocalSudoProvision(t, true, args...)
+			if run.err != nil {
+				t.Fatal(run.err)
+			}
+			if !run.ran || !run.options.AskBecomePass || fake.sudoCalls != 0 {
+				t.Fatalf("expected a prompt without a controller probe, got ran=%t ask=%t sudo=%d", run.ran, run.options.AskBecomePass, fake.sudoCalls)
+			}
+			if !strings.Contains(run.diagnosticsBeforeStart, "WARNING: ") || !strings.Contains(run.diagnosticsBeforeStart, "args after --") {
+				t.Fatalf("stderr lacked the destination warning before Ansible started: %s", run.diagnosticsBeforeStart)
+			}
+		})
+	}
+}
+
+// TestProvisionLocalNeedsControllingTerminal: Ansible prompts on the controlling
+// terminal, so a terminal on stdin without one cannot answer the sudo prompt.
+func TestProvisionLocalNeedsControllingTerminal(t *testing.T) {
+	isolateAnsibleBecomeEnv(t)
+	for _, args := range [][]string{
+		{"provision", "local"},
+		{"provision", "local", "-K"},
+		{"provision", "local", "--", "-K"},
+	} {
+		t.Run(strings.Join(args[2:], " "), func(t *testing.T) {
+			fake := &fakeBecomeProbe{}
+			useBecomeProbe(t, fake.probe())
+
+			useControllingTerminal(t, false)
+			run := runLocalSudoProvision(t, true, args...)
+			if run.ran || run.err == nil || !strings.Contains(run.err.Error(), "-K") ||
+				!strings.Contains(run.err.Error(), "--become-password-file <path>") {
+				t.Fatalf("expected an early stop naming -K and the password file, got ran=%t err=%v", run.ran, run.err)
+			}
+
+			useControllingTerminal(t, true)
+			run = runLocalSudoProvision(t, true, args...)
+			if run.err != nil || !run.ran {
+				t.Fatalf("expected the run to start with a controlling terminal, got ran=%t err=%v", run.ran, run.err)
+			}
+			wantAsk := len(args) == 2 || args[2] == "-K"
+			if run.options.AskBecomePass != wantAsk {
+				t.Fatalf("expected ask=%t, got %t", wantAsk, run.options.AskBecomePass)
+			}
+		})
+	}
+
+	// A password file needs no terminal at all.
+	useControllingTerminal(t, false)
+	fake := &fakeBecomeProbe{}
+	useBecomeProbe(t, fake.probe())
+	run := runLocalSudoProvision(t, true, "provision", "local", "--", "--become-password-file", "/tmp/pw")
+	if run.err != nil || !run.ran || run.options.AskBecomePass || fake.sudoCalls != 0 {
+		t.Fatalf("expected the password-file run to start without a prompt, got ran=%t ask=%t sudo=%d err=%v", run.ran, run.options.AskBecomePass, fake.sudoCalls, run.err)
+	}
+}
+
+// TestHasControllingTerminalDefault checks the real check without depending on
+// the developer's terminal: it must agree with opening /dev/tty read-write.
+func TestHasControllingTerminalDefault(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no /dev/tty on windows")
+	}
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	want := err == nil
+	if want {
+		_ = tty.Close()
+	}
+	// TestMain replaced hasControllingTerminal; run the production default.
+	if got := defaultHasControllingTerminal(); got != want {
+		t.Fatalf("expected %t, got %t", want, got)
+	}
+}
+
+// TestProvisionLocalHelpWinsOverPassthroughPrompt: ansible-playbook prints help or
+// version before it prompts for -K, so these runs need no terminal.
+func TestProvisionLocalHelpWinsOverPassthroughPrompt(t *testing.T) {
+	isolateAnsibleBecomeEnv(t)
+	for _, extra := range [][]string{{"-K", "--help"}, {"-K", "--version"}, {"--ask-become-pass", "-h"}} {
+		fake := &fakeBecomeProbe{}
+		useBecomeProbe(t, fake.probe())
+		args := append([]string{"provision", "local", "--"}, extra...)
+		run := runLocalSudoProvision(t, false, args...)
+		if run.err != nil || !run.ran || run.options.AskBecomePass || fake.sudoCalls != 0 {
+			t.Fatalf("%v: expected Ansible without a prompt or sudo probe, got ran=%t ask=%t sudo=%d err=%v", extra, run.ran, run.options.AskBecomePass, fake.sudoCalls, run.err)
+		}
+	}
+	// Other inspection modes still prompt with -K, so they keep the validation.
+	run := runLocalSudoProvision(t, false, "provision", "local", "--", "-K", "--list-tasks")
+	if run.ran || run.err == nil {
+		t.Fatalf("expected -K --list-tasks without a terminal to stop, got ran=%t err=%v", run.ran, run.err)
 	}
 }
