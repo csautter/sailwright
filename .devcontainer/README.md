@@ -135,6 +135,12 @@ so sessions, history, settings and logins survive a container rebuild:
 
 Delete these directories on the host to reset the agents' state.
 
+OpenCode v2 installs when the container is created, and VS Code installs the
+OpenCode extension. Use `opencode --version` in a new terminal to verify the
+installation. Its database and sessions live in the checkout's
+`<clone>-opencode-data` Docker volume at `~/.local/share/opencode`.
+If installation fails, rerun `bash .devcontainer/install-opencode.sh` inside the container.
+
 ## Clone window colors
 
 `clone-color.sh` runs on every start and colors the VS Code window by the
@@ -172,6 +178,15 @@ Sign in to Claude and Codex once in Orca to create their logins. Existing Orca
 containers need to be recreated to pick up the new mounts. The workspace removal
 workflow fetches branch commits, so commit any work you want to keep before
 recreating.
+
+OpenCode is also installed during Orca workspace creation. Orca workspaces
+from the same checkout use `orca-<checkout-folder>-opencode`, separate from
+the VS Code volume. Set `ORCA_DOCKER_OPENCODE_VOLUME` to choose a unique name
+when two checkouts have the same folder name. The existing Orca OpenCode v2
+login export and import still runs. For legacy credentials, the start hook
+links `auth.json` inside the mounted data volume when
+`~/.opencode-host/auth.json` is present. Use a credential-only mount at
+`~/.opencode-host` and keep the data volume at `~/.local/share/opencode`.
 
 Use `ORCA_DOCKER_CLAUDE_VOLUME` / `ORCA_DOCKER_CODEX_VOLUME` in the environment
 or `scripts/orca-vm/local.env` to choose unique names if two checkouts have the

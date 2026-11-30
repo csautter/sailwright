@@ -20,7 +20,8 @@
         "openai.chatgpt",
         "ms-azuretools.vscode-azurefunctions",
         "emeraldwalk.runonsave",
-        "anthropic.claude-code"
+        "anthropic.claude-code",
+        "sst-dev.opencode"
       ],
       "settings": {
         "editor.accessibilitySupport": "off",
@@ -35,5 +36,6 @@
   "remoteUser": "root",
   "containerUser": "root",
   "updateRemoteUserUID": true,
-  "postStartCommand": "if [ -f .devcontainer/local/post-start.sh ]; then bash .devcontainer/local/post-start.sh; fi; bash .devcontainer/clone-color.sh; go mod vendor && go install ./cmd/sailwright-gateway || echo 'warning: sailwright-gateway install failed' >&2; bash .devcontainer/link-agent-auth.sh; bash .devcontainer/github-auth.sh container; nohup bash .devcontainer/install-extensions.sh >/tmp/install-extensions.log 2>&1 &"
+  "postStartCommand": "if [ -f .devcontainer/local/post-start.sh ]; then bash .devcontainer/local/post-start.sh; fi; bash .devcontainer/clone-color.sh; go mod vendor && go install ./cmd/sailwright-gateway || echo 'warning: sailwright-gateway install failed' >&2; bash .devcontainer/link-agent-auth.sh; bash .devcontainer/github-auth.sh container; nohup bash .devcontainer/install-extensions.sh >/tmp/install-extensions.log 2>&1 &",
+  "postCreateCommand": "bash .devcontainer/install-opencode.sh || echo 'warning: opencode install failed; rerun bash .devcontainer/install-opencode.sh' >&2"
 }

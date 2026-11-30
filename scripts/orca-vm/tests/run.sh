@@ -138,8 +138,12 @@ assert_eq "translate_mount: claude home to read-only claude-host" "source=/c,tar
 assert_eq "translate_mount: claude seed remains read-only when already specified" \
     "source=/c,target=/root/.claude-host,type=bind,readonly" \
     "$(lib 'translate_mount "source=/c,target=/root/.claude,type=bind,readonly"')"
-assert_eq "translate_mount: opencode to opencode-host" "source=v,target=/root/.opencode-host,type=volume" \
+assert_eq "translate_mount: OpenCode data volume dropped" "" \
     "$(lib 'translate_mount "source=v,destination=/root/.local/share/opencode,type=volume"')"
+assert_eq "translate_mount: legacy OpenCode bind to opencode-host" "source=/o,target=/root/.opencode-host,type=bind" \
+    "$(lib 'translate_mount "source=/o,destination=/root/.local/share/opencode,type=bind"')"
+assert_eq "translate_mount: OpenCode credential mount kept" "type=bind,source=/o,target=/root/.opencode-host,readonly" \
+    "$(lib 'translate_mount "type=bind,source=/o,target=/root/.opencode-host,readonly"')"
 
 # --- shared_dirs and collect_run_args ------------------------------------------------
 assert_eq "shared_dirs: block list under worktree only" "shared-src evidence ../escape tracked" \
@@ -194,8 +198,25 @@ assert_true "codex volume: missing volume created and checked for ownership" lib
     }
     ensure_codex_volume "$(codex_volume)"
 '
-assert_true "collect_run_args: opencode volume remapped" \
-    grep -qxF 'source=fixture-repo-opencode-data,target=/root/.opencode-host,type=volume' <<<"$run_args"
+assert_true "collect_run_args: per-checkout OpenCode volume" \
+    grep -qxF 'type=volume,source=orca-fixture-repo-opencode,target=/root/.local/share/opencode' <<<"$run_args"
+assert_true "collect_run_args: VS Code OpenCode volume excluded" \
+    bash -c '! grep -q fixture-repo-opencode-data <<<"$1"' _ "$run_args"
+assert_true "OpenCode volume: foreign ownership rejected" lib_fails '
+    docker() { printf "%s\n" /other/checkout; }
+    ensure_opencode_volume "$(opencode_volume)"
+'
+assert_true "OpenCode volume: missing volume created and checked for ownership" lib '
+    owner=""
+    docker() {
+        case "$1 $2 ${3:-}" in
+            "volume inspect --format") printf "%s\n" "$owner" ;;
+            "volume create --label") [ "$5" = "$(opencode_volume)" ] && owner="${4#org.orca.repo=}" ;;
+            *) return 1 ;;
+        esac
+    }
+    ensure_opencode_volume "$(opencode_volume)"
+'
 assert_true "collect_run_args: containerEnv passed" grep -qxF 'CLAUDE_CONFIG_DIR=/root/.claude' <<<"$run_args"
 assert_true "collect_run_args: runArgs passed" grep -qxF -- '--add-host=host.docker.internal:host-gateway' <<<"$run_args"
 assert_true "collect_run_args: skills bind source expanded" \
@@ -413,6 +434,7 @@ cat >"${TMP}/cb/config.json" <<EOF
         { "type": "bind", "source": "${TMP}/home/missing", "target": "/root/.missing" },
         { "type": "volume", "source": "named", "target": "/data", "volume": {} },
         { "type": "volume", "source": "cache", "target": "/cache", "volume": {} },
+        { "type": "volume", "source": "opencode-data", "target": "/root/.local/share/opencode" },
         { "type": "volume", "source": "vsc", "target": "/root/.vscode-server/data", "volume": {} }
       ],
       "devices": [
@@ -428,7 +450,7 @@ cat >"${TMP}/cb/config.json" <<EOF
       "cap_add": ["SYS_PTRACE"]
     }
   },
-  "volumes": { "named": { "name": "explicit-name" }, "cache": {}, "vsc": { "name": "skills-vscode-server-data" } }
+  "volumes": { "named": { "name": "explicit-name" }, "cache": {}, "vsc": { "name": "skills-vscode-server-data" }, "opencode-data": { "name": "vscode-opencode-data" } }
 }
 EOF
 cat >"${TMP}/cb/bin/docker" <<EOF
@@ -465,6 +487,12 @@ assert_true "compose: claude home remapped read-only" \
     grep -qxF "type=bind,source=${TMP}/home/.claude-devcontainer,target=/root/.claude-host,readonly" <<<"$run_args"
 assert_true "compose: per-checkout claude volume" \
     grep -qxF 'type=volume,source=orca-fixture-repo-claude,target=/root/.claude' <<<"$run_args"
+assert_true "compose: per-checkout OpenCode volume" \
+    grep -qxF 'type=volume,source=orca-fixture-repo-opencode,target=/root/.local/share/opencode' <<<"$run_args"
+assert_true "compose: collecting run arguments does not inspect or create volumes" \
+    bash -c '! grep -q "^volume " "$1"' _ "${TMP}/cb/docker.log"
+assert_true "compose: VS Code OpenCode volume excluded" \
+    bash -c '! grep -q vscode-opencode-data <<<"$1"' _ "$run_args"
 assert_true "compose: missing bind source skipped" bash -c "! grep -q missing <<<\"\$1\"" _ "$run_args"
 assert_true "compose: missing bind source logged" grep -q 'skipping mount of .*missing' "${TMP}/cb/log"
 assert_true "compose: named volume keeps its name" grep -qxF 'type=volume,source=explicit-name,target=/data' <<<"$run_args"
@@ -718,9 +746,14 @@ elif [ -f "$LINK_AUTH_SRC" ]; then
     assert_eq "auth: existing claude login kept" "own" "$(cat "${TMP}/auth/.claude/.credentials.json")"
     assert_eq "auth: existing claude settings kept" '{"source":"orca"}' "$(cat "${TMP}/auth/.claude/settings.json")"
     assert_true "auth: absent opencode login skipped" test ! -e "${TMP}/auth/.local/share/opencode"
+    opencode_data="${TMP}/auth/.local/share/opencode"
+    mkdir -p "$opencode_data"
+    echo database >"$opencode_data/opencode.db"
     echo oc_shared >"${TMP}/auth/.opencode-host/auth.json"
     auth
-    assert_true "auth: opencode login linked" test -L "${TMP}/auth/.local/share/opencode/auth.json"
+    assert_eq "auth: opencode login linked inside mounted data directory" \
+        "${TMP}/auth/.opencode-host/auth.json" "$(readlink "$opencode_data/auth.json")"
+    assert_eq "auth: opencode database kept" "database" "$(cat "$opencode_data/opencode.db")"
     rm "${TMP}/auth/.opencode-host/auth.json"
     auth
     assert_true "auth: dangling opencode link removed" \
