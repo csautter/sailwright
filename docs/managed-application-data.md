@@ -85,6 +85,13 @@ workflows:
 - `DEV_ALCHEMY_VAGRANT_DIR`
 - `DEV_ALCHEMY_PACKER_CACHE_DIR`
 
+Hyper-V VMs are managed through the Vagrant state of the app data dir that
+created them; `sailwright-gateway` uses its own app data dir. When `destroy`
+finds a default Hyper-V VM that has no Vagrant machine in the current app data
+dir, it fails without removing the VM or its box and names the owning app data
+dir when Hyper-V reveals it. Run `destroy` again with
+`DEV_ALCHEMY_APP_DATA_DIR` set to that directory.
+
 ## Standalone runtime assets
 
 On the first standalone run, Sailwright extracts bundled scripts, playbooks,

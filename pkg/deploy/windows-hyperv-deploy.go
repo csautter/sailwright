@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -37,6 +38,7 @@ var (
 	inspectHypervVagrantStopTarget     = inspectHypervVagrantStartTarget
 	hypervVagrantMachineExistsChecker  = hypervVagrantMachineExists
 	hypervVagrantBoxInstalledChecker   = hypervVagrantBoxInstalled
+	hypervVMFilePathsLookup            = hypervVMFilePaths
 	hypervVagrantStopSettleTimeout     = 15 * time.Second
 	hypervVagrantStopPollInterval      = 500 * time.Millisecond
 	hypervBoxLockTimeout               = 45 * time.Minute
@@ -216,8 +218,13 @@ func RunHypervVagrantDestroyOnWindows(config alchemy_build.VirtualMachineConfig)
 	if err != nil {
 		return err
 	}
-	if exists && config.Name != "" && !hasHypervVagrantInstanceState(config) {
-		return runNamedHypervAction(config, "destroy")
+	if exists && !hasHypervVagrantInstanceState(config) {
+		if config.Name != "" {
+			return runNamedHypervAction(config, "destroy")
+		}
+		// vagrant destroy would print "VM not created" and exit 0 without
+		// touching the VM, which another app data dir owns.
+		return foreignHypervVMError(config, settings, "exists in Hyper-V, but this app data dir has no Vagrant machine for it")
 	}
 	if exists {
 		if err := runHypervVagrantCommandWithEnv(
@@ -229,6 +236,13 @@ func RunHypervVagrantDestroyOnWindows(config alchemy_build.VirtualMachineConfig)
 			fmt.Sprintf("%s:%s:%s:vagrant-destroy", config.OS, config.UbuntuType, config.Arch),
 		); err != nil {
 			return fmt.Errorf("failed to destroy Vagrant VM for %s:%s:%s: %w", config.OS, config.UbuntuType, config.Arch, err)
+		}
+		stillExists, err := hypervVagrantMachineExistsChecker(settings.VagrantDir, settings.VagrantEnv)
+		if err != nil {
+			return fmt.Errorf("vagrant destroy finished, but checking whether the Hyper-V VM is gone failed: %w", err)
+		}
+		if stillExists {
+			return foreignHypervVMError(config, settings, "still exists in Hyper-V after vagrant destroy finished")
 		}
 	}
 
@@ -257,6 +271,112 @@ func RunHypervVagrantDestroyOnWindows(config alchemy_build.VirtualMachineConfig)
 	}
 
 	return nil
+}
+
+// foreignHypervVMError explains that the Hyper-V VM of a default instance is
+// not managed by this app data dir's Vagrant state, and where to destroy it.
+// A failed owner lookup only drops the owner from the message.
+func foreignHypervVMError(config alchemy_build.VirtualMachineConfig, settings hypervVagrantDeploySettings, problem string) error {
+	vmName := alchemy_build.InstanceName(config)
+	dirs := alchemy_build.GetDirectoriesInstance()
+	expectedDotfile := hypervVagrantDotfilePath(vmName)
+	args := startCommandArguments(config)
+	msg := fmt.Sprintf(
+		"Hyper-V VM %q %s (app data dir %s, expected Vagrant state in %s); sailwright did not remove the VM. ",
+		vmName, problem, dirs.AppDataDir, expectedDotfile,
+	)
+
+	ownerDotfile, ownerAppData := "", ""
+	paths, err := hypervVMFilePathsLookup(settings.VagrantDir, vmName)
+	if err != nil {
+		log.Printf("could not look up the files of Hyper-V VM %q to find the app data dir that owns it: %v", vmName, err)
+	} else {
+		ownerDotfile, ownerAppData = hypervVMOwnerFromPaths(paths, vmName)
+	}
+	if ownerDotfile != "" && strings.EqualFold(filepath.Clean(ownerDotfile), filepath.Clean(expectedDotfile)) {
+		ownerDotfile, ownerAppData = "", ""
+	}
+
+	switch {
+	case ownerAppData != "":
+		msg += fmt.Sprintf(
+			"Its files are in %s, so it belongs to app data dir %s. Destroy it there: set DEV_ALCHEMY_APP_DATA_DIR=%s and run `sailwright destroy %s`",
+			ownerDotfile, ownerAppData, ownerAppData, args,
+		)
+	case ownerDotfile != "":
+		msg += fmt.Sprintf(
+			"Its Vagrant files are in %s, which belongs to another app data dir. Destroy it with the DEV_ALCHEMY_APP_DATA_DIR (or DEV_ALCHEMY_VAGRANT_DIR) that created it and run `sailwright destroy %s`",
+			ownerDotfile, args,
+		)
+	default:
+		msg += fmt.Sprintf(
+			"It probably belongs to another app data dir, for example the sailwright-gateway one (%%LOCALAPPDATA%%\\sailwright-gateway\\app). "+
+				"Find it with `Get-VMHardDiskDrive -VMName '%s'` (the path contains <app data dir>\\.vagrant\\%s), then set DEV_ALCHEMY_APP_DATA_DIR=<app data dir> and run `sailwright destroy %s`",
+			vmName, vmName, args,
+		)
+	}
+	return errors.New(msg)
+}
+
+const hypervVMFilePathsScript = `$vm = Get-VM -Name %s -ErrorAction SilentlyContinue
+if ($null -eq $vm) { exit 0 }
+$vm.ConfigurationLocation
+Get-VMHardDiskDrive -VM $vm | ForEach-Object { $_.Path }`
+
+// hypervVMFilePaths lists the configuration location and hard disk paths of a
+// Hyper-V VM, one per line.
+func hypervVMFilePaths(workingDir string, vmName string) ([]string, error) {
+	output, err := runHypervCommandWithCombinedOutput(
+		workingDir,
+		time.Minute,
+		"powershell",
+		[]string{"-NoProfile", "-NonInteractive", "-Command", fmt.Sprintf(hypervVMFilePathsScript, powershellSingleQuote(vmName))},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("%w; output: %s", err, strings.TrimSpace(output))
+	}
+	var paths []string
+	for _, line := range strings.Split(output, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			paths = append(paths, line)
+		}
+	}
+	return paths, nil
+}
+
+// hypervVMOwnerFromPaths finds the Vagrant dotfile directory that imported a
+// VM: the Hyper-V provider keeps the VM's files under
+// <dotfile>\machines\<machine>\hyperv, and sailwright names the dotfile
+// directory after the VM. appDataDir is the parent of the dotfile's
+// ".vagrant" directory, or "" when the Vagrant directory was overridden.
+func hypervVMOwnerFromPaths(paths []string, vmName string) (dotfile string, appDataDir string) {
+	for _, path := range paths {
+		type segment struct {
+			name string
+			end  int
+		}
+		var segments []segment
+		start := 0
+		for i := 0; i <= len(path); i++ {
+			if i == len(path) || path[i] == '\\' || path[i] == '/' {
+				segments = append(segments, segment{name: path[start:i], end: i})
+				start = i + 1
+			}
+		}
+		for i := 1; i+3 < len(segments); i++ {
+			if !strings.EqualFold(segments[i].name, vmName) ||
+				!strings.EqualFold(segments[i+1].name, "machines") ||
+				!strings.EqualFold(segments[i+3].name, "hyperv") {
+				continue
+			}
+			dotfile = path[:segments[i].end]
+			if i >= 2 && strings.EqualFold(segments[i-1].name, ".vagrant") {
+				appDataDir = path[:segments[i-2].end]
+			}
+			return dotfile, appDataDir
+		}
+	}
+	return "", ""
 }
 
 func acquireHypervBoxLock(boxName, operation string, timeout time.Duration) (func(), error) {

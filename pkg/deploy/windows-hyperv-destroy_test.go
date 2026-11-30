@@ -377,15 +377,19 @@ func TestRunHypervVagrantDestroyOnWindows_UsesTypeSpecificVagrantEnv(t *testing.
 	restore := stubHypervStopDependencies(t)
 	defer restore()
 	vagrantRoot := setHypervTestVagrantRoot(t)
+	writeHypervTestMachineState(t, vagrantRoot, "linux-ubuntu-desktop-packer")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
+	existsCalls := 0
 	hypervVagrantMachineExistsChecker = func(workingDir string, env []string) (bool, error) {
+		existsCalls++
 		if workingDir == "" {
 			t.Fatal("expected Vagrant working directory to be set")
 		}
 		assertEnvContainsEntry(t, env, "VAGRANT_BOX_NAME=linux-ubuntu-desktop-packer")
 		assertEnvContainsEntry(t, env, "VAGRANT_VM_NAME=linux-ubuntu-desktop-packer")
 		assertEnvContainsEntry(t, env, "VAGRANT_DOTFILE_PATH="+filepath.Join(vagrantRoot, "linux-ubuntu-desktop-packer"))
-		return true, nil
+		return existsCalls == 1, nil
 	}
 	hypervVagrantBoxInstalledChecker = func(projectDir string, boxName string) (bool, error) {
 		if projectDir == "" {
@@ -427,6 +431,9 @@ func TestRunHypervVagrantDestroyOnWindows_UsesTypeSpecificVagrantEnv(t *testing.
 	}
 	if runCalls != 1 {
 		t.Fatalf("expected one vagrant destroy call, got %d", runCalls)
+	}
+	if existsCalls != 2 {
+		t.Fatalf("expected the VM to be checked before and after vagrant destroy, got %d checks", existsCalls)
 	}
 }
 
@@ -472,6 +479,7 @@ func stubHypervStopDependencies(t *testing.T) func() {
 	originalInspect := inspectHypervVagrantStopTarget
 	originalMachineExists := hypervVagrantMachineExistsChecker
 	originalBoxInstalled := hypervVagrantBoxInstalledChecker
+	originalFilePaths := hypervVMFilePathsLookup
 	originalTimeout := hypervVagrantStopSettleTimeout
 	originalPoll := hypervVagrantStopPollInterval
 	dirs := alchemy_build.GetDirectoriesInstance()
@@ -487,6 +495,7 @@ func stubHypervStopDependencies(t *testing.T) func() {
 		inspectHypervVagrantStopTarget = originalInspect
 		hypervVagrantMachineExistsChecker = originalMachineExists
 		hypervVagrantBoxInstalledChecker = originalBoxInstalled
+		hypervVMFilePathsLookup = originalFilePaths
 		hypervVagrantStopSettleTimeout = originalTimeout
 		hypervVagrantStopPollInterval = originalPoll
 		dirs.ProjectDir = originalProjectDir
