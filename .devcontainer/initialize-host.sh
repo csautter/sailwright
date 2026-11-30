@@ -316,7 +316,7 @@ else
 fi
 
 # Sibling repositories next to this checkout.
-for name in sailwright-plans sailwright-roles-private; do
+for name in sailwright-plans sailwright-roles-private sailwright-starter; do
   add_if_exists "$PARENT_DIR/$name" "/workspaces/$name"
 done
 

@@ -13,7 +13,7 @@ Mounted automatically when present:
   `~/.codex`
   (`/root/.codex-host`, only for its `auth.json`), `~/.gemini`
 - Sibling repos next to this checkout: `sailwright-plans`,
-  `sailwright-roles-private`
+  `sailwright-roles-private`, `sailwright-starter`
 - Always: `~/.sailwright-gateway` (read-only, see
   [agent gateway](../docs/agent-gateway.md)), `~/.claude-devcontainer`
   (`/root/.claude`), `~/.codex-devcontainer` (`/root/.codex`) and
