@@ -90,9 +90,8 @@ Sailwright skips the automatic prompt in these cases.
 - You pass `-- --become-password-file <path>` or set
   `ANSIBLE_BECOME_PASSWORD_FILE`. If you set `become_password_file` in
   `ansible.cfg`, also pass the path using one of these explicit settings.
-- `ANSIBLE_BECOME_PASS`, `ANSIBLE_BECOME_PASSWORD` or `ANSIBLE_SUDO_PASS` is
-  non-empty. Sailwright treats these as supplied credentials. The Ansible
-  become plugin determines which variables it uses.
+- `ANSIBLE_BECOME_PASS` or `ANSIBLE_SUDO_PASS` is non-empty. Ansible's sudo
+  become plugin reads these variables.
 - Ansible runs in inspection mode with `--syntax-check`, `--list-hosts`,
   `--list-tasks`, `--list-tags`, `--version`, `--help` or `-h` after `--`.
 

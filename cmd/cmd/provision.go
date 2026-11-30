@@ -137,8 +137,7 @@ Important Ansible options exposed directly:
                           entering a password.
                           Pass -- --become-password-file <path> or set ANSIBLE_BECOME_PASSWORD_FILE
                           even if the file is configured in ansible.cfg. Sailwright also treats
-                          non-empty ANSIBLE_BECOME_PASS, ANSIBLE_BECOME_PASSWORD or ANSIBLE_SUDO_PASS
-                          as a supplied credential.
+                          non-empty ANSIBLE_BECOME_PASS or ANSIBLE_SUDO_PASS as a supplied credential.
   --proto PROTO          For local Windows provisioning, select winrm (default) or ssh.
   --force-winrm-uninstall For local Windows WinRM provisioning, force cleanup to disable WinRM.
   --force-ssh-uninstall   For local Windows SSH provisioning, force cleanup to disable sshd, remove SSH firewall rules, and remove the transient user without uninstalling OpenSSH Server.

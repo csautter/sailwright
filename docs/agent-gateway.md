@@ -517,13 +517,12 @@ Type "approve 3f2a9c1d" or "deny 3f2a9c1d" and press Enter.
   sudo (`NOPASSWD`), the job already supplies an Ansible credential, or the
   request only inspects the play (for example `-- --list-tasks` or `-- --version`).
   The CLI recognizes `-- --become-password-file <path>` and the job environment
-  variables `ANSIBLE_BECOME_PASSWORD_FILE`, `ANSIBLE_BECOME_PASS`,
-  `ANSIBLE_BECOME_PASSWORD` and `ANSIBLE_SUDO_PASS`. If the file is configured in
-  `ansible.cfg`, also pass its path with the flag or
-  `ANSIBLE_BECOME_PASSWORD_FILE`. When a non-root request may redirect the
-  play, the CLI skips the local sudo probe because the target's sudo policy is
-  unknown. If the CLI stops early for a missing password, approve a new
-  request with `approve-sudo`. Requests that pass
+  variables `ANSIBLE_BECOME_PASSWORD_FILE`, `ANSIBLE_BECOME_PASS` and
+  `ANSIBLE_SUDO_PASS`. If the file is configured in `ansible.cfg`, also pass
+  its path with the flag or `ANSIBLE_BECOME_PASSWORD_FILE`. When a non-root
+  request may redirect the play, the CLI skips the local sudo probe because
+  the target's sudo policy is unknown. If the CLI stops early for a missing
+  password, approve a new request with `approve-sudo`. Requests that pass
   `--ask-become-pass` (`-K`) are refused, because jobs have no terminal to
   prompt on; use `approve-sudo` instead. When the request sets
   `--inventory-path` or passes Ansible arguments after `--`, the prompt shows a

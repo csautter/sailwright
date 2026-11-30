@@ -72,7 +72,6 @@ const sudoPasswordFileHint = "Pass `-- --become-password-file <path>` or set ANS
 var ansibleBecomeCredentialEnv = [...]string{
 	"ANSIBLE_BECOME_PASSWORD_FILE",
 	"ANSIBLE_BECOME_PASS",
-	"ANSIBLE_BECOME_PASSWORD",
 	"ANSIBLE_SUDO_PASS",
 }
 

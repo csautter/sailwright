@@ -358,7 +358,7 @@ func TestProvisionLocalHonorsPasswordFileEnv(t *testing.T) {
 }
 
 func TestProvisionLocalHonorsBecomePasswordEnv(t *testing.T) {
-	for _, name := range []string{"ANSIBLE_BECOME_PASS", "ANSIBLE_BECOME_PASSWORD", "ANSIBLE_SUDO_PASS"} {
+	for _, name := range []string{"ANSIBLE_BECOME_PASS", "ANSIBLE_SUDO_PASS"} {
 		t.Run(name, func(t *testing.T) {
 			isolateAnsibleBecomeEnv(t)
 			const syntheticPassword = "test-only-become-credential"
@@ -376,6 +376,25 @@ func TestProvisionLocalHonorsBecomePasswordEnv(t *testing.T) {
 				t.Fatal("the credential appeared in the output")
 			}
 		})
+	}
+}
+
+func TestProvisionLocalStopsWhenOnlyUnsupportedBecomePasswordEnvIsSet(t *testing.T) {
+	isolateAnsibleBecomeEnv(t)
+	const syntheticPassword = "test-only-become-credential"
+	t.Setenv("ANSIBLE_BECOME_PASSWORD", syntheticPassword)
+	fake := &fakeBecomeProbe{}
+	useBecomeProbe(t, fake.probe())
+
+	run := runLocalSudoProvision(t, false, "provision", "local")
+	if run.err == nil || run.ran || fake.sudoCalls != 1 {
+		t.Fatal("expected the detached run to stop early after checking sudo")
+	}
+	if strings.Contains(run.err.Error()+run.output+run.diagnostics, syntheticPassword) {
+		t.Fatal("the credential appeared in diagnostics")
+	}
+	if !strings.Contains(run.err.Error(), "--become-password-file <path>") {
+		t.Fatal("the error did not offer an explicit password file")
 	}
 }
 
