@@ -222,3 +222,10 @@ RUN go install github.com/securego/gosec/v2/cmd/gosec@v2.29.0
 
 # postCreateCommand installs the binary for the configured root user.
 RUN ln -s /root/.opencode/bin/opencode /usr/local/bin/opencode
+
+# Fail closed: no OpenCode provider is usable until .devcontainer/opencode-policy.sh
+# allows the ones in OPENCODE_ALLOWED_PROVIDERS (postCreate and postStart).
+RUN mkdir -p /root/.config/opencode \
+    && printf '%s\n' '{"$schema":"https://opencode.ai/config.json","policies":[{"action":"provider.use","resource":"*","effect":"deny"}]}' \
+        >/root/.config/opencode/opencode.json \
+    && chmod 600 /root/.config/opencode/opencode.json

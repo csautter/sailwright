@@ -141,6 +141,18 @@ installation. Its database and sessions live in the checkout's
 `<clone>-opencode-data` Docker volume at `~/.local/share/opencode`.
 If installation fails, rerun `bash .devcontainer/install-opencode.sh` inside the container.
 
+OpenCode can use no provider until you allow it. OpenCode ships providers that
+work without a login (such as its free hosted models) and picks up others from
+API-key variables; with an unknown model it can silently fall back to such a
+default. `.devcontainer/opencode-policy.sh` therefore writes a global OpenCode
+policy on every container start that denies every provider except the ids in
+`OPENCODE_ALLOWED_PROVIDERS` (comma or space separated, for example
+`github-copilot`, set in `local/container.env`, see [Local hooks](#local-hooks-optional)). Unset means none.
+Global rules win over project and `OPENCODE_CONFIG` rules, and the image ships
+a deny-all default, so the lock holds even if the script fails. Run
+`bash .devcontainer/opencode-policy.sh check` to confirm that OpenCode lists
+only allowed providers.
+
 ## Clone window colors
 
 `clone-color.sh` runs on every start and colors the VS Code window by the

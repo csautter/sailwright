@@ -282,4 +282,5 @@ test-macos-profile-go:
 .PHONY: test-devcontainer-scripts
 test-devcontainer-scripts:
 	bash .devcontainer/tests/github-auth.sh
+	bash .devcontainer/tests/opencode-policy.sh
 	bash scripts/orca-vm/tests/run.sh
