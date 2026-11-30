@@ -265,6 +265,7 @@ func (a *ConsoleApprover) printRequest(req ApprovalRequest, expires time.Time) {
 	if req.Become {
 		fmt.Fprintf(&b, "sudo:      roles with become need your sudo password; \"approve-sudo %s\" asks for it\n", req.ID)
 		fmt.Fprintf(&b, "           (hidden input, used only for this run, never shown to the agent)\n")
+		fmt.Fprintf(&b, "           plain \"approve\" stops before Ansible starts if sudo needs a password\n")
 		if req.BecomeWarning != "" {
 			fmt.Fprintf(&b, "WARNING:   %s; check the command before approve-sudo\n", sanitizeForTerminal(req.BecomeWarning))
 		}

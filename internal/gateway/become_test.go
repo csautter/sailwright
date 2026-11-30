@@ -143,6 +143,9 @@ func TestApprovalPromptShowsBecomeWarning(t *testing.T) {
 	if !strings.Contains(out.String(), "WARNING:   Ansible args after -- can point the play at another host") || !strings.Contains(out.String(), `"approve-sudo job1"`) {
 		t.Fatalf("the prompt must offer approve-sudo with the warning:\n%s", out.String())
 	}
+	if !strings.Contains(out.String(), `plain "approve" stops before Ansible starts if sudo needs a password`) {
+		t.Fatalf("the prompt must explain the early stop of a plain approve:\n%s", out.String())
+	}
 	if _, err := io.WriteString(writer, "deny job1\n"); err != nil {
 		t.Fatal(err)
 	}

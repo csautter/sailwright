@@ -513,7 +513,9 @@ Type "approve 3f2a9c1d" or "deny 3f2a9c1d" and press Enter.
   ansible-core 2.12 or newer), and deletes the file when the job ends. The
   password is redacted from output, logs and the audit log; the agent only
   sees `"sudo_password": true` on the job. Plain `approve` runs without a
-  password, which works if no role needs `become`. Requests that pass
+  password, which works if no role needs `become` or `sudo` is passwordless
+  (`NOPASSWD`); otherwise the CLI stops before Ansible starts and says so, and
+  you approve a new request with `approve-sudo`. Requests that pass
   `--ask-become-pass` (`-K`) are refused, because jobs have no terminal to
   prompt on; use `approve-sudo` instead. When the request sets
   `--inventory-path` or passes Ansible arguments after `--`, the prompt shows a
