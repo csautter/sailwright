@@ -98,11 +98,11 @@ func (g *Gateway) Listen() (*Listeners, error) {
 
 // maxAgentSocketPathLen returns the longest path the OS accepts for a Unix socket.
 // The path goes into sun_path, which is 108 bytes on Linux and 104 bytes on macOS
-// and the BSDs (including the terminating NUL, so 103 usable bytes); Go's syscall
-// enforces the limit itself and rejects longer names with EINVAL.
+// and the BSDs, both including the terminating NUL, so 107 resp. 103 usable bytes.
+// Go's syscall enforces the limit itself and rejects longer names with EINVAL.
 func maxAgentSocketPathLen(goos string) int {
 	if goos == "linux" || goos == "android" {
-		return 108
+		return 107
 	}
 	return 103
 }

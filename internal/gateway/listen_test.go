@@ -78,8 +78,8 @@ func TestCheckAgentSocketPathLength(t *testing.T) {
 
 func TestMaxAgentSocketPathLen(t *testing.T) {
 	cases := map[string]int{
-		"linux":   108,
-		"android": 108,
+		"linux":   107,
+		"android": 107,
 		"darwin":  103,
 		"freebsd": 103,
 	}
@@ -102,8 +102,55 @@ func TestListenAgentSocketRejectsTooLongPath(t *testing.T) {
 	if strings.Contains(err.Error(), "invalid argument") {
 		t.Fatalf("error must not be the raw bind failure: %v", err)
 	}
-	if _, err := os.Lstat(dir); err == nil {
-		t.Fatal("the dir must not be created for a too-long socket path")
+	if path := filepath.Join(dir, AgentSocketName); !strings.Contains(err.Error(), path) {
+		t.Fatalf("error must name the socket path %s: %v", path, err)
+	}
+}
+
+func TestListenAgentSocketLinuxBoundary(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the 107-byte limit applies to Linux")
+	}
+	base, err := os.MkdirTemp("", "swl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	// filepath.Join(base, name, AgentSocketName) adds two separators.
+	padding := func(total int) int { return total - len(base) - len(AgentSocketName) - 2 }
+	if padding(107) < 1 {
+		t.Skipf("temp dir %s is too long to build a 107-byte socket path", base)
+	}
+
+	dir := filepath.Join(base, strings.Repeat("a", padding(107)))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(filepath.Join(dir, AgentSocketName)); n != 107 {
+		t.Fatalf("test setup: socket path is %d bytes, want 107", n)
+	}
+	listener, _, err := ListenAgentSocket(dir)
+	if err != nil {
+		t.Fatalf("a 107-byte socket path must be accepted: %v", err)
+	}
+	_ = listener.Close()
+
+	dir = filepath.Join(base, strings.Repeat("b", padding(108)))
+	if n := len(filepath.Join(dir, AgentSocketName)); n != 108 {
+		t.Fatalf("test setup: socket path is %d bytes, want 108", n)
+	}
+	_, _, err = ListenAgentSocket(dir)
+	if err == nil {
+		t.Fatal("a 108-byte socket path must be rejected")
+	}
+	msg := err.Error()
+	for _, want := range []string{"108 bytes", "107 bytes", "agent_dir"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q must contain %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "invalid argument") {
+		t.Fatalf("error must not be the raw bind failure: %v", err)
 	}
 }
 
