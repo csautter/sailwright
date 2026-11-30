@@ -130,8 +130,10 @@ Important Ansible options exposed directly:
   --check, --dry-run      Run ansible-playbook with --check.
   -K, --ask-become-pass   Ask for the sudo password that tasks with become need. Local macOS and Linux provisioning only.
                           Local runs detect this on their own: unless running as root, sudo is passwordless
-                          (NOPASSWD) or the selected roles use no become, Sailwright asks in a terminal and
-                          stops before Ansible starts without one (then pass -- --become-password-file <path>).
+                          (NOPASSWD), a password file is set (-- --become-password-file <path>,
+                          ANSIBLE_BECOME_PASSWORD_FILE or become_password_file in ansible.cfg) or the
+                          passthrough args only inspect the play (--list-tasks, --syntax-check, ...),
+                          Sailwright asks in a terminal and stops before Ansible starts without one.
   --proto PROTO          For local Windows provisioning, select winrm (default) or ssh.
   --force-winrm-uninstall For local Windows WinRM provisioning, force cleanup to disable WinRM.
   --force-ssh-uninstall   For local Windows SSH provisioning, force cleanup to disable sshd, remove SSH firewall rules, and remove the transient user without uninstalling OpenSSH Server.
@@ -270,20 +272,23 @@ func executeProvision(cmd *cobra.Command, req provisionRequest) error {
 			return fmt.Errorf("❌ --force-ssh-uninstall is only supported with local Windows --proto ssh")
 		}
 		if selectedVM.HostOs != alchemy_build.HostOsWindows {
-			ask, basis, err := resolveLocalBecomePassword(becomeDecisionInput{
-				roles:         req.roles,
+			decision, err := resolveLocalBecomePassword(becomeDecisionInput{
 				extraArgs:     req.extraArgs,
 				inventoryPath: options.InventoryPath,
 				askBecomePass: req.askBecomePass,
 				interactive:   isInteractiveInput(cmd.InOrStdin()),
+				projectDir:    alchemy_build.GetDirectoriesInstance().ProjectDir,
 			}, localBecome)
 			if err != nil {
 				return err
 			}
-			if basis != "" {
-				fmt.Fprintln(cmd.OutOrStdout(), basis)
+			if decision.basis != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), decision.basis)
 			}
-			options.AskBecomePass = ask
+			if decision.warning != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), decision.warning)
+			}
+			options.AskBecomePass = decision.ask
 		}
 
 		if err := confirmProvisionIntent(cmd, selectedVM, options, req.assumeYes); err != nil {

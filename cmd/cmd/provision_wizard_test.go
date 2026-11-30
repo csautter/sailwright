@@ -112,9 +112,8 @@ func testWizardFlow(t *testing.T, preview, apply, needsSudo bool) {
 	oldProbe := localBecome
 	defer func() { localBecome = oldProbe }()
 	localBecome = localBecomeProbe{
-		isRoot:            func() bool { return false },
-		sudoPasswordless:  func() bool { return !needsSudo },
-		rolesMayUseBecome: func([]string) (bool, string, error) { return true, "tool", nil },
+		isRoot:           func() bool { return false },
+		sudoPasswordless: func() bool { return !needsSudo },
 	}
 	if err := provisionWizard(provisionCmd); err != nil {
 		t.Fatal(err)
