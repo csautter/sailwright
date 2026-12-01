@@ -34,9 +34,9 @@ azure-mgmt-core==1.6.0 \
     #   azure-mgmt-compute
     #   azure-mgmt-network
     #   azure-mgmt-resource
-azure-mgmt-network==33.1.0 \
-    --hash=sha256:c768d065799db9751999bf041fa5130bff6ab7b2ac281207a2a3845c3c1cfe6f \
-    --hash=sha256:ca44e95967e530bdac32ff7d7e6476c84e852225e5aae148eef2694f34f9710b
+azure-mgmt-network==33.2.0 \
+    --hash=sha256:69aa151e4853b7219d670e67f740f0ea67dab8226e874a0b9c91f96df169408b \
+    --hash=sha256:f0d55d02685217eb4f019bc2c5954311bb21db6f39fe49acf07fd64931c61384
     # via -r requirements.in
 azure-mgmt-resource==26.0.0 \
     --hash=sha256:54227c5db06d3be4dd4b77ad885b273e9eb2606d1de653c5b534066cfbb60c0c \
