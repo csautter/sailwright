@@ -47,6 +47,113 @@ func TestListenAgentSocketHandlesExistingFiles(t *testing.T) {
 	}
 }
 
+func TestCheckAgentSocketPathLength(t *testing.T) {
+	limit := 103
+	cases := []struct {
+		path    string
+		wantErr bool
+	}{
+		{strings.Repeat("x", 103), false},
+		{strings.Repeat("x", 104), true},
+	}
+	for i, tc := range cases {
+		err := checkAgentSocketPathLength(tc.path, limit)
+		if !tc.wantErr {
+			if err != nil {
+				t.Fatalf("case %d: a %d-byte path is within the %d-byte limit, got %v", i, len(tc.path), limit, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Fatalf("case %d: expected an error for a %d-byte path", i, len(tc.path))
+		}
+		msg := err.Error()
+		for _, want := range []string{tc.path, "104 bytes", "103 bytes", "agent_dir"} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("case %d: error %q must contain %q", i, msg, want)
+			}
+		}
+	}
+}
+
+func TestMaxAgentSocketPathLen(t *testing.T) {
+	cases := map[string]int{
+		"linux":   107,
+		"android": 107,
+		"darwin":  103,
+		"freebsd": 103,
+	}
+	for goos, want := range cases {
+		if got := maxAgentSocketPathLen(goos); got != want {
+			t.Errorf("goos %s: got %d, want %d", goos, got, want)
+		}
+	}
+}
+
+func TestListenAgentSocketRejectsTooLongPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no agent socket on Windows")
+	}
+	dir := filepath.Join(t.TempDir(), strings.Repeat("d", 200))
+	_, _, err := ListenAgentSocket(dir)
+	if err == nil || !strings.Contains(err.Error(), "agent_dir") {
+		t.Fatalf("expected a too-long path error naming agent_dir, got %v", err)
+	}
+	if strings.Contains(err.Error(), "invalid argument") {
+		t.Fatalf("error must not be the raw bind failure: %v", err)
+	}
+	if path := filepath.Join(dir, AgentSocketName); !strings.Contains(err.Error(), path) {
+		t.Fatalf("error must name the socket path %s: %v", path, err)
+	}
+}
+
+func TestListenAgentSocketLinuxBoundary(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the 107-byte limit applies to Linux")
+	}
+	base, err := os.MkdirTemp("", "swl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	// filepath.Join(base, name, AgentSocketName) adds two separators.
+	padding := func(total int) int { return total - len(base) - len(AgentSocketName) - 2 }
+	if padding(107) < 1 {
+		t.Skipf("temp dir %s is too long to build a 107-byte socket path", base)
+	}
+
+	dir := filepath.Join(base, strings.Repeat("a", padding(107)))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(filepath.Join(dir, AgentSocketName)); n != 107 {
+		t.Fatalf("test setup: socket path is %d bytes, want 107", n)
+	}
+	listener, _, err := ListenAgentSocket(dir)
+	if err != nil {
+		t.Fatalf("a 107-byte socket path must be accepted: %v", err)
+	}
+	_ = listener.Close()
+
+	dir = filepath.Join(base, strings.Repeat("b", padding(108)))
+	if n := len(filepath.Join(dir, AgentSocketName)); n != 108 {
+		t.Fatalf("test setup: socket path is %d bytes, want 108", n)
+	}
+	_, _, err = ListenAgentSocket(dir)
+	if err == nil {
+		t.Fatal("a 108-byte socket path must be rejected")
+	}
+	msg := err.Error()
+	for _, want := range []string{"108 bytes", "107 bytes", "agent_dir"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q must contain %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "invalid argument") {
+		t.Fatalf("error must not be the raw bind failure: %v", err)
+	}
+}
+
 func TestMiddlewareTrustsOnlyTheSocketForNetworkChecks(t *testing.T) {
 	policy := newTestPolicy(t)
 	handler := policy.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

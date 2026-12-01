@@ -96,10 +96,31 @@ func (g *Gateway) Listen() (*Listeners, error) {
 	return listeners, nil
 }
 
+// maxAgentSocketPathLen returns the longest path the OS accepts for a Unix socket.
+// The path goes into sun_path, which is 108 bytes on Linux and 104 bytes on macOS
+// and the BSDs, both including the terminating NUL, so 107 resp. 103 usable bytes.
+// Go's syscall enforces the limit itself and rejects longer names with EINVAL.
+func maxAgentSocketPathLen(goos string) int {
+	if goos == "linux" || goos == "android" {
+		return 107
+	}
+	return 103
+}
+
+func checkAgentSocketPathLength(path string, limit int) error {
+	if len(path) <= limit {
+		return nil
+	}
+	return fmt.Errorf("agent socket path %s is %d bytes long, but Unix socket paths are limited to %d bytes on this system; configure a shorter agent_dir", path, len(path), limit)
+}
+
 // ListenAgentSocket creates <dir>/gateway.sock with owner-only permissions. A stale
 // socket from a previous run is replaced; a live one is an error.
 func ListenAgentSocket(dir string) (net.Listener, string, error) {
 	path := filepath.Join(dir, AgentSocketName)
+	if err := checkAgentSocketPathLength(path, maxAgentSocketPathLen(runtime.GOOS)); err != nil {
+		return nil, "", err
+	}
 	if info, err := os.Lstat(path); err == nil {
 		if info.Mode()&os.ModeSocket == 0 {
 			return nil, "", fmt.Errorf("%s exists and is not a socket; remove it", path)
