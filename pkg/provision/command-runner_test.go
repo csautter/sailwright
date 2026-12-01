@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -53,16 +54,15 @@ func TestLogStreamLines_TruncatesOverlongLinesAndKeepsReading(t *testing.T) {
 
 // TestRunCommandWithStreamingLogsRedactsCredentialEnv: a child that echoes the raw
 // sudo password variables (as Ansible does with ANSIBLE_DEBUG=1) must not leak them
-// into the logs or the line observer.
+// into the logs, including the command summary; the line observer gets raw lines.
 func TestRunCommandWithStreamingLogsRedactsCredentialEnv(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("sh is not available on windows")
 	}
-	becomePass := "synthetic-become-cred-41"
+	becomePass := "synthetic two words"
 	sudoPass := "synthetic-sudo-cred-97"
-	extraPass := "synthetic-extra-cred-13"
 	t.Setenv("ANSIBLE_BECOME_PASS", becomePass)
-	t.Setenv("ANSIBLE_SUDO_PASS", sudoPass)
+	t.Setenv("ANSIBLE_BECOME_PASSWORD_FILE", "/synthetic/become-file")
 
 	var logOutput strings.Builder
 	log.SetOutput(&logOutput)
@@ -70,12 +70,15 @@ func TestRunCommandWithStreamingLogsRedactsCredentialEnv(t *testing.T) {
 
 	var mu sync.Mutex
 	var observed []string
+	script := `echo "become=$ANSIBLE_BECOME_PASS"; echo "sudo=$ANSIBLE_SUDO_PASS" 1>&2; echo "custom=$CUSTOM_PASS file=$ANSIBLE_BECOME_PASSWORD_FILE"`
+	// The quoted key/value extra var must not leave "words'" behind in the summary.
+	extraVar := "ansible_password='" + becomePass + "'"
 	err := runCommandWithStreamingLogsWithEnvAndObserver(
 		t.TempDir(),
 		30*time.Second,
 		"sh",
-		[]string{"-c", `echo "become=$ANSIBLE_BECOME_PASS"; echo "sudo=$ANSIBLE_SUDO_PASS" 1>&2; echo "extra=$CUSTOM_PASS"`},
-		[]string{"CUSTOM_PASS=" + extraPass},
+		[]string{"-c", script, "sh", "-e", extraVar, sudoPass},
+		[]string{"ANSIBLE_SUDO_PASS=" + sudoPass, "CUSTOM_PASS=synthetic-custom-13"},
 		"[local:debian:provision]",
 		func(line string) {
 			mu.Lock()
@@ -86,17 +89,49 @@ func TestRunCommandWithStreamingLogsRedactsCredentialEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected command to succeed, got %v", err)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	captured := logOutput.String() + "\n" + strings.Join(observed, "\n")
-	for name, secret := range map[string]string{"ANSIBLE_BECOME_PASS": becomePass, "ANSIBLE_SUDO_PASS": sudoPass, "CUSTOM_PASS": extraPass} {
-		if strings.Contains(captured, secret) {
-			t.Fatalf("captured output contains the value of %s", name)
+	logged := logOutput.String()
+	for _, leak := range []string{"two words", "words'", sudoPass} {
+		if strings.Contains(logged, leak) {
+			t.Fatalf("log output contains %q:\n%s", leak, logged)
 		}
 	}
-	for _, want := range []string{"stdout: become=***REDACTED***", "stderr: sudo=***REDACTED***", "stdout: extra=***REDACTED***"} {
-		if !strings.Contains(logOutput.String(), want) {
-			t.Fatalf("expected log output to contain %q", want)
+	for _, want := range []string{
+		"stdout: become=***REDACTED***",
+		"stderr: sudo=***REDACTED***",
+		// Only the two sudo password variables are redacted; a path is no secret.
+		"stdout: custom=synthetic-custom-13 file=/synthetic/become-file",
+		"Command finished successfully: sh [-c " + script + " sh -e ansible_password=***REDACTED*** ***REDACTED***]",
+	} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("expected log output to contain %q:\n%s", want, logged)
 		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Contains(observed, "become="+becomePass) {
+		t.Fatalf("the observer must get the raw line, got %q", observed)
+	}
+
+	err = runCommandWithStreamingLogsWithEnv(t.TempDir(), 30*time.Second, "sh", []string{"-c", "exit 3", becomePass}, nil, "[test]")
+	if err == nil || strings.Contains(err.Error(), becomePass) || !strings.Contains(err.Error(), "***REDACTED***") {
+		t.Fatalf("expected a redacted exit summary, got %v", err)
+	}
+}
+
+// TestNewCredentialEnvRedactorMinimumLength: values shorter than four characters,
+// counted in runes, are not redacted.
+func TestNewCredentialEnvRedactorMinimumLength(t *testing.T) {
+	for value, redacted := range map[string]bool{"abc": false, "abcd": true, "äöü": false, "äöüß": true} {
+		redact := newCredentialEnvRedactor([]string{"ANSIBLE_SUDO_PASS=" + value})
+		got := "x " + value + " y"
+		if redact != nil {
+			got = redact(got)
+		}
+		if strings.Contains(got, value) == redacted {
+			t.Fatalf("value %q: got %q, want redacted=%t", value, got, redacted)
+		}
+	}
+	if redact := newCredentialEnvRedactor([]string{"CUSTOM_PASS=synthetic-custom", "ANSIBLE_BECOME_PASSWORD_FILE=/tmp/pw"}); redact != nil {
+		t.Fatal("only ANSIBLE_BECOME_PASS and ANSIBLE_SUDO_PASS are redacted")
 	}
 }
