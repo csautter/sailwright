@@ -1,13 +1,18 @@
 package deploy
 
 import (
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/csautter/dev-alchemy/internal/operationlock"
 	alchemy_build "github.com/csautter/dev-alchemy/pkg/build"
@@ -37,6 +42,9 @@ var (
 	inspectHypervVagrantStopTarget     = inspectHypervVagrantStartTarget
 	hypervVagrantMachineExistsChecker  = hypervVagrantMachineExists
 	hypervVagrantBoxInstalledChecker   = hypervVagrantBoxInstalled
+	hypervVMFilePathsLookup            = hypervVMFilePaths
+	hypervDestroyVMIDsProbe            = hypervVMIDsForDestroy
+	hypervDestroyStateStat             = os.Stat
 	hypervVagrantStopSettleTimeout     = 15 * time.Second
 	hypervVagrantStopPollInterval      = 500 * time.Millisecond
 	hypervBoxLockTimeout               = 45 * time.Minute
@@ -212,14 +220,42 @@ func RunHypervVagrantDestroyOnWindows(config alchemy_build.VirtualMachineConfig)
 		return err
 	}
 
-	exists, err := hypervVagrantMachineExistsChecker(settings.VagrantDir, settings.VagrantEnv)
+	vmName := alchemy_build.InstanceName(config)
+	dotfile := hypervVagrantDotfilePath(vmName)
+	if !hypervDestroyDotfileAbsolute(runtime.GOOS, dotfile) {
+		return nonAbsoluteHypervDotfileError(vmName, dotfile)
+	}
+	idPath := hypervDotfileInstanceIDPath(dotfile)
+
+	vmIDs, err := hypervDestroyVMIDsProbe(settings.VagrantDir, settings.VagrantEnv)
 	if err != nil {
 		return err
 	}
-	if exists && config.Name != "" && !hasHypervVagrantInstanceState(config) {
-		return runNamedHypervAction(config, "destroy")
+	// Nothing addressed by name or by a single machine id can tell VMs that
+	// share the name apart, so refuse for default and named instances alike.
+	if len(vmIDs) > 1 {
+		return ambiguousHypervVMError(config, vmIDs, idPath, false)
 	}
-	if exists {
+	if len(vmIDs) == 1 {
+		hasState, err := hypervDestroyInstanceStateExists(idPath)
+		if err != nil {
+			return err
+		}
+		if !hasState {
+			if config.Name != "" {
+				return runNamedHypervAction(config, "destroy")
+			}
+			// vagrant destroy would print "VM not created" and exit 0 without
+			// touching the VM, which another app data dir owns.
+			return foreignHypervVMError(config, settings, dotfile)
+		}
+		// Vagrant destroys the VM recorded in its machine id, not the one
+		// with this name. Only destroy a default instance when both agree.
+		if config.Name == "" {
+			if err := verifyHypervVagrantMachineID(config, vmIDs[0], idPath); err != nil {
+				return err
+			}
+		}
 		if err := runHypervVagrantCommandWithEnv(
 			settings.VagrantDir,
 			20*time.Minute,
@@ -229,6 +265,16 @@ func RunHypervVagrantDestroyOnWindows(config alchemy_build.VirtualMachineConfig)
 			fmt.Sprintf("%s:%s:%s:vagrant-destroy", config.OS, config.UbuntuType, config.Arch),
 		); err != nil {
 			return fmt.Errorf("failed to destroy Vagrant VM for %s:%s:%s: %w", config.OS, config.UbuntuType, config.Arch, err)
+		}
+		remainingIDs, err := hypervDestroyVMIDsProbe(settings.VagrantDir, settings.VagrantEnv)
+		if err != nil {
+			return fmt.Errorf("vagrant destroy finished, but checking whether the Hyper-V VM is gone failed: %w", err)
+		}
+		if len(remainingIDs) > 1 {
+			return ambiguousHypervVMError(config, remainingIDs, idPath, true)
+		}
+		if len(remainingIDs) == 1 {
+			return survivingHypervVMError(config, settings, dotfile)
 		}
 	}
 
@@ -257,6 +303,350 @@ func RunHypervVagrantDestroyOnWindows(config alchemy_build.VirtualMachineConfig)
 	}
 
 	return nil
+}
+
+// verifyHypervVagrantMachineID refuses a default-instance destroy unless the
+// local Vagrant machine id in idPath names vmID, the one Hyper-V VM with the
+// instance's name. A stale id (the local VM was renamed and another app data
+// dir created a VM with the original name) would make vagrant destroy remove
+// the wrong VM.
+func verifyHypervVagrantMachineID(config alchemy_build.VirtualMachineConfig, vmID string, idPath string) error {
+	vmName := alchemy_build.InstanceName(config)
+	refuse := func(reason string) error {
+		return fmt.Errorf(
+			"Hyper-V VM %q exists, but %s; sailwright did not run vagrant destroy and did not remove the VM or its box. "+
+				"Inspect the VM in PowerShell with `Get-VM -Name %s | Format-List Name, Id, ConfigurationLocation` and compare it with %s before removing anything",
+			vmName, reason, powershellSingleQuote(vmName), idPath,
+		)
+	}
+	content, err := os.ReadFile(idPath) // #nosec G304 -- path inside sailwright's own Vagrant state directory.
+	if err != nil {
+		return refuse(fmt.Sprintf("its local Vagrant machine id could not be read (%v)", err))
+	}
+	localID := strings.TrimSpace(string(content))
+	if localID == "" {
+		return refuse(fmt.Sprintf("the local Vagrant machine id in %s is empty", idPath))
+	}
+	if !isGUID(localID) {
+		return refuse(fmt.Sprintf("the local Vagrant machine id %q in %s is not a valid VM id", localID, idPath))
+	}
+	if !strings.EqualFold(localID, vmID) {
+		return refuse(fmt.Sprintf(
+			"it has id %s while the local Vagrant state in %s records id %s; the VM with this name is not the one this app data dir created (for example, another app data dir created it after the local VM was renamed or removed)",
+			vmID, idPath, localID,
+		))
+	}
+	return nil
+}
+
+// ambiguousHypervVMError refuses to act on, or give removal advice for, a VM
+// name that several Hyper-V VMs share: nothing addressed by name could tell
+// them apart. It lists the ids with read-only inspection commands.
+func ambiguousHypervVMError(config alchemy_build.VirtualMachineConfig, vmIDs []string, idPath string, survivedDestroy bool) error {
+	vmName := alchemy_build.InstanceName(config)
+	inspect := make([]string, 0, len(vmIDs))
+	for _, id := range vmIDs {
+		inspect = append(inspect, fmt.Sprintf("`Get-VM -Id %s | Format-List Name, Id, ConfigurationLocation`", powershellSingleQuote(id)))
+	}
+	state := "sailwright did not run vagrant destroy and did not remove any VM or its box"
+	if survivedDestroy {
+		state = "they still exist after vagrant destroy finished; sailwright did not remove any of them or the box"
+	}
+	return fmt.Errorf(
+		"Hyper-V VM %q is ambiguous: %d Hyper-V VMs have that name (ids %s), so the local Vagrant machine (id file %s) cannot be matched to one of them; %s. "+
+			"Inspect each VM in PowerShell with %s and compare its id and files with the local Vagrant state before changing anything",
+		vmName, len(vmIDs), strings.Join(vmIDs, ", "), idPath, state, strings.Join(inspect, " and "),
+	)
+}
+
+var guidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+func isGUID(value string) bool {
+	return guidPattern.MatchString(value)
+}
+
+// hypervVMIDsForDestroyScript prints one "present <id>" line per Hyper-V VM
+// with exactly the given name, or a single "missing" line. Any provider error
+// terminates the script with a non-zero exit code, so a failed query is never
+// read as an absent VM.
+const hypervVMIDsForDestroyScript = `$ErrorActionPreference = 'Stop'
+try {
+  $name = %s
+  $vms = @(Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq $name })
+  if ($vms.Count -eq 0) { 'sailwright-vm-probe: missing' }
+  foreach ($vm in $vms) { 'sailwright-vm-probe: present ' + $vm.Id.ToString() }
+} catch {
+  [Console]::Error.WriteLine($_.ToString())
+  exit 1
+}`
+
+const hypervVMProbeMarker = "sailwright-vm-probe:"
+
+// hypervVMIDsForDestroy returns the ids of the Hyper-V VMs named like the
+// Vagrant VM, or none when Hyper-V explicitly reported no such VM. Unlike the
+// listing probe it fails on provider errors and on empty or unexpected output.
+func hypervVMIDsForDestroy(workingDir string, env []string) ([]string, error) {
+	vmName, err := hypervVagrantVMName(env)
+	if err != nil {
+		return nil, err
+	}
+	output, err := runHypervCommandWithCombinedOutput(
+		workingDir,
+		time.Minute,
+		"powershell",
+		[]string{"-NoProfile", "-NonInteractive", "-Command", fmt.Sprintf(hypervVMIDsForDestroyScript, powershellSingleQuote(vmName))},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect Hyper-V VM %q in %q: %w; output: %s", vmName, workingDir, err, strings.TrimSpace(output))
+	}
+	ids, err := hypervVMIDsFromProbeOutput(output)
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect Hyper-V VM %q in %q: %w", vmName, workingDir, err)
+	}
+	return ids, nil
+}
+
+func hypervVMIDsFromProbeOutput(output string) ([]string, error) {
+	var ids []string
+	missing := false
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		result, ok := strings.CutPrefix(line, hypervVMProbeMarker)
+		if !ok {
+			return nil, fmt.Errorf("unexpected Hyper-V output %q", strings.TrimSpace(output))
+		}
+		result = strings.TrimSpace(result)
+		if result == "missing" {
+			missing = true
+			continue
+		}
+		id, ok := strings.CutPrefix(result, "present ")
+		if !ok || !isGUID(strings.TrimSpace(id)) {
+			return nil, fmt.Errorf("unexpected Hyper-V output %q", strings.TrimSpace(output))
+		}
+		ids = append(ids, strings.TrimSpace(id))
+	}
+	switch {
+	case missing && len(ids) == 0:
+		return nil, nil
+	case !missing && len(ids) > 0:
+		return ids, nil
+	default:
+		return nil, fmt.Errorf("Hyper-V did not report whether the VM exists; output: %q", strings.TrimSpace(output))
+	}
+}
+
+// foreignHypervVMError explains that the Hyper-V VM of a default instance is
+// not managed by this app data dir's Vagrant state, and where to destroy it.
+// A failed owner lookup only drops the owner from the message.
+func foreignHypervVMError(config alchemy_build.VirtualMachineConfig, settings hypervVagrantDeploySettings, expectedDotfile string) error {
+	return hypervVMOwnershipError(config, settings, expectedDotfile, false)
+}
+
+// survivingHypervVMError explains that a VM still exists in Hyper-V after
+// vagrant destroy succeeded. This app data dir had Vagrant state for it, so the
+// VM is only blamed on another app data dir when its files say so.
+func survivingHypervVMError(config alchemy_build.VirtualMachineConfig, settings hypervVagrantDeploySettings, expectedDotfile string) error {
+	return hypervVMOwnershipError(config, settings, expectedDotfile, true)
+}
+
+// appDataDirEnvAssignment renders the PowerShell assignment that points
+// sailwright at another app data dir, with the path quoted. While a
+// DEV_ALCHEMY_VAGRANT_DIR override is active it also clears the override,
+// which would otherwise keep selecting the current Vagrant state dir.
+func appDataDirEnvAssignment(appDataDir string) string {
+	assignment := "$env:" + hypervAppDataDirEnvVar + " = " + powershellSingleQuote(appDataDir)
+	if hypervVagrantDirOverride() != "" {
+		return "$env:" + hypervVagrantDirEnvVar + " = $null; " + assignment
+	}
+	return assignment
+}
+
+// vagrantDirEnvAssignment renders the PowerShell assignment that selects a
+// custom Vagrant state root, with the path quoted.
+func vagrantDirEnvAssignment(vagrantDir string) string {
+	return "$env:" + hypervVagrantDirEnvVar + " = " + powershellSingleQuote(vagrantDir)
+}
+
+func hypervVagrantDirOverride() string {
+	return strings.TrimSpace(os.Getenv(hypervVagrantDirEnvVar))
+}
+
+const (
+	hypervAppDataDirEnvVar = "DEV_ALCHEMY_APP_DATA_DIR"
+	hypervVagrantDirEnvVar = "DEV_ALCHEMY_VAGRANT_DIR"
+)
+
+// overrideNote explains why a retry command clears DEV_ALCHEMY_VAGRANT_DIR.
+func overrideNote() string {
+	if override := hypervVagrantDirOverride(); override != "" {
+		return fmt.Sprintf(" (%s is set to %s here and would keep selecting this Vagrant state dir, so the command clears it)", hypervVagrantDirEnvVar, override)
+	}
+	return ""
+}
+
+// expectedDotfile is the absolute Vagrant dotfile directory this run uses.
+func hypervVMOwnershipError(config alchemy_build.VirtualMachineConfig, settings hypervVagrantDeploySettings, expectedDotfile string, survivedDestroy bool) error {
+	vmName := alchemy_build.InstanceName(config)
+	quotedVMName := powershellSingleQuote(vmName)
+	dirs := alchemy_build.GetDirectoriesInstance()
+	args := startCommandArguments(config)
+	var msg string
+	if survivedDestroy {
+		msg = fmt.Sprintf(
+			"Hyper-V VM %q still exists in Hyper-V after vagrant destroy finished (app data dir %s, Vagrant state in %s); sailwright did not remove the VM or its box. ",
+			vmName, dirs.AppDataDir, expectedDotfile,
+		)
+	} else {
+		msg = fmt.Sprintf(
+			"Hyper-V VM %q exists in Hyper-V, but this app data dir has no Vagrant machine for it (app data dir %s, expected Vagrant state in %s); sailwright did not remove the VM. ",
+			vmName, dirs.AppDataDir, expectedDotfile,
+		)
+	}
+
+	ownerDotfile, ownerAppData := "", ""
+	paths, lookupErr := hypervVMFilePathsLookup(settings.VagrantDir, vmName)
+	if lookupErr != nil {
+		log.Printf("could not look up the files of Hyper-V VM %q to find the app data dir that owns it: %v", vmName, lookupErr)
+	} else {
+		ownerDotfile, ownerAppData = hypervVMOwnerFromPaths(paths, vmName)
+	}
+	ownedHere := ownerDotfile != "" && strings.EqualFold(filepath.Clean(ownerDotfile), filepath.Clean(expectedDotfile))
+	if ownedHere {
+		ownerDotfile, ownerAppData = "", ""
+	}
+	inspect := fmt.Sprintf("`Get-VMHardDiskDrive -VMName %s` and `(Get-VM -Name %s).ConfigurationLocation`", quotedVMName, quotedVMName)
+
+	switch {
+	case ownerAppData != "":
+		msg += fmt.Sprintf(
+			"Its files are in %s, so it belongs to app data dir %s. Destroy it there: in PowerShell run `%s; sailwright destroy %s`%s",
+			ownerDotfile, ownerAppData, appDataDirEnvAssignment(ownerAppData), args, overrideNote(),
+		)
+	case ownerDotfile != "":
+		vagrantRoot := pathPrefixThrough(ownerDotfile, max(strings.LastIndexAny(ownerDotfile, `\/`), 0))
+		msg += fmt.Sprintf(
+			"Its Vagrant files are in %s, under the Vagrant state dir %s, which this run does not use. "+
+				"Destroy it with that Vagrant state dir: in PowerShell run `%s; sailwright destroy %s` "+
+				"(also set %s to the app data dir that created it, if that differs from %s)",
+			ownerDotfile, vagrantRoot, vagrantDirEnvAssignment(vagrantRoot), args, hypervAppDataDirEnvVar, dirs.AppDataDir,
+		)
+	case ownedHere && survivedDestroy:
+		msg += fmt.Sprintf(
+			"This app data dir manages the VM (its files are under %s), but it survived vagrant destroy; see the Vagrant output above. "+
+				"Run `sailwright destroy %s` again or remove the VM manually in Hyper-V (`Remove-VM -Name %s -Force`)",
+			expectedDotfile, args, quotedVMName,
+		)
+	case ownedHere:
+		msg += fmt.Sprintf(
+			"Its files are already under %s, but Vagrant has no machine id for it (for example after an interrupted `vagrant up`). "+
+				"Remove the VM manually in Hyper-V (`Remove-VM -Name %s -Force`, then delete its files), then run `sailwright destroy %s` again",
+			expectedDotfile, quotedVMName, args,
+		)
+	default:
+		reason := "its files are not in a Vagrant state dir layout sailwright recognizes"
+		if lookupErr != nil {
+			reason = fmt.Sprintf("looking up its files failed: %v", lookupErr)
+		}
+		local := fmt.Sprintf("this app data dir manages it and it survived vagrant destroy; see the Vagrant output above and run `sailwright destroy %s` again", args)
+		if !survivedDestroy {
+			msg += "It may belong to another app data dir, for example the sailwright-gateway one (%LOCALAPPDATA%\\sailwright-gateway\\app). "
+			local = fmt.Sprintf("this app data dir created it, but Vagrant has no machine id for it (for example after an interrupted `vagrant up`); remove the VM manually in Hyper-V, then run `sailwright destroy %s` again", args)
+		}
+		msg += fmt.Sprintf(
+			"sailwright could not determine which app data dir owns it (%s). Inspect it before removing anything: in PowerShell run %s. "+
+				"If its files are under %s, %s. "+
+				"If they are under <app data dir>\\.vagrant\\%s (the conventional layout), set %s to that app data dir: run `%s; sailwright destroy %s`%s; "+
+				"if they are under another <Vagrant state dir>\\%s (a custom %s root), set %s to that root: run `%s; sailwright destroy %s`",
+			reason, inspect, expectedDotfile, local,
+			vmName, hypervAppDataDirEnvVar, appDataDirEnvAssignment("<app data dir>"), args, overrideNote(),
+			vmName, hypervVagrantDirEnvVar, hypervVagrantDirEnvVar, vagrantDirEnvAssignment("<Vagrant state dir>"), args,
+		)
+	}
+	return errors.New(msg)
+}
+
+// hypervVMFilePathsScript prints each path as ASCII Base64 of its UTF-8
+// bytes, so the console output encoding cannot alter non-ASCII characters.
+const hypervVMFilePathsScript = `$vm = Get-VM -Name %s -ErrorAction SilentlyContinue
+if ($null -eq $vm) { exit 0 }
+$paths = @($vm.ConfigurationLocation) + @(Get-VMHardDiskDrive -VM $vm | ForEach-Object { $_.Path })
+foreach ($p in $paths) { if ($p) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$p)) } }`
+
+// hypervVMFilePaths lists the configuration location and hard disk paths of a
+// Hyper-V VM, decoded from one Base64 line each.
+func hypervVMFilePaths(workingDir string, vmName string) ([]string, error) {
+	output, err := runHypervCommandWithCombinedOutput(
+		workingDir,
+		time.Minute,
+		"powershell",
+		[]string{"-NoProfile", "-NonInteractive", "-Command", fmt.Sprintf(hypervVMFilePathsScript, powershellSingleQuote(vmName))},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("%w; output: %s", err, strings.TrimSpace(output))
+	}
+	var paths []string
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		decoded, err := base64.StdEncoding.DecodeString(line)
+		if err != nil || !utf8.Valid(decoded) {
+			return nil, fmt.Errorf("unexpected Hyper-V output %q", strings.TrimSpace(output))
+		}
+		paths = append(paths, string(decoded))
+	}
+	return paths, nil
+}
+
+// hypervVMOwnerFromPaths finds the Vagrant dotfile directory that imported a
+// VM: the Hyper-V provider keeps the VM's files under
+// <dotfile>\machines\<machine>\hyperv, and sailwright names the dotfile
+// directory after the VM. appDataDir is the parent of the dotfile's
+// ".vagrant" directory, or "" when the Vagrant directory was overridden.
+func hypervVMOwnerFromPaths(paths []string, vmName string) (dotfile string, appDataDir string) {
+	for _, path := range paths {
+		type segment struct {
+			name string
+			end  int
+		}
+		var segments []segment
+		start := 0
+		for i := 0; i <= len(path); i++ {
+			if i == len(path) || path[i] == '\\' || path[i] == '/' {
+				segments = append(segments, segment{name: path[start:i], end: i})
+				start = i + 1
+			}
+		}
+		for i := 1; i+3 < len(segments); i++ {
+			if !strings.EqualFold(segments[i].name, vmName) ||
+				!strings.EqualFold(segments[i+1].name, "machines") ||
+				!strings.EqualFold(segments[i+3].name, "hyperv") {
+				continue
+			}
+			dotfile = path[:segments[i].end]
+			if i >= 2 && strings.EqualFold(segments[i-1].name, ".vagrant") {
+				appDataDir = pathPrefixThrough(path, segments[i-2].end)
+			}
+			return dotfile, appDataDir
+		}
+	}
+	return "", ""
+}
+
+// pathPrefixThrough returns path[:end], the directory whose name ends at end.
+// A drive root ("D:") or file system root ("") keeps its separator, since
+// "D:" alone means the drive's current directory.
+func pathPrefixThrough(path string, end int) string {
+	prefix := path[:end]
+	if end < len(path) && (prefix == "" || (len(prefix) == 2 && prefix[1] == ':')) {
+		return path[:end+1]
+	}
+	return prefix
 }
 
 func acquireHypervBoxLock(boxName, operation string, timeout time.Duration) (func(), error) {

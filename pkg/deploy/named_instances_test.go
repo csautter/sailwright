@@ -29,13 +29,12 @@ func TestDefaultHypervDestroySharesBoxLockAcrossAppData(t *testing.T) {
 	}
 	defer func() { release() }()
 	// The default VM may already be gone, but removing its shared box must wait.
-	hypervVagrantMachineExistsChecker = func(string, []string) (bool, error) { return false, nil }
+	hypervDestroyVMIDsProbe = func(string, []string) ([]string, error) { return nil, nil }
 	checked := false
 	hypervVagrantBoxInstalledChecker = func(string, string) (bool, error) { checked = true; return false, nil }
-	dirs := build.GetDirectoriesInstance()
-	oldApp := dirs.AppDataDir
-	dirs.AppDataDir = t.TempDir()
-	t.Cleanup(func() { dirs.AppDataDir = oldApp })
+	// A fresh app data and Vagrant root, independent of the inherited
+	// DEV_ALCHEMY_VAGRANT_DIR and cached directories.
+	_ = setHypervTestVagrantRoot(t)
 	if err := RunHypervVagrantDestroyOnWindows(vm); !errors.Is(err, operationlock.ErrBusy) || checked {
 		t.Fatalf("destroy accessed a box being imported: err=%v checked=%v", err, checked)
 	}

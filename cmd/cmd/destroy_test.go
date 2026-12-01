@@ -2,10 +2,14 @@ package cmd
 
 import (
 	"bytes"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	alchemy_build "github.com/csautter/dev-alchemy/pkg/build"
+	"github.com/spf13/cobra"
 )
 
 func TestRunDestroyReturnsErrorForUnsupportedEngine(t *testing.T) {
@@ -186,5 +190,140 @@ func TestPrintAvailableDestroyCombinationsIncludesDestroyReadiness(t *testing.T)
 	}
 	if !strings.Contains(output, "windows11  -     amd64  missing") || !strings.Contains(output, "already absent") {
 		t.Fatalf("expected missing windows destroy target row, got %q", output)
+	}
+}
+
+// destroyStateDirTestEnv selects Windows Hyper-V destroy targets, runs the CLI
+// from an empty temporary working directory and traps every later step.
+// It returns the working directory, a CLI runner and the recorded steps.
+func destroyStateDirTestEnv(t *testing.T) (string, func(args ...string) error, *[]string) {
+	t.Helper()
+	work := t.TempDir()
+	t.Chdir(work)
+	t.Setenv("DEV_ALCHEMY_APP_DATA_DIR", filepath.Join(t.TempDir(), "app"))
+	var steps []string
+	oldConfigs, oldDiscover, oldDestroy := destroyHostVirtualMachineConfigs, discoverNamedInstances, runDestroyFunc
+	oldRootPreRun, oldHostOs := rootCmd.PersistentPreRun, destroyHostOs
+	destroyHostOs = func() alchemy_build.HostOsType { return alchemy_build.HostOsWindows }
+	destroyHostVirtualMachineConfigs = func() []alchemy_build.VirtualMachineConfig {
+		return alchemy_build.AvailableVirtualMachineConfigsForHostOS(alchemy_build.HostOsWindows)
+	}
+	discoverNamedInstances = func(bases []alchemy_build.VirtualMachineConfig) ([]alchemy_build.VirtualMachineConfig, error) {
+		steps = append(steps, "discover")
+		return nil, nil
+	}
+	runDestroyFunc = func(vm alchemy_build.VirtualMachineConfig) error {
+		steps = append(steps, "destroy "+alchemy_build.InstanceName(vm))
+		return nil
+	}
+	// The root hook initializes the managed directories.
+	rootCmd.PersistentPreRun = func(*cobra.Command, []string) { steps = append(steps, "managed dirs") }
+	t.Cleanup(func() {
+		destroyHostVirtualMachineConfigs, discoverNamedInstances, runDestroyFunc = oldConfigs, oldDiscover, oldDestroy
+		rootCmd.PersistentPreRun, destroyHostOs = oldRootPreRun, oldHostOs
+		resetCommandFlags(rootCmd)
+		rootCmd.SetArgs(nil)
+	})
+	run := func(args ...string) error {
+		resetCommandFlags(rootCmd)
+		rootCmd.SetArgs(args)
+		rootCmd.SetOut(io.Discard)
+		rootCmd.SetErr(io.Discard)
+		return rootCmd.Execute()
+	}
+	return work, run, &steps
+}
+
+func assertDestroyStateDirRefusal(t *testing.T, err error, steps []string, work string, keep ...string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "is not an absolute path") ||
+		!strings.Contains(err.Error(), "`$env:DEV_ALCHEMY_VAGRANT_DIR = '<absolute path>'`") {
+		t.Fatalf("expected the absolute-path refusal, got %v", err)
+	}
+	if len(steps) != 0 {
+		t.Fatalf("expected the refusal before any other step, got %v", steps)
+	}
+	entries, readErr := os.ReadDir(work)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if strings.Join(names, ",") != strings.Join(keep, ",") {
+		t.Fatalf("expected the working directory to hold only %v, got %v", keep, names)
+	}
+}
+
+func TestDestroyAllRefusesRelativeHypervStateDirBeforeDiscovery(t *testing.T) {
+	for _, root := range []string{"state", `\VMs`, `C:VMs`} {
+		t.Run(root, func(t *testing.T) {
+			work, run, steps := destroyStateDirTestEnv(t)
+			t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", root)
+			assertDestroyStateDirRefusal(t, run("destroy", "all", "--all-instances"), *steps, work)
+		})
+	}
+}
+
+func TestDestroyRefusesBlockedRelativeHypervStateDirWithHint(t *testing.T) {
+	work, run, steps := destroyStateDirTestEnv(t)
+	if err := os.WriteFile(filepath.Join(work, "occupied"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", filepath.Join("occupied", "child"))
+	assertDestroyStateDirRefusal(t, run("destroy", "windows11", "--arch", "amd64"), *steps, work, "occupied")
+	assertDestroyStateDirRefusal(t, run("destroy", "windows11", "--arch", "amd64", "--name", "dev1"), *steps, work, "occupied")
+	assertDestroyStateDirRefusal(t, run("destroy", "all"), *steps, work, "occupied")
+}
+
+func TestDestroyAbsoluteHypervStateDirKeepsCommandOrder(t *testing.T) {
+	// The command body initializes the cached directories; do that here from
+	// the inherited environment, as other command tests do, so later tests do
+	// not inherit this test's temporary directories.
+	alchemy_build.GetDirectoriesInstance()
+	work, run, steps := destroyStateDirTestEnv(t)
+	t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", filepath.Join(t.TempDir(), "vagrant"))
+	if err := run("destroy", "all", "--all-instances"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*steps) < 3 || (*steps)[0] != "managed dirs" || (*steps)[1] != "discover" || !strings.HasPrefix((*steps)[2], "destroy ") {
+		t.Fatalf("expected managed dirs, discovery and destroy in order, got %v", *steps)
+	}
+	if entries, err := os.ReadDir(work); err != nil || len(entries) != 0 {
+		t.Fatalf("expected an untouched working directory, got %v %v", entries, err)
+	}
+}
+
+// destroyStateDirTargets assumes Hyper-V is the only destroy engine on Windows.
+func TestWindowsDestroyTargetsAreHypervOnly(t *testing.T) {
+	found := 0
+	for _, vm := range alchemy_build.AvailableVirtualMachineConfigsForHostOS(alchemy_build.HostOsWindows) {
+		if !isDestroySupported(vm) {
+			continue
+		}
+		found++
+		if vm.VirtualizationEngine != alchemy_build.VirtualizationEngineHyperv {
+			t.Errorf("destroy target %s/%s/%s uses %s; update the early state dir check", vm.OS, vm.UbuntuType, vm.Arch, vm.VirtualizationEngine)
+		}
+	}
+	if found == 0 {
+		t.Fatal("expected Windows Hyper-V destroy targets")
+	}
+}
+
+func TestDestroyStateDirCheckIgnoresOtherHosts(t *testing.T) {
+	work, run, steps := destroyStateDirTestEnv(t)
+	destroyHostOs = func() alchemy_build.HostOsType { return alchemy_build.HostOsLinux }
+	destroyHostVirtualMachineConfigs = func() []alchemy_build.VirtualMachineConfig { return nil }
+	t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", "state")
+	if err := run("destroy", "all"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*steps) != 1 || (*steps)[0] != "managed dirs" {
+		t.Fatalf("expected only the root hook, got %v", *steps)
+	}
+	if entries, err := os.ReadDir(work); err != nil || len(entries) != 0 {
+		t.Fatalf("expected an untouched working directory, got %v %v", entries, err)
 	}
 }

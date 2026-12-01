@@ -85,6 +85,30 @@ workflows:
 - `DEV_ALCHEMY_VAGRANT_DIR`
 - `DEV_ALCHEMY_PACKER_CACHE_DIR`
 
+Hyper-V VMs are managed through the Vagrant state of the app data dir that
+created them; `sailwright-gateway` uses its own app data dir. When `destroy`
+finds a default Hyper-V VM that has no Vagrant machine in the current app data
+dir, it fails without removing the VM or its box and names the owning app data
+dir when Hyper-V reveals it. Run `destroy` again with
+`DEV_ALCHEMY_APP_DATA_DIR` set to that directory, and clear
+`DEV_ALCHEMY_VAGRANT_DIR` if it is set; when the VM's Vagrant state is in a
+custom Vagrant directory, set `DEV_ALCHEMY_VAGRANT_DIR` to that directory
+instead. `destroy` also refuses a default VM whose Hyper-V id differs from the
+machine id recorded in the local Vagrant state, and fails without removing the
+box when it cannot confirm that the VM is gone afterwards. If it cannot tell
+which app data dir owns a VM, inspect the VM's files with
+`Get-VMHardDiskDrive` before removing anything: files under
+`<app data dir>\.vagrant\<vm>` call for `DEV_ALCHEMY_APP_DATA_DIR`, files
+under a custom Vagrant state root for `DEV_ALCHEMY_VAGRANT_DIR`. When several
+Hyper-V VMs share the name before `destroy` starts, it refuses for default and
+named instances before changing anything and lists their ids for inspection
+with `Get-VM -Id`. If several remain after `vagrant destroy`, it fails with
+the same list and does not remove the box. `destroy` requires an absolute
+Vagrant state dir: a relative, root-relative (`\VMs`) or drive-relative
+(`C:VMs`) `DEV_ALCHEMY_VAGRANT_DIR` is refused before any action, including
+creating managed directories and discovering VMs; set it to
+the same absolute path for `create` and `destroy`.
+
 ## Standalone runtime assets
 
 On the first standalone run, Sailwright extracts bundled scripts, playbooks,
