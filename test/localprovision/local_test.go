@@ -57,7 +57,7 @@ func TestLocalProvisionIntegration(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		args := []string{"provision", "local", "--yes", "--verbosity", "0", "--playbook", filepath.Join(repo, "test/localprovision/testdata", playbook)}
+		args := []string{"provision", "local", "--yes", "--no-ask-become-pass", "--verbosity", "0", "--playbook", filepath.Join(repo, "test/localprovision/testdata", playbook)}
 		if check {
 			args = append(args, "--check")
 		}
