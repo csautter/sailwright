@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +40,7 @@ var (
 	hypervVagrantMachineExistsChecker  = hypervVagrantMachineExists
 	hypervVagrantBoxInstalledChecker   = hypervVagrantBoxInstalled
 	hypervVMFilePathsLookup            = hypervVMFilePaths
+	hypervDestroyVMIDsProbe            = hypervVMIDsForDestroy
 	hypervVagrantStopSettleTimeout     = 15 * time.Second
 	hypervVagrantStopPollInterval      = 500 * time.Millisecond
 	hypervBoxLockTimeout               = 45 * time.Minute
@@ -214,10 +216,11 @@ func RunHypervVagrantDestroyOnWindows(config alchemy_build.VirtualMachineConfig)
 		return err
 	}
 
-	exists, err := hypervVagrantMachineExistsChecker(settings.VagrantDir, settings.VagrantEnv)
+	vmIDs, err := hypervDestroyVMIDsProbe(settings.VagrantDir, settings.VagrantEnv)
 	if err != nil {
 		return err
 	}
+	exists := len(vmIDs) > 0
 	if exists && !hasHypervVagrantInstanceState(config) {
 		if config.Name != "" {
 			return runNamedHypervAction(config, "destroy")
@@ -227,6 +230,13 @@ func RunHypervVagrantDestroyOnWindows(config alchemy_build.VirtualMachineConfig)
 		return foreignHypervVMError(config, settings)
 	}
 	if exists {
+		// Vagrant destroys the VM recorded in its machine id, not the one
+		// with this name. Only destroy a default instance when both agree.
+		if config.Name == "" {
+			if err := verifyHypervVagrantMachineID(config, vmIDs); err != nil {
+				return err
+			}
+		}
 		if err := runHypervVagrantCommandWithEnv(
 			settings.VagrantDir,
 			20*time.Minute,
@@ -237,11 +247,11 @@ func RunHypervVagrantDestroyOnWindows(config alchemy_build.VirtualMachineConfig)
 		); err != nil {
 			return fmt.Errorf("failed to destroy Vagrant VM for %s:%s:%s: %w", config.OS, config.UbuntuType, config.Arch, err)
 		}
-		stillExists, err := hypervVagrantMachineExistsChecker(settings.VagrantDir, settings.VagrantEnv)
+		remainingIDs, err := hypervDestroyVMIDsProbe(settings.VagrantDir, settings.VagrantEnv)
 		if err != nil {
 			return fmt.Errorf("vagrant destroy finished, but checking whether the Hyper-V VM is gone failed: %w", err)
 		}
-		if stillExists {
+		if len(remainingIDs) > 0 {
 			return survivingHypervVMError(config, settings)
 		}
 	}
@@ -271,6 +281,124 @@ func RunHypervVagrantDestroyOnWindows(config alchemy_build.VirtualMachineConfig)
 	}
 
 	return nil
+}
+
+// verifyHypervVagrantMachineID refuses a default-instance destroy unless the
+// local Vagrant machine id names the one Hyper-V VM with the instance's name.
+// A stale id (the local VM was renamed and another app data dir created a VM
+// with the original name) would make vagrant destroy remove the wrong VM.
+func verifyHypervVagrantMachineID(config alchemy_build.VirtualMachineConfig, vmIDs []string) error {
+	vmName := alchemy_build.InstanceName(config)
+	idPath := hypervVagrantInstanceIDPath(config)
+	refuse := func(reason string) error {
+		return fmt.Errorf(
+			"Hyper-V VM %q exists, but %s; sailwright did not run vagrant destroy and did not remove the VM or its box. "+
+				"Inspect the VM in PowerShell with `Get-VM -Name %s | Format-List Name, Id, ConfigurationLocation` and compare it with %s before removing anything",
+			vmName, reason, powershellSingleQuote(vmName), idPath,
+		)
+	}
+	if len(vmIDs) > 1 {
+		return refuse(fmt.Sprintf("%d Hyper-V VMs have that name (ids %s), so the local Vagrant machine cannot be matched to one of them", len(vmIDs), strings.Join(vmIDs, ", ")))
+	}
+	content, err := os.ReadFile(idPath) // #nosec G304 -- path inside sailwright's own Vagrant state directory.
+	if err != nil {
+		return refuse(fmt.Sprintf("its local Vagrant machine id could not be read (%v)", err))
+	}
+	localID := strings.TrimSpace(string(content))
+	if localID == "" {
+		return refuse(fmt.Sprintf("the local Vagrant machine id in %s is empty", idPath))
+	}
+	if !isGUID(localID) {
+		return refuse(fmt.Sprintf("the local Vagrant machine id %q in %s is not a valid VM id", localID, idPath))
+	}
+	if !strings.EqualFold(localID, vmIDs[0]) {
+		return refuse(fmt.Sprintf(
+			"it has id %s while the local Vagrant state in %s records id %s; the VM with this name is not the one this app data dir created (for example, another app data dir created it after the local VM was renamed or removed)",
+			vmIDs[0], idPath, localID,
+		))
+	}
+	return nil
+}
+
+var guidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+func isGUID(value string) bool {
+	return guidPattern.MatchString(value)
+}
+
+// hypervVMIDsForDestroyScript prints one "present <id>" line per Hyper-V VM
+// with exactly the given name, or a single "missing" line. Any provider error
+// terminates the script with a non-zero exit code, so a failed query is never
+// read as an absent VM.
+const hypervVMIDsForDestroyScript = `$ErrorActionPreference = 'Stop'
+try {
+  $name = %s
+  $null = Get-VMHost -ErrorAction Stop
+  $vms = @(Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq $name })
+  if ($vms.Count -eq 0) { 'sailwright-vm-probe: missing' }
+  foreach ($vm in $vms) { 'sailwright-vm-probe: present ' + $vm.Id.ToString() }
+} catch {
+  [Console]::Error.WriteLine($_.ToString())
+  exit 1
+}`
+
+const hypervVMProbeMarker = "sailwright-vm-probe:"
+
+// hypervVMIDsForDestroy returns the ids of the Hyper-V VMs named like the
+// Vagrant VM, or none when Hyper-V explicitly reported no such VM. Unlike the
+// listing probe it fails on provider errors and on empty or unexpected output.
+func hypervVMIDsForDestroy(workingDir string, env []string) ([]string, error) {
+	vmName, err := hypervVagrantVMName(env)
+	if err != nil {
+		return nil, err
+	}
+	output, err := runHypervCommandWithCombinedOutput(
+		workingDir,
+		time.Minute,
+		"powershell",
+		[]string{"-NoProfile", "-NonInteractive", "-Command", fmt.Sprintf(hypervVMIDsForDestroyScript, powershellSingleQuote(vmName))},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect Hyper-V VM %q in %q: %w; output: %s", vmName, workingDir, err, strings.TrimSpace(output))
+	}
+	ids, err := hypervVMIDsFromProbeOutput(output)
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect Hyper-V VM %q in %q: %w", vmName, workingDir, err)
+	}
+	return ids, nil
+}
+
+func hypervVMIDsFromProbeOutput(output string) ([]string, error) {
+	var ids []string
+	missing := false
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		result, ok := strings.CutPrefix(line, hypervVMProbeMarker)
+		if !ok {
+			return nil, fmt.Errorf("unexpected Hyper-V output %q", strings.TrimSpace(output))
+		}
+		result = strings.TrimSpace(result)
+		if result == "missing" {
+			missing = true
+			continue
+		}
+		id, ok := strings.CutPrefix(result, "present ")
+		if !ok || !isGUID(strings.TrimSpace(id)) {
+			return nil, fmt.Errorf("unexpected Hyper-V output %q", strings.TrimSpace(output))
+		}
+		ids = append(ids, strings.TrimSpace(id))
+	}
+	switch {
+	case missing && len(ids) == 0:
+		return nil, nil
+	case !missing && len(ids) > 0:
+		return ids, nil
+	default:
+		return nil, fmt.Errorf("Hyper-V did not report whether the VM exists; output: %q", strings.TrimSpace(output))
+	}
 }
 
 // foreignHypervVMError explains that the Hyper-V VM of a default instance is

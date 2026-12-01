@@ -10,8 +10,14 @@ import (
 )
 
 func hasHypervVagrantInstanceState(vm build.VirtualMachineConfig) bool {
-	_, err := os.Stat(filepath.Join(hypervVagrantDotfilePath(build.InstanceName(vm)), "machines", "default", "hyperv", "id"))
+	_, err := os.Stat(hypervVagrantInstanceIDPath(vm))
 	return err == nil
+}
+
+// hypervVagrantInstanceIDPath is the file in which Vagrant's Hyper-V provider
+// records the id of the VM it manages for the instance.
+func hypervVagrantInstanceIDPath(vm build.VirtualMachineConfig) string {
+	return filepath.Join(hypervVagrantDotfilePath(build.InstanceName(vm)), "machines", "default", "hyperv", "id")
 }
 
 // Named VMs discovered from another app-data directory must not be recreated by

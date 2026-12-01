@@ -381,7 +381,7 @@ func TestRunHypervVagrantDestroyOnWindows_UsesTypeSpecificVagrantEnv(t *testing.
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
 	existsCalls := 0
-	hypervVagrantMachineExistsChecker = func(workingDir string, env []string) (bool, error) {
+	hypervDestroyVMIDsProbe = func(workingDir string, env []string) ([]string, error) {
 		existsCalls++
 		if workingDir == "" {
 			t.Fatal("expected Vagrant working directory to be set")
@@ -389,7 +389,10 @@ func TestRunHypervVagrantDestroyOnWindows_UsesTypeSpecificVagrantEnv(t *testing.
 		assertEnvContainsEntry(t, env, "VAGRANT_BOX_NAME=linux-ubuntu-desktop-packer")
 		assertEnvContainsEntry(t, env, "VAGRANT_VM_NAME=linux-ubuntu-desktop-packer")
 		assertEnvContainsEntry(t, env, "VAGRANT_DOTFILE_PATH="+filepath.Join(vagrantRoot, "linux-ubuntu-desktop-packer"))
-		return existsCalls == 1, nil
+		if existsCalls == 1 {
+			return []string{hypervTestVMID}, nil
+		}
+		return nil, nil
 	}
 	hypervVagrantBoxInstalledChecker = func(projectDir string, boxName string) (bool, error) {
 		if projectDir == "" {
@@ -480,6 +483,7 @@ func stubHypervStopDependencies(t *testing.T) func() {
 	originalMachineExists := hypervVagrantMachineExistsChecker
 	originalBoxInstalled := hypervVagrantBoxInstalledChecker
 	originalFilePaths := hypervVMFilePathsLookup
+	originalDestroyProbe := hypervDestroyVMIDsProbe
 	originalTimeout := hypervVagrantStopSettleTimeout
 	originalPoll := hypervVagrantStopPollInterval
 	dirs := alchemy_build.GetDirectoriesInstance()
@@ -496,6 +500,7 @@ func stubHypervStopDependencies(t *testing.T) func() {
 		hypervVagrantMachineExistsChecker = originalMachineExists
 		hypervVagrantBoxInstalledChecker = originalBoxInstalled
 		hypervVMFilePathsLookup = originalFilePaths
+		hypervDestroyVMIDsProbe = originalDestroyProbe
 		hypervVagrantStopSettleTimeout = originalTimeout
 		hypervVagrantStopPollInterval = originalPoll
 		dirs.ProjectDir = originalProjectDir
