@@ -157,6 +157,7 @@ func TestRunHypervVagrantDestroyOnWindows_QuotesAppDataDirInHint(t *testing.T) {
 	}{
 		{"space", `C:\Users\John Doe\AppData\Local\sailwright-gateway\app`, `$env:DEV_ALCHEMY_APP_DATA_DIR = 'C:\Users\John Doe\AppData\Local\sailwright-gateway\app'`},
 		{"single quote", `C:\Users\O'Brien\app`, `$env:DEV_ALCHEMY_APP_DATA_DIR = 'C:\Users\O''Brien\app'`},
+		{"typographic apostrophe", "D:\\O\u2019Brien\\app", "$env:DEV_ALCHEMY_APP_DATA_DIR = 'D:\\O\u2019\u2019Brien\\app'"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			restore := stubHypervStopDependencies(t)
