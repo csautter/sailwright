@@ -35,7 +35,7 @@ func TestLogStreamLines_TruncatesOverlongLinesAndKeepsReading(t *testing.T) {
 	defer log.SetOutput(os.Stderr)
 
 	long := strings.Repeat("x", scannerMaxBufferSize*2)
-	logStreamLines(strings.NewReader("before\n"+long+"\nafter\n"), "[p]", "stdout")
+	logStreamLines(strings.NewReader("before\n"+long+"\nafter\n"), "[p]", "stdout", nil)
 
 	out := logOutput.String()
 	for _, want := range []string{"[p] stdout: before", "[line truncated]", "[p] stdout: after"} {

@@ -2302,21 +2302,29 @@ func runAnsibleProvisionCommand(projectDir string, args []string, timeout time.D
 		return fmt.Errorf("failed to prepare ansible role sources: %w", err)
 	}
 
+	// Ansible exits 0 even when no host matched at all, so inspect the
+	// streamed output to fail such no-op runs.
+	noHosts := &ansibleNoHostsDetector{}
+
+	var runErr error
 	if runtime.GOOS == "windows" {
-		return runAnsibleViaCygwinBash(projectDir, args, timeout, logPrefix, runtimeEnv)
+		runErr = runAnsibleViaCygwinBash(projectDir, args, timeout, logPrefix, runtimeEnv, noHosts.observe)
+	} else {
+		runErr = runCommandWithStreamingLogsWithEnvAndObserver(
+			projectDir,
+			timeout,
+			"ansible-playbook",
+			args,
+			runtimeEnv,
+			logPrefix,
+			noHosts.observe,
+		)
 	}
 
-	return runCommandWithStreamingLogsWithEnv(
-		projectDir,
-		timeout,
-		"ansible-playbook",
-		args,
-		runtimeEnv,
-		logPrefix,
-	)
+	return ansibleProvisionRunResult(runErr, noHosts, args)
 }
 
-func runAnsibleViaCygwinBash(workingDir string, ansibleArgs []string, timeout time.Duration, logPrefix string, runtimeEnv []string) error {
+func runAnsibleViaCygwinBash(workingDir string, ansibleArgs []string, timeout time.Duration, logPrefix string, runtimeEnv []string, onLine func(line string)) error {
 	cygwinWorkingDir, err := windowsPathToCygwinPath(workingDir)
 	if err != nil {
 		return fmt.Errorf("failed to convert working directory to cygwin path: %w", err)
@@ -2338,13 +2346,14 @@ func runAnsibleViaCygwinBash(workingDir string, ansibleArgs []string, timeout ti
 
 	bashCommand := "cd " + bashSingleQuote(cygwinWorkingDir) + " && ansible-playbook " + strings.Join(quotedArgs, " ")
 
-	return runCommandWithStreamingLogsWithEnv(
+	return runCommandWithStreamingLogsWithEnvAndObserver(
 		workingDir,
 		timeout,
 		cygwinBashExecutable,
 		[]string{"-l", "-c", bashCommand},
 		runtimeEnv,
 		logPrefix,
+		onLine,
 	)
 }
 
