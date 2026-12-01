@@ -416,20 +416,50 @@ func survivingHypervVMError(config alchemy_build.VirtualMachineConfig, settings 
 }
 
 // appDataDirEnvAssignment renders the PowerShell assignment that points
-// sailwright at another app data dir, with the path quoted.
+// sailwright at another app data dir, with the path quoted. While a
+// DEV_ALCHEMY_VAGRANT_DIR override is active it also clears the override,
+// which would otherwise keep selecting the current Vagrant state dir.
 func appDataDirEnvAssignment(appDataDir string) string {
-	return "$env:DEV_ALCHEMY_APP_DATA_DIR = " + powershellSingleQuote(appDataDir)
+	assignment := "$env:" + hypervAppDataDirEnvVar + " = " + powershellSingleQuote(appDataDir)
+	if hypervVagrantDirOverride() != "" {
+		return "$env:" + hypervVagrantDirEnvVar + " = $null; " + assignment
+	}
+	return assignment
+}
+
+// vagrantDirEnvAssignment renders the PowerShell assignment that selects a
+// custom Vagrant state root, with the path quoted.
+func vagrantDirEnvAssignment(vagrantDir string) string {
+	return "$env:" + hypervVagrantDirEnvVar + " = " + powershellSingleQuote(vagrantDir)
+}
+
+func hypervVagrantDirOverride() string {
+	return strings.TrimSpace(os.Getenv(hypervVagrantDirEnvVar))
+}
+
+const (
+	hypervAppDataDirEnvVar = "DEV_ALCHEMY_APP_DATA_DIR"
+	hypervVagrantDirEnvVar = "DEV_ALCHEMY_VAGRANT_DIR"
+)
+
+// overrideNote explains why a retry command clears DEV_ALCHEMY_VAGRANT_DIR.
+func overrideNote() string {
+	if override := hypervVagrantDirOverride(); override != "" {
+		return fmt.Sprintf(" (%s is set to %s here and would keep selecting this Vagrant state dir, so the command clears it)", hypervVagrantDirEnvVar, override)
+	}
+	return ""
 }
 
 func hypervVMOwnershipError(config alchemy_build.VirtualMachineConfig, settings hypervVagrantDeploySettings, survivedDestroy bool) error {
 	vmName := alchemy_build.InstanceName(config)
+	quotedVMName := powershellSingleQuote(vmName)
 	dirs := alchemy_build.GetDirectoriesInstance()
 	expectedDotfile := hypervVagrantDotfilePath(vmName)
 	args := startCommandArguments(config)
 	var msg string
 	if survivedDestroy {
 		msg = fmt.Sprintf(
-			"Hyper-V VM %q still exists in Hyper-V after vagrant destroy finished (app data dir %s, Vagrant state in %s). ",
+			"Hyper-V VM %q still exists in Hyper-V after vagrant destroy finished (app data dir %s, Vagrant state in %s); sailwright did not remove the VM or its box. ",
 			vmName, dirs.AppDataDir, expectedDotfile,
 		)
 	} else {
@@ -440,9 +470,9 @@ func hypervVMOwnershipError(config alchemy_build.VirtualMachineConfig, settings 
 	}
 
 	ownerDotfile, ownerAppData := "", ""
-	paths, err := hypervVMFilePathsLookup(settings.VagrantDir, vmName)
-	if err != nil {
-		log.Printf("could not look up the files of Hyper-V VM %q to find the app data dir that owns it: %v", vmName, err)
+	paths, lookupErr := hypervVMFilePathsLookup(settings.VagrantDir, vmName)
+	if lookupErr != nil {
+		log.Printf("could not look up the files of Hyper-V VM %q to find the app data dir that owns it: %v", vmName, lookupErr)
 	} else {
 		ownerDotfile, ownerAppData = hypervVMOwnerFromPaths(paths, vmName)
 	}
@@ -450,35 +480,53 @@ func hypervVMOwnershipError(config alchemy_build.VirtualMachineConfig, settings 
 	if ownedHere {
 		ownerDotfile, ownerAppData = "", ""
 	}
+	inspect := fmt.Sprintf("`Get-VMHardDiskDrive -VMName %s` and `(Get-VM -Name %s).ConfigurationLocation`", quotedVMName, quotedVMName)
 
 	switch {
 	case ownerAppData != "":
 		msg += fmt.Sprintf(
-			"Its files are in %s, so it belongs to app data dir %s. Destroy it there: in PowerShell run `%s; sailwright destroy %s`",
-			ownerDotfile, ownerAppData, appDataDirEnvAssignment(ownerAppData), args,
+			"Its files are in %s, so it belongs to app data dir %s. Destroy it there: in PowerShell run `%s; sailwright destroy %s`%s",
+			ownerDotfile, ownerAppData, appDataDirEnvAssignment(ownerAppData), args, overrideNote(),
 		)
 	case ownerDotfile != "":
+		vagrantRoot := pathPrefixThrough(ownerDotfile, max(strings.LastIndexAny(ownerDotfile, `\/`), 0))
 		msg += fmt.Sprintf(
-			"Its Vagrant files are in %s, which belongs to another app data dir. Destroy it with the DEV_ALCHEMY_APP_DATA_DIR (or DEV_ALCHEMY_VAGRANT_DIR) that created it and run `sailwright destroy %s`",
-			ownerDotfile, args,
+			"Its Vagrant files are in %s, under the Vagrant state dir %s, which this run does not use. "+
+				"Destroy it with that Vagrant state dir: in PowerShell run `%s; sailwright destroy %s` "+
+				"(also set %s to the app data dir that created it, if that differs from %s)",
+			ownerDotfile, vagrantRoot, vagrantDirEnvAssignment(vagrantRoot), args, hypervAppDataDirEnvVar, dirs.AppDataDir,
 		)
-	case survivedDestroy:
+	case ownedHere && survivedDestroy:
 		msg += fmt.Sprintf(
-			"This app data dir manages the VM, but it survived vagrant destroy; see the Vagrant output above. "+
-				"Run `sailwright destroy %s` again or remove the VM manually in Hyper-V (`Remove-VM -Name '%s' -Force`)",
-			args, vmName,
+			"This app data dir manages the VM (its files are under %s), but it survived vagrant destroy; see the Vagrant output above. "+
+				"Run `sailwright destroy %s` again or remove the VM manually in Hyper-V (`Remove-VM -Name %s -Force`)",
+			expectedDotfile, args, quotedVMName,
 		)
 	case ownedHere:
 		msg += fmt.Sprintf(
 			"Its files are already under %s, but Vagrant has no machine id for it (for example after an interrupted `vagrant up`). "+
-				"Remove the VM manually in Hyper-V (`Remove-VM -Name '%s' -Force`, then delete its files), then run `sailwright destroy %s` again",
-			expectedDotfile, vmName, args,
+				"Remove the VM manually in Hyper-V (`Remove-VM -Name %s -Force`, then delete its files), then run `sailwright destroy %s` again",
+			expectedDotfile, quotedVMName, args,
+		)
+	case survivedDestroy:
+		reason := "its files are not in a Vagrant state dir layout sailwright recognizes"
+		if lookupErr != nil {
+			reason = fmt.Sprintf("looking up its files failed: %v", lookupErr)
+		}
+		msg += fmt.Sprintf(
+			"sailwright could not determine which app data dir owns it (%s). Inspect it before removing anything: in PowerShell run %s. "+
+				"If its files are under %s, this app data dir manages it and it survived vagrant destroy; see the Vagrant output above and run `sailwright destroy %s` again. "+
+				"If they are under <app data dir>\\.vagrant\\%s, run `%s; sailwright destroy %s` instead%s; "+
+				"if they are under another <Vagrant state dir>\\%s, run `%s; sailwright destroy %s`",
+			reason, inspect, expectedDotfile, args,
+			vmName, appDataDirEnvAssignment("<app data dir>"), args, overrideNote(),
+			vmName, vagrantDirEnvAssignment("<Vagrant state dir>"), args,
 		)
 	default:
 		msg += fmt.Sprintf(
 			"It probably belongs to another app data dir, for example the sailwright-gateway one (%%LOCALAPPDATA%%\\sailwright-gateway\\app). "+
-				"Find it with `Get-VMHardDiskDrive -VMName '%s'` (the path contains <app data dir>\\.vagrant\\%s), then in PowerShell run `%s; sailwright destroy %s`",
-			vmName, vmName, appDataDirEnvAssignment("<app data dir>"), args,
+				"Find it with `Get-VMHardDiskDrive -VMName %s` (the path contains <app data dir>\\.vagrant\\%s), then in PowerShell run `%s; sailwright destroy %s`%s",
+			quotedVMName, vmName, appDataDirEnvAssignment("<app data dir>"), args, overrideNote(),
 		)
 	}
 	return errors.New(msg)

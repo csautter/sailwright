@@ -90,7 +90,14 @@ created them; `sailwright-gateway` uses its own app data dir. When `destroy`
 finds a default Hyper-V VM that has no Vagrant machine in the current app data
 dir, it fails without removing the VM or its box and names the owning app data
 dir when Hyper-V reveals it. Run `destroy` again with
-`DEV_ALCHEMY_APP_DATA_DIR` set to that directory.
+`DEV_ALCHEMY_APP_DATA_DIR` set to that directory, and clear
+`DEV_ALCHEMY_VAGRANT_DIR` if it is set; when the VM's Vagrant state is in a
+custom Vagrant directory, set `DEV_ALCHEMY_VAGRANT_DIR` to that directory
+instead. `destroy` also refuses a default VM whose Hyper-V id differs from the
+machine id recorded in the local Vagrant state, and fails without removing the
+box when it cannot confirm that the VM is gone afterwards. If it cannot tell
+which app data dir owns a VM, inspect the VM's files with
+`Get-VMHardDiskDrive` before removing anything.
 
 ## Standalone runtime assets
 
