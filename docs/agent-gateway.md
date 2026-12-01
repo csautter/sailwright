@@ -405,7 +405,7 @@ screen_stuck_after: 15m            # hint when console and output stay unchanged
 | `vm_build`, `vm_create`, `vm_start`, `vm_stop`, `vm_destroy` | safe | the matching command for one listed target |
 | `vm_provision` | safe | `provision <vm>` with an embedded playbook, `--check`, `--verbosity` |
 | `artifact_pull` | safe | `pull <ref> --yes --no-docker-credentials` for allowlisted references |
-| `provision_local` | approval | `provision local --yes [--check]` on this host |
+| `provision_local` | approval | `provision local --yes [--check] [--no-ask-become-pass]` on this host |
 | `workspace_register` | approval | add an [agent workspace](#agent-workspaces) after a probe-file check |
 | `install` | approval | `install [--with-go] [--virtualbox] [--hyperv] [--vagrant]` |
 | `run_cli` | safe or approval | any command line; safe if it parses into the safe set |
@@ -516,8 +516,9 @@ Type "approve 3f2a9c1d" or "deny 3f2a9c1d" and press Enter.
   plain `approve` a non-root run stops before Ansible starts unless the job
   supplies a password (`-- --become-password-file <path>`,
   `ANSIBLE_BECOME_PASSWORD_FILE`, `ANSIBLE_BECOME_PASS` or `ANSIBLE_SUDO_PASS`)
-  or the request passes `--no-ask-become-pass`, which states that no task
-  needs the password. See
+  or the request passes `--no-ask-become-pass` (`provision_local` with
+  `"no_ask_become_pass": true`, or the flag in `run_cli`), which states that
+  no task needs the password. The request still needs approval. See
   [local provisioning](local-provisioning.md#sudo-password-on-macos-and-linux).
   Requests that pass `--ask-become-pass` (`-K`) are refused, because jobs
   have no terminal to prompt on; use `approve-sudo` instead. When the request sets

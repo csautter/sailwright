@@ -160,7 +160,10 @@ type pullInput struct {
 type provisionLocalInput struct {
 	Check    bool   `json:"check,omitempty" jsonschema:"run in check mode (still runs Ansible on the host)"`
 	Playbook string `json:"playbook,omitempty" jsonschema:"name of an embedded playbook; empty uses the default"`
-	Reason   string `json:"reason,omitempty" jsonschema:"why this is needed; shown to the human approver"`
+	// NoAskBecomePass passes --no-ask-become-pass: the run does not ask for the
+	// sudo password. Approval is still required.
+	NoAskBecomePass bool   `json:"no_ask_become_pass,omitempty" jsonschema:"pass --no-ask-become-pass when no task needs the sudo password (non-root runs otherwise stop without approve-sudo or a supplied password)"`
+	Reason          string `json:"reason,omitempty" jsonschema:"why this is needed; shown to the human approver"`
 }
 
 type installInput struct {
@@ -332,6 +335,9 @@ func (g *Gateway) toolProvisionLocal(_ context.Context, req *mcp.CallToolRequest
 			return nil, JobView{}, fmt.Errorf("playbook %q is not an embedded playbook (available: %s)", in.Playbook, strings.Join(grammar.Playbooks, ", "))
 		}
 		argv = append(argv, "--playbook", embeddedPlaybookPath(grammar.PlaybookDir, in.Playbook))
+	}
+	if in.NoAskBecomePass {
+		argv = append(argv, "--no-ask-become-pass")
 	}
 	return g.submitApproval("provision_local", argv, g.dirs.Work, nil, "local provisioning runs Ansible against this host", in.Reason, becomeSupported(argv), req, structParams(in))
 }

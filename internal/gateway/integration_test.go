@@ -566,6 +566,38 @@ func TestGatewayPassesSudoPasswordOnlyToTheApprovedJob(t *testing.T) {
 	}
 }
 
+// TestGatewayProvisionLocalNoAskBecomePass: the typed request can opt out of the
+// sudo password prompt; it still needs approval.
+func TestGatewayProvisionLocalNoAskBecomePass(t *testing.T) {
+	h := gatewaytest.Start(t, gatewaytest.Options{Approvals: true})
+	session := h.Connect(t)
+
+	var view gateway.JobView
+	mustCall(t, session, "provision_local", map[string]any{"check": true, "no_ask_become_pass": true}, &view)
+	if view.State != gateway.JobPendingApproval {
+		t.Fatalf("expected pending approval, got %+v", view)
+	}
+	h.Approve(t, view.ID)
+	waitJob(t, session, view.ID)
+	mustCall(t, session, "provision_local", map[string]any{"check": true}, &view)
+	h.Approve(t, view.ID)
+	waitJob(t, session, view.ID)
+
+	var executed [][]string
+	for _, inv := range h.Invocations(t) {
+		if inv.Argv[0] == "provision" && len(inv.Argv) > 1 && inv.Argv[1] == "local" {
+			executed = append(executed, inv.Argv)
+		}
+	}
+	want := [][]string{
+		{"provision", "local", "--yes", "--check", "--no-ask-become-pass"},
+		{"provision", "local", "--yes", "--check"},
+	}
+	if !reflect.DeepEqual(executed, want) {
+		t.Fatalf("approved argv %q, want %q", executed, want)
+	}
+}
+
 // TestJobsRunWithoutTheGatewayTerminal makes sure a job cannot reach the terminal the
 // operator types approvals and sudo passwords into.
 func TestJobsRunWithoutTheGatewayTerminal(t *testing.T) {

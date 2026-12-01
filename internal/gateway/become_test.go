@@ -145,7 +145,7 @@ func TestApprovalPromptShowsBecomeWarning(t *testing.T) {
 		t.Fatalf("the prompt must offer approve-sudo with the warning:\n%s", out.String())
 	}
 	if !strings.Contains(out.String(), `plain "approve" stops before Ansible starts unless the job runs as root,`) ||
-		!strings.Contains(out.String(), "supplies a password or passes --no-ask-become-pass") {
+		!strings.Contains(out.String(), "supplies a password or its command shows --no-ask-become-pass") {
 		t.Fatalf("the prompt must explain the early stop of a plain approve:\n%s", out.String())
 	}
 	if _, err := io.WriteString(writer, "deny job1\n"); err != nil {
