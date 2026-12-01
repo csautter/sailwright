@@ -97,7 +97,12 @@ instead. `destroy` also refuses a default VM whose Hyper-V id differs from the
 machine id recorded in the local Vagrant state, and fails without removing the
 box when it cannot confirm that the VM is gone afterwards. If it cannot tell
 which app data dir owns a VM, inspect the VM's files with
-`Get-VMHardDiskDrive` before removing anything.
+`Get-VMHardDiskDrive` before removing anything: files under
+`<app data dir>\.vagrant\<vm>` call for `DEV_ALCHEMY_APP_DATA_DIR`, files
+under a custom Vagrant state root for `DEV_ALCHEMY_VAGRANT_DIR`. When several
+Hyper-V VMs share the name, `destroy` changes nothing and lists their ids for
+inspection with `Get-VM -Id`. A relative `DEV_ALCHEMY_VAGRANT_DIR` is resolved
+the way Vagrant resolves it, against the deployment's Vagrantfile directory.
 
 ## Standalone runtime assets
 

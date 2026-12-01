@@ -1,9 +1,12 @@
 package deploy
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	build "github.com/csautter/dev-alchemy/pkg/build"
@@ -18,6 +21,52 @@ func hasHypervVagrantInstanceState(vm build.VirtualMachineConfig) bool {
 // records the id of the VM it manages for the instance.
 func hypervVagrantInstanceIDPath(vm build.VirtualMachineConfig) string {
 	return filepath.Join(hypervVagrantDotfilePath(build.InstanceName(vm)), "machines", "default", "hyperv", "id")
+}
+
+// hypervEffectiveDotfilePath resolves a Vagrant dotfile directory the way
+// Vagrant does: an absolute path stays as is, a relative one is taken
+// relative to the Vagrantfile root (the directory vagrant runs in).
+func hypervEffectiveDotfilePath(vagrantfileRoot string, dotfile string) (string, error) {
+	if !filepath.IsAbs(dotfile) {
+		dotfile = filepath.Join(vagrantfileRoot, dotfile)
+	}
+	abs, err := filepath.Abs(dotfile)
+	if err != nil {
+		return "", fmt.Errorf("resolve Vagrant state dir %s: %w", dotfile, err)
+	}
+	return abs, nil
+}
+
+// hypervDotfileInstanceIDPath is the Hyper-V machine id file inside a Vagrant
+// dotfile directory.
+func hypervDotfileInstanceIDPath(dotfile string) string {
+	return filepath.Join(dotfile, "machines", "default", "hyperv", "id")
+}
+
+// hypervEnvWithEntry returns a copy of env with key set to value.
+func hypervEnvWithEntry(env []string, key string, value string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, key+"=") {
+			out = append(out, entry)
+		}
+	}
+	return append(out, key+"="+value)
+}
+
+// hypervDestroyInstanceStateExists reports whether the Vagrant machine id file
+// exists. Unlike hasHypervVagrantInstanceState it fails when the file cannot
+// be inspected, so that failure is not mistaken for missing state.
+func hypervDestroyInstanceStateExists(idPath string) (bool, error) {
+	_, err := hypervDestroyStateStat(idPath)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	default:
+		return false, fmt.Errorf("could not inspect the local Vagrant state %s (%w); sailwright did not run vagrant destroy and did not remove the VM or its box", idPath, err)
+	}
 }
 
 // Named VMs discovered from another app-data directory must not be recreated by

@@ -484,6 +484,7 @@ func stubHypervStopDependencies(t *testing.T) func() {
 	originalBoxInstalled := hypervVagrantBoxInstalledChecker
 	originalFilePaths := hypervVMFilePathsLookup
 	originalDestroyProbe := hypervDestroyVMIDsProbe
+	originalStateStat := hypervDestroyStateStat
 	originalTimeout := hypervVagrantStopSettleTimeout
 	originalPoll := hypervVagrantStopPollInterval
 	dirs := alchemy_build.GetDirectoriesInstance()
@@ -501,6 +502,7 @@ func stubHypervStopDependencies(t *testing.T) func() {
 		hypervVagrantBoxInstalledChecker = originalBoxInstalled
 		hypervVMFilePathsLookup = originalFilePaths
 		hypervDestroyVMIDsProbe = originalDestroyProbe
+		hypervDestroyStateStat = originalStateStat
 		hypervVagrantStopSettleTimeout = originalTimeout
 		hypervVagrantStopPollInterval = originalPoll
 		dirs.ProjectDir = originalProjectDir
