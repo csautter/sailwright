@@ -100,9 +100,13 @@ which app data dir owns a VM, inspect the VM's files with
 `Get-VMHardDiskDrive` before removing anything: files under
 `<app data dir>\.vagrant\<vm>` call for `DEV_ALCHEMY_APP_DATA_DIR`, files
 under a custom Vagrant state root for `DEV_ALCHEMY_VAGRANT_DIR`. When several
-Hyper-V VMs share the name, `destroy` changes nothing and lists their ids for
-inspection with `Get-VM -Id`. A relative `DEV_ALCHEMY_VAGRANT_DIR` is resolved
-the way Vagrant resolves it, against the deployment's Vagrantfile directory.
+Hyper-V VMs share the name before `destroy` starts, it refuses for default and
+named instances before changing anything and lists their ids for inspection
+with `Get-VM -Id`. If several remain after `vagrant destroy`, it fails with
+the same list and does not remove the box. `destroy` requires an absolute
+Vagrant state dir: a relative, root-relative (`\VMs`) or drive-relative
+(`C:VMs`) `DEV_ALCHEMY_VAGRANT_DIR` is refused before any action; set it to
+the same absolute path for `create` and `destroy`.
 
 ## Standalone runtime assets
 
