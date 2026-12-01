@@ -119,6 +119,8 @@ of the explicit settings above.
 
 While `ANSIBLE_BECOME_PASS` or `ANSIBLE_SUDO_PASS` is set, Sailwright does not
 log the output of the commands it runs; the log shows a short notice instead.
+The output stays visible when stderr is a terminal, but is not written to log
+files, redirected streams or gateway job logs.
 In logged command lines, values of these variables with at least four
 characters are masked.
 

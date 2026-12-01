@@ -2,6 +2,7 @@ package provision
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"reflect"
@@ -62,6 +63,114 @@ func clearCredentialEnv(t *testing.T) {
 	}
 }
 
+// setSuppressedOutputTerminal replaces the terminal that shows unlogged child
+// output for one test; nil means stderr is not a terminal.
+func setSuppressedOutputTerminal(t *testing.T, writer io.Writer) {
+	t.Helper()
+	previous := suppressedOutputTerminal
+	suppressedOutputTerminal = func() io.Writer { return writer }
+	t.Cleanup(func() { suppressedOutputTerminal = previous })
+}
+
+// syncBuffer is a strings.Builder that is safe for the two stream goroutines.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestRunCommandWithStreamingLogsShowsSuppressedOutputOnTerminal: while a sudo
+// password variable is set, a terminal on stderr still shows every child line
+// (with the truncation suffix), and the log gets only the notice and the
+// masked command summary.
+func TestRunCommandWithStreamingLogsShowsSuppressedOutputOnTerminal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh is not available on windows")
+	}
+	clearCredentialEnv(t)
+	t.Setenv("ANSIBLE_BECOME_PASS", "synthetic-become-41")
+	var terminal syncBuffer
+	setSuppressedOutputTerminal(t, &terminal)
+
+	var logOutput strings.Builder
+	log.SetOutput(&logOutput)
+	defer log.SetOutput(os.Stderr)
+
+	script := fmt.Sprintf(`m=marker; echo preview-$m; echo failure-$m 1>&2; head -c %d /dev/zero | tr '\000' x; echo`, scannerMaxBufferSize+10)
+	err := runCommandWithStreamingLogsWithEnv(t.TempDir(), 30*time.Second, "sh",
+		[]string{"-c", script, "sh", "synthetic-become-41"}, nil, "[p]")
+	if err != nil {
+		t.Fatalf("expected command to succeed, got %v", err)
+	}
+
+	shown := terminal.String()
+	for _, want := range []string{"preview-marker\n", "failure-marker\n", strings.Repeat("x", scannerMaxBufferSize) + " [line truncated]\n"} {
+		if !strings.Contains(shown, want) {
+			t.Fatalf("expected the terminal to show %.40q, got %d bytes", want, len(shown))
+		}
+	}
+	logged := logOutput.String()
+	lines := strings.Split(strings.TrimSpace(logged), "\n")
+	if len(lines) != 2 ||
+		!strings.Contains(lines[0], "[p] output of this command is not logged because a sudo password variable") ||
+		!strings.Contains(lines[1], "Command finished successfully: sh [-c") ||
+		!strings.Contains(lines[1], "***REDACTED***") ||
+		strings.Contains(logged, "-marker") || strings.Contains(logged, "synthetic-become-41") {
+		t.Fatalf("expected only the notice and the masked summary in the log, got:\n%.500s", logged)
+	}
+}
+
+// TestRunCommandWithStreamingLogsShowsNothingWithoutTerminal: when stderr is
+// redirected (a file, a pipe or a gateway job log), suppressed output is not
+// written anywhere.
+func TestRunCommandWithStreamingLogsShowsNothingWithoutTerminal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh is not available on windows")
+	}
+	clearCredentialEnv(t)
+	t.Setenv("ANSIBLE_SUDO_PASS", "synthetic-sudo-42")
+
+	redirected, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = redirected.Close() }()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Close(); _ = writer.Close() }()
+	if terminalWriter(writer) != nil || terminalWriter(nil) != nil {
+		t.Fatal("a pipe is not a terminal")
+	}
+	setSuppressedOutputTerminal(t, terminalWriter(redirected))
+
+	var logOutput strings.Builder
+	log.SetOutput(&logOutput)
+	defer log.SetOutput(os.Stderr)
+
+	if err := runCommandWithStreamingLogs(t.TempDir(), 30*time.Second, "sh", []string{"-c", "m=marker; echo preview-$m; echo failure-$m 1>&2"}, "[p]"); err != nil {
+		t.Fatalf("expected command to succeed, got %v", err)
+	}
+	if info, err := redirected.Stat(); err != nil || info.Size() != 0 {
+		t.Fatalf("expected nothing written to a redirected stderr, got %v, %v", info, err)
+	}
+	if strings.Contains(logOutput.String(), "-marker") {
+		t.Fatalf("log output contains child output:\n%s", logOutput.String())
+	}
+}
+
 // TestRunCommandWithStreamingLogsSuppressesOutputWithCredentialEnv: a child
 // that echoes a sudo password variable (as Ansible does with ANSIBLE_DEBUG=1)
 // must not leak any part of it into the logs, whether the value is short,
@@ -85,6 +194,7 @@ func TestRunCommandWithStreamingLogsSuppressesOutputWithCredentialEnv(t *testing
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			clearCredentialEnv(t)
+			setSuppressedOutputTerminal(t, nil)
 			var extraEnv []string
 			if tc.viaExtraEnv {
 				extraEnv = []string{tc.variable + "=" + tc.value}
@@ -148,6 +258,8 @@ func TestRunCommandWithStreamingLogsLogsOutputWithoutCredentialEnv(t *testing.T)
 	}
 	clearCredentialEnv(t)
 	t.Setenv("ANSIBLE_BECOME_PASSWORD_FILE", "/synthetic/become-file")
+	var terminal syncBuffer
+	setSuppressedOutputTerminal(t, &terminal)
 
 	var logOutput strings.Builder
 	log.SetOutput(&logOutput)
@@ -166,6 +278,9 @@ func TestRunCommandWithStreamingLogsLogsOutputWithoutCredentialEnv(t *testing.T)
 	}
 	if strings.Contains(logged, "not logged") {
 		t.Fatalf("unexpected notice:\n%s", logged)
+	}
+	if shown := terminal.String(); shown != "" {
+		t.Fatalf("logged output must not also be written to the terminal, got %q", shown)
 	}
 }
 
