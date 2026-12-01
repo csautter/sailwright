@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"strings"
 )
 
 // isRootUser reports whether Sailwright runs as root. Tests replace it.
@@ -40,16 +39,16 @@ const sudoPasswordOptionsHint = "pass `-- --become-password-file <path>` or set 
 // resolveLocalBecomePassword decides by mode, not by predicting what the play
 // does: an explicit -K, root, a supplied password or --no-ask-become-pass decide
 // first; otherwise a non-root run asks in a terminal and stops without one.
-// Ansible args after -- are only checked for the exact tokens -K,
-// --ask-become-pass, --become-password-file and --become-pass-file.
+// Ansible args after -- are only checked for the whole tokens -K,
+// --ask-become-pass, --become-password-file and --become-pass-file; any other
+// spelling (such as --become-pass-file=<path>) is ordinary passthrough.
 func resolveLocalBecomePassword(in becomeDecisionInput) (becomeDecision, error) {
 	tokenAsks, tokenFile := false, false
 	for _, arg := range in.extraArgs {
-		name, _, _ := strings.Cut(arg, "=")
-		switch {
-		case arg == "-K" || arg == "--ask-become-pass":
+		switch arg {
+		case "-K", "--ask-become-pass":
 			tokenAsks = true
-		case name == "--become-password-file" || name == "--become-pass-file":
+		case "--become-password-file", "--become-pass-file":
 			tokenFile = true
 		}
 	}

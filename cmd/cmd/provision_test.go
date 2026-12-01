@@ -739,9 +739,11 @@ func linuxLocalProvisionVirtualMachine() (alchemy_build.VirtualMachineConfig, bo
 	}, true
 }
 
-// restoreAskBecomePassState resets the globals the --ask-become-pass tests change.
+// restoreAskBecomePassState resets the globals the --ask-become-pass tests change
+// and clears inherited sudo credential variables.
 func restoreAskBecomePassState(t *testing.T) {
 	t.Helper()
+	isolateAnsibleBecomeEnv(t)
 	previousAskBecomePass, previousNoAskBecomePass := askBecomePass, noAskBecomePass
 	previousCurrentHostLocalProvisionVirtualMachineFunc := currentHostLocalProvisionVirtualMachineFunc
 	previousRunProvisionFunc := runProvisionFunc
@@ -794,12 +796,18 @@ func TestProvisionCommandPassesAskBecomePassForLocalLinux(t *testing.T) {
 func TestProvisionCommandRejectsAskBecomePassWithBecomePasswordFile(t *testing.T) {
 	for _, passthrough := range [][]string{
 		{"--become-password-file", "/tmp/pw"},
-		{"--become-password-file=/tmp/pw"},
 		{"--diff", "--become-pass-file", "/tmp/pw"},
 	} {
 		_, err := executeLocalLinuxProvision(t, append([]string{"local", "-K", "--"}, passthrough...)...)
 		if err == nil || !strings.Contains(err.Error(), "cannot be combined with --become-password-file") {
 			t.Fatalf("expected conflict error for passthrough %q, got: %v", passthrough, err)
+		}
+	}
+	// Inline spellings are ordinary passthrough: no conflict, -K still asks.
+	for _, inline := range []string{"--become-password-file=/tmp/pw", "--become-pass-file=/tmp/pw"} {
+		options, err := executeLocalLinuxProvision(t, "local", "-K", "--", inline)
+		if err != nil || !options.AskBecomePass || !reflect.DeepEqual(options.ExtraArgs, []string{inline}) {
+			t.Fatalf("expected %q to pass through unchanged without a conflict, got: %+v, %v", inline, options, err)
 		}
 	}
 }

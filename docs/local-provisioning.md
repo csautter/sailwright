@@ -88,7 +88,7 @@ mode before Ansible starts and prints the reason as one line on stderr:
    itself and Sailwright adds nothing.
 2. Running as root: no password.
 3. A supplied password: `-- --become-password-file <path>` (or
-   `--become-pass-file`), or a non-empty `ANSIBLE_BECOME_PASSWORD_FILE`,
+   `--become-pass-file <path>`, each as a separate argument), or a non-empty `ANSIBLE_BECOME_PASSWORD_FILE`,
    `ANSIBLE_BECOME_PASS` or `ANSIBLE_SUDO_PASS`. Sailwright does not ask.
 4. `--no-ask-become-pass`: Sailwright does not ask. You make sure no task
    needs the password.
@@ -108,15 +108,18 @@ A prompt (cases 1 and 5) needs an interactive terminal: stdin must be a
 terminal and the process must have a controlling terminal (`/dev/tty`), where
 Ansible prompts. Without one, the run stops before Ansible starts and names the
 options of cases 3 and 4. `-K` cannot be combined with a password file or with
-`--no-ask-become-pass`. Of the arguments after `--`, Sailwright only checks the
-exact tokens `-K`, `--ask-become-pass`, `--become-password-file` and
-`--become-pass-file`; other spellings, such as `-vK`, are your responsibility.
+`--no-ask-become-pass`. Of the arguments after `--`, Sailwright only checks for
+the whole tokens `-K`, `--ask-become-pass`, `--become-password-file` and
+`--become-pass-file`; other spellings, such as `-vK` or
+`--become-password-file=<path>`, are passed to Ansible unchanged and are your
+responsibility.
 If you set `become_password_file` in `ansible.cfg`, also pass the path with one
 of the explicit settings above.
 
 Sailwright redacts the values of `ANSIBLE_BECOME_PASS` and `ANSIBLE_SUDO_PASS`
-from the Ansible output and command lines it logs. Values shorter than four
-characters are not redacted.
+from the Ansible output and command lines it logs, including each line of a
+multiline value. Values and lines shorter than four characters are not
+redacted.
 
 On macOS, the Java role installs Temurin JDKs from Adoptium's `.pkg`
 installers through `become` rather than Homebrew casks, because casks run their

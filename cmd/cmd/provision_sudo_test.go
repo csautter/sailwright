@@ -63,8 +63,6 @@ func TestResolveLocalBecomePassword(t *testing.T) {
 		{name: "root with other args", args: []string{"--diff"}, root: true},
 		{name: "password file token", args: []string{"--become-password-file", "/p"}},
 		{name: "pass file token", args: []string{"--become-pass-file", "/p"}},
-		{name: "password file inline", args: []string{"--become-password-file=/p"}},
-		{name: "pass file inline", args: []string{"--become-pass-file=/p"}},
 		{name: "password file env", env: "ANSIBLE_BECOME_PASSWORD_FILE"},
 		{name: "become pass env", env: "ANSIBLE_BECOME_PASS"},
 		{name: "sudo pass env", env: "ANSIBLE_SUDO_PASS"},
@@ -75,7 +73,9 @@ func TestResolveLocalBecomePassword(t *testing.T) {
 		{name: "--ask-become-pass token", args: []string{"--diff", "--ask-become-pass"}, wantNoTTYErr: noTerminal},
 		{name: "-K on both sides is passed once", args: []string{"-K"}, ask: true, wantNoTTYErr: noTerminal},
 		{name: "-K with password file token", args: []string{"--become-password-file", "/p"}, ask: true, wantErr: []string{"use one of them"}},
-		{name: "-K token with password file token", args: []string{"-K", "--become-pass-file=/p"}, wantErr: []string{"use one of them"}},
+		{name: "-K token with password file token", args: []string{"-K", "--become-pass-file", "/p"}, wantErr: []string{"use one of them"}},
+		// An inline spelling is ordinary passthrough, not one of the four tokens.
+		{name: "-K token with inline password file", args: []string{"-K", "--become-pass-file=/p"}, wantNoTTYErr: noTerminal},
 		{name: "-K with password file env", ask: true, env: "ANSIBLE_BECOME_PASSWORD_FILE", wantErr: []string{"use one of them"}},
 		{name: "opt-out with -K", ask: true, noAsk: true, wantErr: []string{"--no-ask-become-pass cannot be combined"}},
 		{name: "opt-out with -K token", args: []string{"-K"}, noAsk: true, wantErr: []string{"--no-ask-become-pass cannot be combined"}},
@@ -84,6 +84,8 @@ func TestResolveLocalBecomePassword(t *testing.T) {
 		{name: "short cluster is not parsed", args: []string{"-vK"}, wantAsk: true, wantNoTTYErr: missing},
 		{name: "abbreviation is not parsed", args: []string{"--ask-become"}, wantAsk: true, wantNoTTYErr: missing},
 		{name: "inspection mode is not parsed", args: []string{"--list-tasks"}, wantAsk: true, wantNoTTYErr: missing},
+		{name: "inline password file is not parsed", args: []string{"--become-password-file=/p"}, wantAsk: true, wantNoTTYErr: missing},
+		{name: "inline pass file is not parsed", args: []string{"--become-pass-file=/p"}, wantAsk: true, wantNoTTYErr: missing},
 	}
 	for _, tt := range tests {
 		for _, interactive := range []bool{true, false} {
