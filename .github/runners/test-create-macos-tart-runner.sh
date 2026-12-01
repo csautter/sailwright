@@ -93,13 +93,11 @@ set -euo pipefail
 
 log_dir="${TEST_LOG_DIR:?TEST_LOG_DIR is required}"
 mkdir -p "${log_dir}"
-{
-	printf 'gh'
-	for arg in "$@"; do
-		printf '\t%s' "$arg"
-	done
-	printf '\n'
-} >>"${log_dir}/gh.log"
+line='gh'
+for arg in "$@"; do
+	line+=$'\t'"${arg}"
+done
+printf '%s\n' "${line}" >>"${log_dir}/gh.log"
 
 if [[ "${1:-}" != "api" ]]; then
 	printf 'fake gh only supports gh api\n' >&2
@@ -228,13 +226,11 @@ set -euo pipefail
 
 log_dir="${TEST_LOG_DIR:?TEST_LOG_DIR is required}"
 mkdir -p "${log_dir}"
-{
-	printf 'tart'
-	for arg in "$@"; do
-		printf '\t%s' "$arg"
-	done
-	printf '\n'
-} >>"${log_dir}/tart.log"
+line='tart'
+for arg in "$@"; do
+	line+=$'\t'"${arg}"
+done
+printf '%s\n' "${line}" >>"${log_dir}/tart.log"
 
 case "${1:-}" in
 	list)
@@ -270,13 +266,11 @@ set -euo pipefail
 
 log_dir="${TEST_LOG_DIR:?TEST_LOG_DIR is required}"
 mkdir -p "${log_dir}"
-{
-	printf 'sshpass'
-	for arg in "$@"; do
-		printf '\t%s' "$arg"
-	done
-	printf '\n'
-} >>"${log_dir}/sshpass.log"
+line='sshpass'
+for arg in "$@"; do
+	line+=$'\t'"${arg}"
+done
+printf '%s\n' "${line}" >>"${log_dir}/sshpass.log"
 
 args=" $* "
 if [[ "$args" == *" /bin/bash -s"* ]]; then
@@ -369,13 +363,11 @@ set -euo pipefail
 log_dir="${TEST_LOG_DIR:-}"
 if [[ -n "$log_dir" ]]; then
 	mkdir -p "$log_dir"
-	{
-		printf 'sleep'
-		for arg in "$@"; do
-			printf '\t%s' "$arg"
-		done
-		printf '\n'
-	} >>"${log_dir}/sleep.log"
+	line='sleep'
+	for arg in "$@"; do
+		line+=$'\t'"${arg}"
+	done
+	printf '%s\n' "${line}" >>"${log_dir}/sleep.log"
 fi
 exit 0
 EOF_SLEEP
