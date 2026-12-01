@@ -409,12 +409,23 @@ func hypervVMOwnerFromPaths(paths []string, vmName string) (dotfile string, appD
 			}
 			dotfile = path[:segments[i].end]
 			if i >= 2 && strings.EqualFold(segments[i-1].name, ".vagrant") {
-				appDataDir = path[:segments[i-2].end]
+				appDataDir = pathPrefixThrough(path, segments[i-2].end)
 			}
 			return dotfile, appDataDir
 		}
 	}
 	return "", ""
+}
+
+// pathPrefixThrough returns path[:end], the directory whose name ends at end.
+// A drive root ("D:") or file system root ("") keeps its separator, since
+// "D:" alone means the drive's current directory.
+func pathPrefixThrough(path string, end int) string {
+	prefix := path[:end]
+	if end < len(path) && (prefix == "" || (len(prefix) == 2 && prefix[1] == ':')) {
+		return path[:end+1]
+	}
+	return prefix
 }
 
 func acquireHypervBoxLock(boxName, operation string, timeout time.Duration) (func(), error) {

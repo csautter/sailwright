@@ -403,6 +403,18 @@ func TestHypervVMOwnerFromPaths(t *testing.T) {
 			wantAppData: `c:\data`,
 		},
 		{
+			name:        "app data dir at a drive root",
+			paths:       []string{`D:\.vagrant\win11-packer\machines\default\hyperv`},
+			wantDotfile: `D:\.vagrant\win11-packer`,
+			wantAppData: `D:\`,
+		},
+		{
+			name:        "app data dir at the file system root",
+			paths:       []string{`/.vagrant/win11-packer/machines/default/hyperv/disk.vhdx`},
+			wantDotfile: `/.vagrant/win11-packer`,
+			wantAppData: `/`,
+		},
+		{
 			name:        "overridden Vagrant directory",
 			paths:       []string{`E:\vagrant-state\win11-packer\machines\default\hyperv\disk.vhdx`},
 			wantDotfile: `E:\vagrant-state\win11-packer`,
