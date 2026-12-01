@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1001,6 +1002,9 @@ func TestWindowsPathFullyAbsolute(t *testing.T) {
 func TestRunHypervVagrantDestroyOnWindows_RefusesNonAbsoluteVagrantDir(t *testing.T) {
 	for _, root := range []string{"state", `\VMs`, `C:VMs`} {
 		t.Run(root, func(t *testing.T) {
+			// Managed directory setup may create the relative root; keep it
+			// out of the package directory.
+			t.Chdir(t.TempDir())
 			restore := stubHypervStopDependencies(t)
 			defer restore()
 			_ = setHypervTestVagrantRoot(t)
@@ -1220,5 +1224,54 @@ func TestRunHypervVagrantDestroyOnWindows_StateInspectionErrorStopsBeforeAnyChan
 		if strings.Contains(msg, unwanted) {
 			t.Errorf("did not expect error to contain %q, got %q", unwanted, msg)
 		}
+	}
+}
+
+func TestCheckHypervDestroyStateDirCreatesNoDirectories(t *testing.T) {
+	work := t.TempDir()
+	t.Chdir(work)
+	if err := os.WriteFile("occupied", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEV_ALCHEMY_APP_DATA_DIR", filepath.Join(t.TempDir(), "app"))
+	named := hypervDestroyTestConfig("windows11", "")
+	named.Name = "dev1"
+	targets := []alchemy_build.VirtualMachineConfig{hypervDestroyTestConfig("windows11", ""), named}
+
+	for _, root := range []string{"state", `\VMs`, `C:VMs`, filepath.Join("occupied", "child")} {
+		t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", root)
+		err := CheckHypervDestroyStateDir(targets)
+		if err == nil || !strings.Contains(err.Error(), "is not an absolute path") ||
+			!strings.Contains(err.Error(), "`$env:DEV_ALCHEMY_VAGRANT_DIR = '<absolute path>'`") ||
+			!strings.Contains(err.Error(), filepath.Join(root, alchemy_build.InstanceName(targets[0]))) {
+			t.Errorf("root %q: expected the absolute-path refusal, got %v", root, err)
+		}
+	}
+	other := targets[0]
+	other.VirtualizationEngine = alchemy_build.VirtualizationEngineQemu
+	if err := CheckHypervDestroyStateDir([]alchemy_build.VirtualMachineConfig{other}); err != nil {
+		t.Errorf("expected non-Hyper-V targets to pass, got %v", err)
+	}
+
+	t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", "")
+	t.Setenv("DEV_ALCHEMY_APP_DATA_DIR", "app")
+	if err := CheckHypervDestroyStateDir(targets); err == nil || !strings.Contains(err.Error(), filepath.Join("app", ".vagrant")) {
+		t.Errorf("expected a relative app data dir to be refused, got %v", err)
+	}
+
+	absolute := filepath.Join(t.TempDir(), "missing", "vagrant")
+	t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", absolute)
+	if err := CheckHypervDestroyStateDir(targets); err != nil {
+		t.Errorf("expected an absolute state dir to pass, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(absolute)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("expected no directory to be created for %q, got %v", absolute, err)
+	}
+	entries, err := os.ReadDir(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "occupied" || entries[0].IsDir() {
+		t.Errorf("expected the working directory to stay untouched, got %v", entries)
 	}
 }

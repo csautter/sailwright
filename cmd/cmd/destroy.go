@@ -13,13 +13,17 @@ var runDestroyFunc = runDestroy
 
 var inspectDestroyTargetExists = alchemy_deploy.DestroyTargetExists
 
+var destroyHostVirtualMachineConfigs = alchemy_build.AvailableVirtualMachineConfigsForCurrentHostOS
+
+var destroyHostOs = alchemy_build.GetCurrentHostOs
+
 func isDestroySupported(vm alchemy_build.VirtualMachineConfig) bool {
 	return alchemy_deploy.SupportsDestroy(vm)
 }
 
 func availableDestroyVirtualMachines() []alchemy_build.VirtualMachineConfig {
 	var supported []alchemy_build.VirtualMachineConfig
-	for _, vm := range alchemy_build.AvailableVirtualMachineConfigsForCurrentHostOS() {
+	for _, vm := range destroyHostVirtualMachineConfigs() {
 		if isDestroySupported(vm) {
 			supported = append(supported, vm)
 		}
@@ -128,6 +132,49 @@ var destroyListCmd = &cobra.Command{
 	},
 }
 
+// destroyStateDirTargets describes the Hyper-V targets a destroy invocation
+// selects. It does not use the VM config table, whose construction
+// initializes the managed directories, and does not discover named
+// instances. Hyper-V is the only engine with destroy support on Windows hosts.
+func destroyStateDirTargets(cmd *cobra.Command, args []string) []alchemy_build.VirtualMachineConfig {
+	if len(args) != 1 || destroyHostOs() != alchemy_build.HostOsWindows {
+		return nil
+	}
+	vm := alchemy_build.VirtualMachineConfig{
+		OS:                   "windows11",
+		Arch:                 "amd64",
+		HostOs:               alchemy_build.HostOsWindows,
+		VirtualizationEngine: alchemy_build.VirtualizationEngineHyperv,
+	}
+	if args[0] != "all" {
+		vm.OS = args[0]
+		// Of the Hyper-V targets only ubuntu has types; TargetType would
+		// build the config table.
+		if vm.OS == "ubuntu" {
+			vm.UbuntuType = osType
+		}
+		vm.Arch = arch
+		vm.Name = commandInstanceName(cmd)
+	}
+	return []alchemy_build.VirtualMachineConfig{vm}
+}
+
+// destroyPersistentPreRun refuses a non-absolute Hyper-V Vagrant state dir
+// before the root hook initializes managed directories, the operation lock
+// runs and named instances are discovered.
+func destroyPersistentPreRun(cmd *cobra.Command, args []string) error {
+	if cmd == destroyCmd {
+		if err := alchemy_deploy.CheckHypervDestroyStateDir(destroyStateDirTargets(cmd, args)); err != nil {
+			cmd.SilenceUsage = true
+			return err
+		}
+	}
+	if rootCmd.PersistentPreRun != nil {
+		rootCmd.PersistentPreRun(cmd, args)
+	}
+	return nil
+}
+
 func runDestroy(vm alchemy_build.VirtualMachineConfig) error {
 	if err := alchemy_deploy.RunDestroy(vm); err != nil {
 		return err
@@ -137,6 +184,7 @@ func runDestroy(vm alchemy_build.VirtualMachineConfig) error {
 
 func init() {
 	rootCmd.AddCommand(destroyCmd)
+	destroyCmd.PersistentPreRunE = destroyPersistentPreRun
 	addInstanceFlag(destroyCmd)
 	destroyCmd.Flags().Bool("all-instances", false, "Include named instances when stopping or destroying all VMs")
 	destroyCmd.AddCommand(destroyListCmd)

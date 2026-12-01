@@ -105,7 +105,8 @@ named instances before changing anything and lists their ids for inspection
 with `Get-VM -Id`. If several remain after `vagrant destroy`, it fails with
 the same list and does not remove the box. `destroy` requires an absolute
 Vagrant state dir: a relative, root-relative (`\VMs`) or drive-relative
-(`C:VMs`) `DEV_ALCHEMY_VAGRANT_DIR` is refused before any action; set it to
+(`C:VMs`) `DEV_ALCHEMY_VAGRANT_DIR` is refused before any action, including
+creating managed directories and discovering VMs; set it to
 the same absolute path for `create` and `destroy`.
 
 ## Standalone runtime assets

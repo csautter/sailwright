@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -63,6 +64,44 @@ func nonAbsoluteHypervDotfileError(vmName string, dotfile string) error {
 			"Set %s to an absolute path, for example `%s`, and use the same value for create and destroy",
 		dotfile, vmName, hypervVagrantDirEnvVar, vagrantDirEnvAssignment(`<absolute path>`),
 	)
+}
+
+// CheckHypervDestroyStateDir refuses a non-absolute Vagrant state dir when any
+// of vms is a Hyper-V Vagrant target. It resolves the configured dir from the
+// environment without creating any directory, so the destroy command can call
+// it before managed directories are initialized or VMs are discovered.
+func CheckHypervDestroyStateDir(vms []build.VirtualMachineConfig) error {
+	for _, vm := range vms {
+		if !isHypervVagrantTarget(vm) {
+			continue
+		}
+		root, ok := configuredHypervVagrantDir()
+		if !ok {
+			// Leave unresolvable defaults to the managed directory setup.
+			return nil
+		}
+		vmName := build.InstanceName(vm)
+		dotfile := filepath.Join(root, vmName)
+		if !hypervDestroyDotfileAbsolute(runtime.GOOS, dotfile) {
+			return nonAbsoluteHypervDotfileError(vmName, dotfile)
+		}
+		// All instances share one state root.
+		return nil
+	}
+	return nil
+}
+
+// configuredHypervVagrantDir mirrors the managed Vagrant dir policy:
+// DEV_ALCHEMY_VAGRANT_DIR, else <app data dir>/.vagrant.
+func configuredHypervVagrantDir() (string, bool) {
+	if override := os.Getenv(hypervVagrantDirEnvVar); override != "" {
+		return filepath.Clean(override), true
+	}
+	appData, err := build.DefaultAppDataDirForOS(runtime.GOOS, os.Getenv, os.UserHomeDir, os.UserConfigDir)
+	if err != nil {
+		return "", false
+	}
+	return filepath.Join(appData, ".vagrant"), true
 }
 
 // hypervDestroyInstanceStateExists reports whether the Vagrant machine id file
