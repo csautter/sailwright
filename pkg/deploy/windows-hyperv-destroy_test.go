@@ -512,6 +512,8 @@ func stubHypervStopDependencies(t *testing.T) func() {
 func setHypervTestVagrantRoot(t *testing.T) string {
 	t.Helper()
 
+	// Tests that need an override set it after this fixture.
+	t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", "")
 	dirs := alchemy_build.GetDirectoriesInstance()
 	originalAppDataDir := dirs.AppDataDir
 	originalVagrantDir := dirs.VagrantDir

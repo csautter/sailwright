@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -219,25 +220,23 @@ func RunHypervVagrantDestroyOnWindows(config alchemy_build.VirtualMachineConfig)
 		return err
 	}
 
-	// Vagrant resolves a relative VAGRANT_DOTFILE_PATH against its
-	// Vagrantfile root. Resolve it the same way once, so the state check,
-	// the id comparison and vagrant destroy all use the same machine.
 	vmName := alchemy_build.InstanceName(config)
-	dotfile, err := hypervEffectiveDotfilePath(settings.VagrantDir, hypervVagrantDotfilePath(vmName))
-	if err != nil {
-		return err
+	dotfile := hypervVagrantDotfilePath(vmName)
+	if !hypervDestroyDotfileAbsolute(runtime.GOOS, dotfile) {
+		return nonAbsoluteHypervDotfileError(vmName, dotfile)
 	}
-	settings.VagrantEnv = hypervEnvWithEntry(settings.VagrantEnv, hypervVagrantDotfileEnvVar, dotfile)
 	idPath := hypervDotfileInstanceIDPath(dotfile)
 
 	vmIDs, err := hypervDestroyVMIDsProbe(settings.VagrantDir, settings.VagrantEnv)
 	if err != nil {
 		return err
 	}
-	if len(vmIDs) > 1 && config.Name == "" {
+	// Nothing addressed by name or by a single machine id can tell VMs that
+	// share the name apart, so refuse for default and named instances alike.
+	if len(vmIDs) > 1 {
 		return ambiguousHypervVMError(config, vmIDs, idPath, false)
 	}
-	if len(vmIDs) > 0 {
+	if len(vmIDs) == 1 {
 		hasState, err := hypervDestroyInstanceStateExists(idPath)
 		if err != nil {
 			return err

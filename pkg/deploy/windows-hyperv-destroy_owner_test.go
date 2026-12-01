@@ -962,23 +962,92 @@ func TestRunHypervVagrantDestroyOnWindows_NamedInstanceKeepsVagrantDestroyWithou
 	}
 }
 
-// setHypervTestRelativeVagrantDir points DEV_ALCHEMY_VAGRANT_DIR-style state at
-// a relative directory and returns where Vagrant resolves it: under the
-// Vagrantfile root of the windows11 deployment.
-func setHypervTestRelativeVagrantDir(t *testing.T) string {
-	t.Helper()
-	_ = setHypervTestVagrantRoot(t)
-	t.Chdir(t.TempDir())
-	alchemy_build.GetDirectoriesInstance().VagrantDir = "relative-state"
-	return filepath.Join(alchemy_build.GetDirectoriesInstance().ProjectDir, "deployments", "vagrant", "ansible-windows", "relative-state")
+func TestWindowsPathFullyAbsolute(t *testing.T) {
+	for path, want := range map[string]bool{
+		`C:\VMs\state`:         true,
+		`c:/VMs/state`:         true,
+		`C:\`:                  true,
+		`\\server\share\state`: true,
+		`//server/share`:       true,
+		`state`:                false,
+		`.\state`:              false,
+		`..\state`:             false,
+		`\VMs`:                 false,
+		`/VMs`:                 false,
+		`C:VMs`:                false,
+		`C:`:                   false,
+		`\\server`:             false,
+		`\\\server\share`:      false,
+		`1:\VMs`:               false,
+		``:                     false,
+	} {
+		if got := windowsPathFullyAbsolute(path); got != want {
+			t.Errorf("windowsPathFullyAbsolute(%q) = %v, want %v", path, got, want)
+		}
+	}
+	if hypervDestroyDotfileAbsolute("windows", `\VMs\win11-packer`) || !hypervDestroyDotfileAbsolute("linux", "/VMs/win11-packer") {
+		t.Fatal("expected the OS-specific absolute path check")
+	}
 }
 
-func TestRunHypervVagrantDestroyOnWindows_RelativeVagrantDirUsesVagrantfileRoot(t *testing.T) {
+func TestRunHypervVagrantDestroyOnWindows_RefusesNonAbsoluteVagrantDir(t *testing.T) {
+	for _, root := range []string{"state", `\VMs`, `C:VMs`} {
+		t.Run(root, func(t *testing.T) {
+			restore := stubHypervStopDependencies(t)
+			defer restore()
+			_ = setHypervTestVagrantRoot(t)
+			t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", root)
+			alchemy_build.GetDirectoriesInstance().VagrantDir = root
+			failOnHypervDestroySideEffects(t)
+			hypervDestroyVMIDsProbe = func(string, []string) ([]string, error) {
+				t.Fatal("did not expect a Hyper-V probe")
+				return nil, nil
+			}
+			hypervVMFilePathsLookup = func(string, string) ([]string, error) {
+				t.Fatal("did not expect an owner lookup")
+				return nil, nil
+			}
+			hypervDestroyStateStat = func(string) (os.FileInfo, error) {
+				t.Fatal("did not expect a local state check")
+				return nil, nil
+			}
+			runHypervCommandWithCombinedOutput = func(string, time.Duration, string, []string) (string, error) {
+				t.Fatal("did not expect a direct Hyper-V action")
+				return "", nil
+			}
+
+			for _, config := range []alchemy_build.VirtualMachineConfig{hypervDestroyTestConfig("windows11", ""), func() alchemy_build.VirtualMachineConfig {
+				c := hypervDestroyTestConfig("windows11", "")
+				c.Name = "dev1"
+				return c
+			}()} {
+				err := RunHypervVagrantDestroyOnWindows(config)
+				if err == nil {
+					t.Fatal("expected destroy to refuse a non-absolute Vagrant state dir")
+				}
+				for _, want := range []string{
+					filepath.Join(root, alchemy_build.InstanceName(config)),
+					"is not an absolute path",
+					"`$env:DEV_ALCHEMY_VAGRANT_DIR = '<absolute path>'`",
+					"create and destroy",
+				} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("expected error to contain %q, got %q", want, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRunHypervVagrantDestroyOnWindows_AbsoluteVagrantDirOverrideDestroys(t *testing.T) {
 	restore := stubHypervStopDependencies(t)
 	defer restore()
-	effectiveRoot := setHypervTestRelativeVagrantDir(t)
-	writeHypervTestMachineState(t, effectiveRoot, "win11-packer")
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	_ = setHypervTestVagrantRoot(t)
+	override := filepath.Join(t.TempDir(), "custom vagrant")
+	t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", override)
+	alchemy_build.GetDirectoriesInstance().VagrantDir = override
+	writeHypervTestMachineState(t, override, "win11-packer")
 	probes := 0
 	hypervDestroyVMIDsProbe = func(string, []string) ([]string, error) {
 		probes++
@@ -994,7 +1063,7 @@ func TestRunHypervVagrantDestroyOnWindows_RelativeVagrantDirUsesVagrantfileRoot(
 	destroyCalls := 0
 	runHypervVagrantCommandWithEnv = func(_ string, _ time.Duration, _ string, _ []string, env []string, _ string) error {
 		destroyCalls++
-		assertEnvContainsEntry(t, env, "VAGRANT_DOTFILE_PATH="+filepath.Join(effectiveRoot, "win11-packer"))
+		assertEnvContainsEntry(t, env, "VAGRANT_DOTFILE_PATH="+filepath.Join(override, "win11-packer"))
 		return nil
 	}
 	boxChecked := false
@@ -1005,34 +1074,6 @@ func TestRunHypervVagrantDestroyOnWindows_RelativeVagrantDirUsesVagrantfileRoot(
 	}
 	if destroyCalls != 1 || probes != 2 || !boxChecked {
 		t.Fatalf("expected destroy, re-check and box step; got destroy=%d probes=%d box=%v", destroyCalls, probes, boxChecked)
-	}
-}
-
-func TestRunHypervVagrantDestroyOnWindows_RelativeVagrantDirIgnoresDecoyUnderWorkingDir(t *testing.T) {
-	restore := stubHypervStopDependencies(t)
-	defer restore()
-	effectiveRoot := setHypervTestRelativeVagrantDir(t)
-	writeHypervTestMachineID(t, effectiveRoot, "win11-packer", "11111111-2222-3333-4444-555555555555")
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeHypervTestMachineState(t, filepath.Join(cwd, "relative-state"), "win11-packer")
-	failOnHypervDestroySideEffects(t)
-	hypervDestroyVMIDsProbe = presentHypervTestVM
-	hypervVMFilePathsLookup = func(string, string) ([]string, error) {
-		t.Fatal("did not expect an owner lookup")
-		return nil, nil
-	}
-
-	err = RunHypervVagrantDestroyOnWindows(hypervDestroyTestConfig("windows11", ""))
-	if err == nil {
-		t.Fatal("expected destroy to be refused for the stale effective machine id")
-	}
-	for _, want := range []string{"records id 11111111-2222-3333-4444-555555555555", filepath.Join(effectiveRoot, "win11-packer", "machines", "default", "hyperv", "id")} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("expected error to contain %q, got %q", want, err)
-		}
 	}
 }
 
@@ -1082,6 +1123,35 @@ func TestRunHypervVagrantDestroyOnWindows_RefusesAmbiguousNameBeforeAnyChange(t 
 				t.Fatalf("expected a refusal after one probe, got probes=%d err=%v", probes, err)
 			}
 		})
+	}
+}
+
+func TestRunHypervVagrantDestroyOnWindows_RefusesAmbiguousNamedInstanceWithoutState(t *testing.T) {
+	const otherID = "11111111-2222-3333-4444-555555555555"
+	restore := stubHypervStopDependencies(t)
+	defer restore()
+	_ = setHypervTestVagrantRoot(t)
+	config := hypervDestroyTestConfig("windows11", "")
+	config.Name = "dev1"
+	failOnHypervDestroySideEffects(t)
+	hypervDestroyVMIDsProbe = func(string, []string) ([]string, error) { return []string{hypervTestVMID, otherID}, nil }
+	hypervVMFilePathsLookup = func(string, string) ([]string, error) {
+		t.Fatal("did not expect an owner lookup")
+		return nil, nil
+	}
+	runHypervCommandWithCombinedOutput = func(string, time.Duration, string, []string) (string, error) {
+		t.Fatal("did not expect a direct Hyper-V removal by name")
+		return "", nil
+	}
+
+	err := RunHypervVagrantDestroyOnWindows(config)
+	if err == nil {
+		t.Fatal("expected destroy to fail for VMs that share a name")
+	}
+	for _, want := range []string{`"` + alchemy_build.InstanceName(config) + `"`, "2 Hyper-V VMs have that name", "`Get-VM -Id '" + otherID + "' | Format-List Name, Id, ConfigurationLocation`", "did not run vagrant destroy"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("expected error to contain %q, got %q", want, err)
+		}
 	}
 }
 

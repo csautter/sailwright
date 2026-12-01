@@ -23,35 +23,46 @@ func hypervVagrantInstanceIDPath(vm build.VirtualMachineConfig) string {
 	return filepath.Join(hypervVagrantDotfilePath(build.InstanceName(vm)), "machines", "default", "hyperv", "id")
 }
 
-// hypervEffectiveDotfilePath resolves a Vagrant dotfile directory the way
-// Vagrant does: an absolute path stays as is, a relative one is taken
-// relative to the Vagrantfile root (the directory vagrant runs in).
-func hypervEffectiveDotfilePath(vagrantfileRoot string, dotfile string) (string, error) {
-	if !filepath.IsAbs(dotfile) {
-		dotfile = filepath.Join(vagrantfileRoot, dotfile)
-	}
-	abs, err := filepath.Abs(dotfile)
-	if err != nil {
-		return "", fmt.Errorf("resolve Vagrant state dir %s: %w", dotfile, err)
-	}
-	return abs, nil
-}
-
 // hypervDotfileInstanceIDPath is the Hyper-V machine id file inside a Vagrant
 // dotfile directory.
 func hypervDotfileInstanceIDPath(dotfile string) string {
 	return filepath.Join(dotfile, "machines", "default", "hyperv", "id")
 }
 
-// hypervEnvWithEntry returns a copy of env with key set to value.
-func hypervEnvWithEntry(env []string, key string, value string) []string {
-	out := make([]string, 0, len(env)+1)
-	for _, entry := range env {
-		if !strings.HasPrefix(entry, key+"=") {
-			out = append(out, entry)
-		}
+// hypervDestroyDotfileAbsolute reports whether destroy can use dotfile as is.
+// Vagrant resolves relative and rooted paths on its own; destroy does not
+// guess that resolution and requires a fully absolute path instead.
+func hypervDestroyDotfileAbsolute(goos string, dotfile string) bool {
+	if goos == "windows" {
+		return windowsPathFullyAbsolute(dotfile)
 	}
-	return append(out, key+"="+value)
+	return filepath.IsAbs(dotfile)
+}
+
+// windowsPathFullyAbsolute accepts X:\ or X:/ drive paths and \\server\share
+// UNC paths. It rejects relative, root-relative (\VMs) and drive-relative
+// (C:VMs) paths.
+func windowsPathFullyAbsolute(path string) bool {
+	isSep := func(c byte) bool { return c == '\\' || c == '/' }
+	if len(path) >= 3 && path[1] == ':' && isSep(path[2]) {
+		c := path[0]
+		return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+	}
+	if len(path) < 2 || !isSep(path[0]) || !isSep(path[1]) {
+		return false
+	}
+	parts := strings.FieldsFunc(path[2:], func(r rune) bool { return r == '\\' || r == '/' })
+	return len(parts) >= 2 && !isSep(path[2])
+}
+
+// nonAbsoluteHypervDotfileError refuses a destroy whose Vagrant state dir is
+// not absolute, before anything inspects or changes a VM or box.
+func nonAbsoluteHypervDotfileError(vmName string, dotfile string) error {
+	return fmt.Errorf(
+		"the Vagrant state dir %s for Hyper-V VM %q is not an absolute path; sailwright did not inspect or destroy any VM and did not remove its box. "+
+			"Set %s to an absolute path, for example `%s`, and use the same value for create and destroy",
+		dotfile, vmName, hypervVagrantDirEnvVar, vagrantDirEnvAssignment(`<absolute path>`),
+	)
 }
 
 // hypervDestroyInstanceStateExists reports whether the Vagrant machine id file
