@@ -61,7 +61,7 @@ func resolveLocalBecomePassword(in becomeDecisionInput) (becomeDecision, error) 
 	}
 	if asks {
 		if !in.interactive {
-			return becomeDecision{}, errors.New("❌ -K / --ask-become-pass needs an interactive terminal (stdin and a controlling terminal); without one, " + sudoPasswordOptionsHint)
+			return becomeDecision{}, errors.New("❌ -K / --ask-become-pass needs an interactive terminal (stdin and a controlling terminal in the foreground); without one, " + sudoPasswordOptionsHint)
 		}
 		if tokenAsks {
 			// ansible-playbook prompts itself; a second --ask-become-pass is not needed.
@@ -105,8 +105,13 @@ func defaultHasControllingTerminal() bool {
 	return true
 }
 
+// ownsTerminalForeground reports whether this process group is in the
+// foreground of the controlling terminal. Tests replace it.
+var ownsTerminalForeground = defaultOwnsTerminalForeground
+
 // canPromptForBecomePassword reports whether a local run is interactive for the
-// sudo password decision: stdin is a terminal and the controlling terminal is usable.
+// sudo password decision: stdin is a terminal and the controlling terminal is
+// usable and in the foreground (a background job counts as non-interactive).
 func canPromptForBecomePassword(stdin io.Reader) bool {
-	return isInteractiveInput(stdin) && hasControllingTerminal()
+	return isInteractiveInput(stdin) && hasControllingTerminal() && ownsTerminalForeground()
 }

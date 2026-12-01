@@ -106,20 +106,21 @@ sailwright provision local -- --become-password-file ~/.config/sudo-pass
 
 A prompt (cases 1 and 5) needs an interactive terminal: stdin must be a
 terminal and the process must have a controlling terminal (`/dev/tty`), where
-Ansible prompts. Without one, the run stops before Ansible starts and names the
-options of cases 3 and 4. `-K` cannot be combined with a password file or with
-`--no-ask-become-pass`. Of the arguments after `--`, Sailwright only checks for
-the whole tokens `-K`, `--ask-become-pass`, `--become-password-file` and
-`--become-pass-file`; other spellings, such as `-vK` or
-`--become-password-file=<path>`, are passed to Ansible unchanged and are your
-responsibility.
+Ansible prompts, in the foreground. A background job (`&` or after `Ctrl+Z`
+and `bg`) counts as non-interactive. Without one, the run stops before Ansible
+starts and names the options of cases 3 and 4. `-K` cannot be combined with a
+password file or with `--no-ask-become-pass`. Of the arguments after `--`,
+Sailwright only checks for the whole tokens `-K`, `--ask-become-pass`,
+`--become-password-file` and `--become-pass-file`; other spellings, such as
+`-vK` or `--become-password-file=<path>`, are passed to Ansible unchanged and
+are your responsibility.
 If you set `become_password_file` in `ansible.cfg`, also pass the path with one
 of the explicit settings above.
 
-Sailwright redacts the values of `ANSIBLE_BECOME_PASS` and `ANSIBLE_SUDO_PASS`
-from the Ansible output and command lines it logs, including each line of a
-multiline value. Values and lines shorter than four characters are not
-redacted.
+While `ANSIBLE_BECOME_PASS` or `ANSIBLE_SUDO_PASS` is set, Sailwright does not
+log the output of the commands it runs; the log shows a short notice instead.
+In logged command lines, values of these variables with at least four
+characters are masked.
 
 On macOS, the Java role installs Temurin JDKs from Adoptium's `.pkg`
 installers through `become` rather than Homebrew casks, because casks run their

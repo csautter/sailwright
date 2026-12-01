@@ -17,6 +17,7 @@ import (
 func TestMain(m *testing.M) {
 	isRootUser = func() bool { return true }
 	hasControllingTerminal = func() bool { return true }
+	ownsTerminalForeground = func() bool { return true }
 	os.Exit(m.Run())
 }
 
@@ -42,6 +43,14 @@ func useControllingTerminal(t *testing.T, available bool) {
 	previous := hasControllingTerminal
 	hasControllingTerminal = func() bool { return available }
 	t.Cleanup(func() { hasControllingTerminal = previous })
+}
+
+// useTerminalForeground sets whether the process group owns the terminal foreground.
+func useTerminalForeground(t *testing.T, foreground bool) {
+	t.Helper()
+	previous := ownsTerminalForeground
+	ownsTerminalForeground = func() bool { return foreground }
+	t.Cleanup(func() { ownsTerminalForeground = previous })
 }
 
 func TestResolveLocalBecomePassword(t *testing.T) {
@@ -197,9 +206,10 @@ func TestProvisionLocalAsksForSudoPasswordWithoutK(t *testing.T) {
 	}
 }
 
-// TestProvisionLocalNeedsControllingTerminal: Ansible prompts on the controlling
-// terminal, so a terminal on stdin without one cannot answer the sudo prompt.
-func TestProvisionLocalNeedsControllingTerminal(t *testing.T) {
+// TestProvisionLocalNeedsForegroundControllingTerminal: Ansible prompts on the
+// controlling terminal, so terminal stdin without one, or in a background
+// process group (where Ansible stops on SIGTTOU), cannot answer the sudo prompt.
+func TestProvisionLocalNeedsForegroundControllingTerminal(t *testing.T) {
 	isolateAnsibleBecomeEnv(t)
 	useRootUser(t, false)
 	for _, args := range [][]string{
@@ -207,20 +217,24 @@ func TestProvisionLocalNeedsControllingTerminal(t *testing.T) {
 		{"provision", "local", "-K"},
 		{"provision", "local", "--", "-K"},
 	} {
-		t.Run(strings.Join(args[2:], " "), func(t *testing.T) {
-			useControllingTerminal(t, false)
-			run := runLocalSudoProvision(t, alchemy_build.HostOsLinux, true, args...)
-			if run.ran || run.err == nil || !strings.Contains(run.err.Error(), "--become-password-file <path>") {
-				t.Fatalf("expected an early stop naming the password file, got ran=%t err=%v", run.ran, run.err)
-			}
+		for _, missing := range []string{"controlling terminal", "foreground"} {
+			t.Run(strings.Join(args[2:], " ")+"/without "+missing, func(t *testing.T) {
+				useControllingTerminal(t, missing != "controlling terminal")
+				useTerminalForeground(t, missing != "foreground")
+				run := runLocalSudoProvision(t, alchemy_build.HostOsLinux, true, args...)
+				if run.ran || run.err == nil || !strings.Contains(run.err.Error(), "--become-password-file <path>") {
+					t.Fatalf("expected an early stop naming the password file, got ran=%t err=%v", run.ran, run.err)
+				}
 
-			useControllingTerminal(t, true)
-			run = runLocalSudoProvision(t, alchemy_build.HostOsLinux, true, args...)
-			wantAsk := len(args) == 2 || args[2] == "-K"
-			if run.err != nil || !run.ran || run.options.AskBecomePass != wantAsk {
-				t.Fatalf("expected ran with ask=%t, got ran=%t ask=%t err=%v", wantAsk, run.ran, run.options.AskBecomePass, run.err)
-			}
-		})
+				useControllingTerminal(t, true)
+				useTerminalForeground(t, true)
+				run = runLocalSudoProvision(t, alchemy_build.HostOsLinux, true, args...)
+				wantAsk := len(args) == 2 || args[2] == "-K"
+				if run.err != nil || !run.ran || run.options.AskBecomePass != wantAsk {
+					t.Fatalf("expected ran with ask=%t, got ran=%t ask=%t err=%v", wantAsk, run.ran, run.options.AskBecomePass, run.err)
+				}
+			})
+		}
 	}
 }
 
