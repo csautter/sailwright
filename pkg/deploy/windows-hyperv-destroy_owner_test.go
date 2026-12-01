@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -985,8 +986,15 @@ func TestWindowsPathFullyAbsolute(t *testing.T) {
 			t.Errorf("windowsPathFullyAbsolute(%q) = %v, want %v", path, got, want)
 		}
 	}
-	if hypervDestroyDotfileAbsolute("windows", `\VMs\win11-packer`) || !hypervDestroyDotfileAbsolute("linux", "/VMs/win11-packer") {
-		t.Fatal("expected the OS-specific absolute path check")
+	if hypervDestroyDotfileAbsolute("windows", `\VMs\win11-packer`) || !hypervDestroyDotfileAbsolute("windows", `C:\VMs\win11-packer`) {
+		t.Fatal("expected the Windows absolute path check")
+	}
+	// The native branch follows the host's path rules, so use host paths.
+	if native := filepath.Join(t.TempDir(), "win11-packer"); !hypervDestroyDotfileAbsolute(runtime.GOOS, native) {
+		t.Fatalf("expected %q to be absolute on %s", native, runtime.GOOS)
+	}
+	if relative := filepath.Join("state", "win11-packer"); hypervDestroyDotfileAbsolute(runtime.GOOS, relative) {
+		t.Fatalf("expected %q to be refused on %s", relative, runtime.GOOS)
 	}
 }
 
