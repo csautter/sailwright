@@ -18,7 +18,7 @@ use this guide for wrapper-specific behavior and flags.
 Run `sailwright provision` in a terminal. Choose this computer or a VM, then
 choose tools (roles) or a complete setup (playbook). The wizard offers a preview
 by default and asks before applying it. For local Linux and macOS targets it
-requests the sudo password through Ansible when a non-root run may need it.
+makes the same sudo password decision as a direct command (see below).
 Local Windows runs explain temporary system setup and UAC elevation; `--yes`
 skips that confirmation.
 
@@ -79,70 +79,52 @@ not exercise the Homebrew bootstrap or a `sudo` password prompt.
 ## sudo password on macOS and Linux
 
 Roles that install system packages run their tasks with `become`, which uses
-`sudo`. For direct commands, the wizard and the agent gateway, Sailwright
-decides whether to ask for a password before Ansible starts. The play gathers
-facts, and inventory or role variables such as `ansible_become` can enable
-`become` even if the tasks in the selected roles have no `become` setting.
-Sailwright skips the automatic prompt in these cases.
+`sudo`. Sailwright does not try to predict whether a run needs the sudo
+password. For direct commands, the wizard and the agent gateway, it decides by
+mode before Ansible starts and prints the reason as one line on stderr:
 
-- You run as root.
-- The default local target uses passwordless sudo (`NOPASSWD`).
-- You pass `-- --become-password-file <path>` or set
-  `ANSIBLE_BECOME_PASSWORD_FILE`. If you set `become_password_file` in
-  `ansible.cfg`, also pass the path using one of these explicit settings.
-- `ANSIBLE_BECOME_PASS` or `ANSIBLE_SUDO_PASS` is non-empty. Ansible's sudo
-  become plugin reads these variables. Sailwright redacts the values of
-  environment variables ending in `_PASS` from the Ansible output it logs.
-- Ansible runs in inspection mode with `--syntax-check`, `--list-hosts`,
-  `--list-tasks`, `--list-tags`, `--version`, `--help` or `-h` after `--`.
-  Only these exact arguments count, not letters inside other arguments or
-  option values. `--help`, `-h` and `--version` also win over `-K` after `--`.
-
-`--check` keeps the detection, because Ansible still escalates for fact
-gathering and for tasks that run in check mode.
-
-A cached `sudo` timestamp does not count as passwordless: the detection runs
-`sudo -k -n /bin/sh -c true`, which ignores the cached timestamp and asks for
-the same thing Ansible does, a shell as root. A `NOPASSWD` rule for single
-programs only, such as `/usr/bin/true`, does not count. If a password is
-needed, Sailwright hands it to Ansible instead, so runs that outlast the `sudo`
-timeout do not fail with "Premature end of stream waiting for become success".
-If your `sudo` policy differs in a way the detection cannot see (for example a
-custom `become_exe`), pass `-K` yourself.
-
-In a terminal, Sailwright then prompts once before the run, exactly as with
-`--ask-become-pass` (short: `-K`), which you can still pass yourself:
+1. `-K` / `--ask-become-pass`: Sailwright passes `--ask-become-pass` to
+   Ansible. With `-K` or `--ask-become-pass` after `--`, Ansible prompts
+   itself and Sailwright adds nothing.
+2. Running as root: no password.
+3. A supplied password: `-- --become-password-file <path>` (or
+   `--become-pass-file`), or a non-empty `ANSIBLE_BECOME_PASSWORD_FILE`,
+   `ANSIBLE_BECOME_PASS` or `ANSIBLE_SUDO_PASS`. Sailwright does not ask.
+4. `--no-ask-become-pass`: Sailwright does not ask. You make sure no task
+   needs the password.
+5. Otherwise Sailwright passes `--ask-become-pass` and prompts once before the
+   run, even if no task turns out to need the password. Ansible then holds the
+   password for the whole run, so runs that outlast the `sudo` timeout do not
+   fail with "Premature end of stream waiting for become success".
 
 ```bash
 sailwright provision local --ask-become-pass
 sailwright provision local -K --check
+sailwright provision local --no-ask-become-pass
+sailwright provision local -- --become-password-file ~/.config/sudo-pass
 ```
 
-`-K` after `--` works the same way: Ansible prompts itself, and Sailwright does
-not add a second prompt.
+A prompt (cases 1 and 5) needs an interactive terminal: stdin must be a
+terminal and the process must have a controlling terminal (`/dev/tty`), where
+Ansible prompts. Without one, the run stops before Ansible starts and names the
+options of cases 3 and 4. `-K` cannot be combined with a password file or with
+`--no-ask-become-pass`. Of the arguments after `--`, Sailwright only checks the
+exact tokens `-K`, `--ask-become-pass`, `--become-password-file` and
+`--become-pass-file`; other spellings, such as `-vK`, are your responsibility.
+If you set `become_password_file` in `ansible.cfg`, also pass the path with one
+of the explicit settings above.
 
-With `--inventory-path` or Ansible arguments that may redirect the play,
-Sailwright skips the local sudo probe because the target's sudo policy is
-unknown. It treats arguments after `--` as potential redirects except for known
-options that preserve the target, such as verbosity, `--check`, `--diff` and
-`--tags`. An unknown option and the argument after it, such as
-`--ssh-common-args '-o ProxyCommand=...'`, count as potential redirects. Before Ansible prompts, Sailwright writes the decision and any
-destination warning to the controlling terminal, or to stderr if the terminal
-is unavailable. Ansible sends the password to the target host. Enter that
-host's password only if you trust it.
+Sailwright redacts the values of `ANSIBLE_BECOME_PASS` and `ANSIBLE_SUDO_PASS`
+from the Ansible output and command lines it logs. Values shorter than four
+characters are not redacted.
 
 On macOS, the Java role installs Temurin JDKs from Adoptium's `.pkg`
 installers through `become` rather than Homebrew casks, because casks run their
 own `sudo` that this password does not reach.
 
-The prompt needs an interactive terminal, also for `-K` after `--`: stdin must
-be a terminal and the process must have a controlling terminal (`/dev/tty`),
-where Ansible prompts. Without one, a run that needs the password stops before Ansible starts and names the
-options. For scripted runs, pass a password file to Ansible instead:
-`sailwright provision local -- --become-password-file <path>` or
-`ANSIBLE_BECOME_PASSWORD_FILE=<path>`. The `-K` flag is not available for local Windows provisioning, which
-connects through a temporary administrator account, or for VM targets, where
-Sailwright sets the credentials itself.
+`-K` and `--no-ask-become-pass` are not available for local Windows
+provisioning, which connects through a temporary administrator account, or for
+VM targets, where Sailwright sets the credentials itself.
 
 A wrong password only fails cleanly with ansible-core 2.19 or newer. Older
 versions, such as ansible-core 2.16 from the Ubuntu 24.04 `ansible` apt package,

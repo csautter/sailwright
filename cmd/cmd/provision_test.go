@@ -742,11 +742,11 @@ func linuxLocalProvisionVirtualMachine() (alchemy_build.VirtualMachineConfig, bo
 // restoreAskBecomePassState resets the globals the --ask-become-pass tests change.
 func restoreAskBecomePassState(t *testing.T) {
 	t.Helper()
-	previousAskBecomePass := askBecomePass
+	previousAskBecomePass, previousNoAskBecomePass := askBecomePass, noAskBecomePass
 	previousCurrentHostLocalProvisionVirtualMachineFunc := currentHostLocalProvisionVirtualMachineFunc
 	previousRunProvisionFunc := runProvisionFunc
 	t.Cleanup(func() {
-		askBecomePass = previousAskBecomePass
+		askBecomePass, noAskBecomePass = previousAskBecomePass, previousNoAskBecomePass
 		currentHostLocalProvisionVirtualMachineFunc = previousCurrentHostLocalProvisionVirtualMachineFunc
 		runProvisionFunc = previousRunProvisionFunc
 		rootCmd.SetArgs(nil)
@@ -755,6 +755,7 @@ func restoreAskBecomePassState(t *testing.T) {
 		rootCmd.SetErr(nil)
 		provisionCmd.SetIn(nil)
 		provisionCmd.Flags().Lookup("ask-become-pass").Changed = false
+		provisionCmd.Flags().Lookup("no-ask-become-pass").Changed = false
 	})
 }
 
@@ -852,7 +853,7 @@ func TestProvisionCommandRejectsAskBecomePassForWindowsLocal(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected Windows local run with --ask-become-pass to fail")
 	}
-	if !strings.Contains(err.Error(), "--ask-become-pass is not supported for local Windows provisioning") {
+	if !strings.Contains(err.Error(), "--ask-become-pass and --no-ask-become-pass are not supported for local Windows provisioning") {
 		t.Fatalf("expected explicit ask-become-pass validation error, got: %v", err)
 	}
 }
@@ -875,16 +876,16 @@ func TestProvisionHelpListsAskBecomePass(t *testing.T) {
 	}
 }
 
-func TestProvisionCommandRejectsAskBecomePassForVMTargets(t *testing.T) {
-	restoreAskBecomePassState(t)
-	askBecomePass = true
+func TestProvisionCommandRejectsBecomeFlagsForVMTargets(t *testing.T) {
+	for _, set := range []func(){func() { askBecomePass = true }, func() { noAskBecomePass = true }} {
+		restoreAskBecomePassState(t)
+		askBecomePass, noAskBecomePass = false, false
+		set()
 
-	err := provisionCmd.RunE(provisionCmd, []string{"windows11"})
-	if err == nil {
-		t.Fatal("expected VM provision to reject --ask-become-pass")
-	}
-	if !strings.Contains(err.Error(), "--ask-become-pass is only supported for local provisioning") {
-		t.Fatalf("expected explicit ask-become-pass validation error, got: %v", err)
+		err := provisionCmd.RunE(provisionCmd, []string{"windows11"})
+		if err == nil || !strings.Contains(err.Error(), "--ask-become-pass and --no-ask-become-pass are only supported for local provisioning") {
+			t.Fatalf("expected the VM target to reject the sudo password flags, got: %v", err)
+		}
 	}
 }
 

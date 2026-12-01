@@ -512,19 +512,15 @@ Type "approve 3f2a9c1d" or "deny 3f2a9c1d" and press Enter.
   temporary owner-only file (`ansible-playbook --become-password-file`, needs
   ansible-core 2.12 or newer), and deletes the file when the job ends. The
   password is redacted from output, logs and the audit log; the agent only
-  sees `"sudo_password": true` on the job. With plain `approve`, the CLI
-  starts Ansible if it runs as root, the default local target has passwordless
-  sudo (`NOPASSWD`), the job already supplies an Ansible credential, or the
-  request only inspects the play (for example `-- --list-tasks` or `-- --version`).
-  The CLI recognizes `-- --become-password-file <path>` and the job environment
-  variables `ANSIBLE_BECOME_PASSWORD_FILE`, `ANSIBLE_BECOME_PASS` and
-  `ANSIBLE_SUDO_PASS`. If the file is configured in `ansible.cfg`, also pass
-  its path with the flag or `ANSIBLE_BECOME_PASSWORD_FILE`. When a non-root
-  request may redirect the play, the CLI skips the local sudo probe because
-  the target's sudo policy is unknown. If the CLI stops early for a missing
-  password, approve a new request with `approve-sudo`. Requests that pass
-  `--ask-become-pass` (`-K`) are refused, because jobs have no terminal to
-  prompt on; use `approve-sudo` instead. When the request sets
+  sees `"sudo_password": true` on the job. Jobs have no terminal, so with
+  plain `approve` a non-root run stops before Ansible starts unless the job
+  supplies a password (`-- --become-password-file <path>`,
+  `ANSIBLE_BECOME_PASSWORD_FILE`, `ANSIBLE_BECOME_PASS` or `ANSIBLE_SUDO_PASS`)
+  or the request passes `--no-ask-become-pass`, which states that no task
+  needs the password. See
+  [local provisioning](local-provisioning.md#sudo-password-on-macos-and-linux).
+  Requests that pass `--ask-become-pass` (`-K`) are refused, because jobs
+  have no terminal to prompt on; use `approve-sudo` instead. When the request sets
   `--inventory-path` or passes Ansible arguments after `--`, the prompt shows a
   `WARNING:` line: both can point the `local` play at another host (for example
   `-i`, `--inventory-file` or `-e ansible_host=...`), which would then receive

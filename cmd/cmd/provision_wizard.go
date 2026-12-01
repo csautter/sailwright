@@ -21,20 +21,21 @@ var runWizardForm = func(cmd *cobra.Command, fields ...huh.Field) error {
 // wizardSelection is the state collected by the wizard's phases. Running it
 // builds provisionRequest values instead of changing package-level flags.
 type wizardSelection struct {
-	vm            alchemy_build.VirtualMachineConfig
-	targetOS      string
-	roles         []string
-	playbook      string
-	preview       bool
-	askBecomePass bool
-	assumeYes     bool
+	vm              alchemy_build.VirtualMachineConfig
+	targetOS        string
+	roles           []string
+	playbook        string
+	preview         bool
+	askBecomePass   bool
+	noAskBecomePass bool
+	assumeYes       bool
 }
 
 func provisionWizard(cmd *cobra.Command) error {
 	if !isInteractiveInput(cmd.InOrStdin()) {
 		return fmt.Errorf("choose a target: run `sailwright provision local --check` or `sailwright provision list`")
 	}
-	sel := wizardSelection{askBecomePass: askBecomePass, assumeYes: assumeYes}
+	sel := wizardSelection{askBecomePass: askBecomePass, noAskBecomePass: noAskBecomePass, assumeYes: assumeYes}
 	if err := wizardSelectTarget(cmd, &sel); err != nil {
 		return err
 	}
@@ -141,7 +142,7 @@ func wizardConfirmExecution(cmd *cobra.Command, sel *wizardSelection) error {
 		return nil
 	}
 	if sel.vm.HostOs != alchemy_build.HostOsWindows {
-		// executeProvision detects the sudo password need for every entry point.
+		// executeProvision makes the sudo password decision for every entry point.
 		return nil
 	}
 	if sel.assumeYes {
@@ -174,6 +175,7 @@ func wizardExecute(cmd *cobra.Command, sel wizardSelection) error {
 			check:            check,
 			assumeYes:        sel.assumeYes,
 			askBecomePass:    sel.askBecomePass,
+			noAskBecomePass:  sel.noAskBecomePass,
 		}
 	}
 	applied := false
