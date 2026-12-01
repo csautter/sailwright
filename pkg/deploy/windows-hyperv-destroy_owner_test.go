@@ -73,7 +73,7 @@ func TestRunHypervVagrantDestroyOnWindows_RefusesDefaultVMOwnedByAnotherAppDataD
 		alchemy_build.GetDirectoriesInstance().AppDataDir,
 		hypervVagrantDotfilePath("win11-packer"),
 		"belongs to app data dir " + gatewayAppData,
-		"DEV_ALCHEMY_APP_DATA_DIR=" + gatewayAppData,
+		"`$env:DEV_ALCHEMY_APP_DATA_DIR = '" + gatewayAppData + "'; sailwright destroy windows11 --arch amd64`",
 		"sailwright destroy windows11 --arch amd64",
 	} {
 		if !strings.Contains(msg, want) {
@@ -105,7 +105,7 @@ func TestRunHypervVagrantDestroyOnWindows_ForeignUbuntuServerVMFallsBackToGeneri
 		"no Vagrant machine",
 		"sailwright-gateway",
 		"Get-VMHardDiskDrive -VMName 'linux-ubuntu-server-packer'",
-		"DEV_ALCHEMY_APP_DATA_DIR=<app data dir>",
+		"`$env:DEV_ALCHEMY_APP_DATA_DIR = '<app data dir>'; sailwright destroy ubuntu --type server --arch amd64`",
 		"sailwright destroy ubuntu --type server --arch amd64",
 	} {
 		if !strings.Contains(msg, want) {
@@ -142,11 +142,157 @@ func TestRunHypervVagrantDestroyOnWindows_FailsWhenVMSurvivesVagrantDestroy(t *t
 		t.Fatalf("expected one vagrant destroy call, got %d", destroyCalls)
 	}
 	msg := err.Error()
-	for _, want := range []string{"still exists in Hyper-V after vagrant destroy", `DEV_ALCHEMY_APP_DATA_DIR=D:\other`} {
+	for _, want := range []string{"still exists in Hyper-V after vagrant destroy", `$env:DEV_ALCHEMY_APP_DATA_DIR = 'D:\other'`} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("expected error to contain %q, got %q", want, msg)
 		}
 	}
+}
+
+func TestRunHypervVagrantDestroyOnWindows_QuotesAppDataDirInHint(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		appDataDir string
+		want       string
+	}{
+		{"space", `C:\Users\John Doe\AppData\Local\sailwright-gateway\app`, `$env:DEV_ALCHEMY_APP_DATA_DIR = 'C:\Users\John Doe\AppData\Local\sailwright-gateway\app'`},
+		{"single quote", `C:\Users\O'Brien\app`, `$env:DEV_ALCHEMY_APP_DATA_DIR = 'C:\Users\O''Brien\app'`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			restore := stubHypervStopDependencies(t)
+			defer restore()
+			_ = setHypervTestVagrantRoot(t)
+			failOnHypervDestroySideEffects(t)
+			hypervVagrantMachineExistsChecker = func(string, []string) (bool, error) { return true, nil }
+			hypervVMFilePathsLookup = func(string, string) ([]string, error) {
+				return []string{tt.appDataDir + `\.vagrant\win11-packer\machines\default\hyperv`}, nil
+			}
+
+			err := RunHypervVagrantDestroyOnWindows(hypervDestroyTestConfig("windows11", ""))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("expected error to contain %q, got %v", tt.want, err)
+			}
+		})
+	}
+}
+
+func TestRunHypervVagrantDestroyOnWindows_RefusesVMFilesUnderThisAppDataDirWithoutMachineID(t *testing.T) {
+	restore := stubHypervStopDependencies(t)
+	defer restore()
+	_ = setHypervTestVagrantRoot(t)
+	failOnHypervDestroySideEffects(t)
+	hypervVagrantMachineExistsChecker = func(string, []string) (bool, error) { return true, nil }
+	expectedDotfile := hypervVagrantDotfilePath("win11-packer")
+	hypervVMFilePathsLookup = func(string, string) ([]string, error) {
+		return []string{filepath.Join(expectedDotfile, "machines", "default", "hyperv", "Virtual Hard Disks", "win11.vhdx")}, nil
+	}
+
+	err := RunHypervVagrantDestroyOnWindows(hypervDestroyTestConfig("windows11", ""))
+	if err == nil {
+		t.Fatal("expected destroy to fail when Vagrant has no machine id for the VM")
+	}
+	msg := err.Error()
+	for _, want := range []string{"no Vagrant machine", "Vagrant has no machine id", "interrupted `vagrant up`", "Remove-VM -Name 'win11-packer'", "sailwright destroy windows11 --arch amd64"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("expected error to contain %q, got %q", want, msg)
+		}
+	}
+	assertNoForeignAppDataDirHint(t, msg)
+}
+
+func assertNoForeignAppDataDirHint(t *testing.T, msg string) {
+	t.Helper()
+	for _, unwanted := range []string{"another app data dir", "sailwright-gateway", "DEV_ALCHEMY_APP_DATA_DIR"} {
+		if strings.Contains(msg, unwanted) {
+			t.Errorf("did not expect error to contain %q, got %q", unwanted, msg)
+		}
+	}
+}
+
+func TestRunHypervVagrantDestroyOnWindows_SurvivingVMManagedHereDoesNotBlameAnotherAppDataDir(t *testing.T) {
+	tests := []struct {
+		name   string
+		lookup func(expectedDotfile string) ([]string, error)
+	}{
+		{"owner is this app data dir", func(expectedDotfile string) ([]string, error) {
+			return []string{filepath.Join(expectedDotfile, "machines", "default", "hyperv", "disk.vhdx")}, nil
+		}},
+		{"owner lookup fails", func(string) ([]string, error) { return nil, errors.New("Get-VM: access denied") }},
+		{"owner lookup is empty", func(string) ([]string, error) { return nil, nil }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			restore := stubHypervStopDependencies(t)
+			defer restore()
+			vagrantRoot := setHypervTestVagrantRoot(t)
+			writeHypervTestMachineState(t, vagrantRoot, "win11-packer")
+			failOnHypervDestroySideEffects(t)
+			destroyCalls := 0
+			runHypervVagrantCommandWithEnv = func(_ string, _ time.Duration, _ string, args []string, _ []string, _ string) error {
+				destroyCalls++
+				return nil
+			}
+			hypervVagrantMachineExistsChecker = func(string, []string) (bool, error) { return true, nil }
+			hypervVMFilePathsLookup = func(string, string) ([]string, error) {
+				return tt.lookup(hypervVagrantDotfilePath("win11-packer"))
+			}
+
+			err := RunHypervVagrantDestroyOnWindows(hypervDestroyTestConfig("windows11", ""))
+			if err == nil {
+				t.Fatal("expected destroy to fail when the VM survives vagrant destroy")
+			}
+			if destroyCalls != 1 {
+				t.Fatalf("expected one vagrant destroy call, got %d", destroyCalls)
+			}
+			msg := err.Error()
+			for _, want := range []string{"still exists in Hyper-V after vagrant destroy", "manages the VM", "survived vagrant destroy", "Vagrant output above", "Remove-VM -Name 'win11-packer'"} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("expected error to contain %q, got %q", want, msg)
+				}
+			}
+			assertNoForeignAppDataDirHint(t, msg)
+		})
+	}
+}
+
+func TestRunHypervVagrantDestroyOnWindows_NamedInstanceSurvivorFailsWithoutBoxRemoval(t *testing.T) {
+	restore := stubHypervStopDependencies(t)
+	defer restore()
+	vagrantRoot := setHypervTestVagrantRoot(t)
+	config := hypervDestroyTestConfig("windows11", "")
+	config.Name = "dev1"
+	vmName := alchemy_build.InstanceName(config)
+	writeHypervTestMachineState(t, vagrantRoot, vmName)
+	failOnHypervDestroySideEffects(t)
+	destroyCalls := 0
+	runHypervVagrantCommandWithEnv = func(_ string, _ time.Duration, _ string, args []string, _ []string, _ string) error {
+		if len(args) != 2 || args[0] != "destroy" || args[1] != "-f" {
+			t.Fatalf("unexpected vagrant args: %v", args)
+		}
+		destroyCalls++
+		return nil
+	}
+	hypervVagrantMachineExistsChecker = func(string, []string) (bool, error) { return true, nil }
+	hypervVMFilePathsLookup = func(string, string) ([]string, error) { return nil, nil }
+	runHypervCommandWithCombinedOutput = func(string, time.Duration, string, []string) (string, error) {
+		t.Fatal("did not expect a direct Hyper-V removal for a named instance with local state")
+		return "", nil
+	}
+
+	err := RunHypervVagrantDestroyOnWindows(config)
+	if err == nil {
+		t.Fatal("expected destroy to fail when the named VM survives vagrant destroy")
+	}
+	if destroyCalls != 1 {
+		t.Fatalf("expected one vagrant destroy call, got %d", destroyCalls)
+	}
+	msg := err.Error()
+	for _, want := range []string{`"` + vmName + `"`, "still exists in Hyper-V after vagrant destroy", "survived vagrant destroy"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("expected error to contain %q, got %q", want, msg)
+		}
+	}
+	assertNoForeignAppDataDirHint(t, msg)
 }
 
 func TestRunHypervVagrantDestroyOnWindows_FailsWhenPostDestroyCheckFails(t *testing.T) {

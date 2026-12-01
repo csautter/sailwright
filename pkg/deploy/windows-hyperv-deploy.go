@@ -224,7 +224,7 @@ func RunHypervVagrantDestroyOnWindows(config alchemy_build.VirtualMachineConfig)
 		}
 		// vagrant destroy would print "VM not created" and exit 0 without
 		// touching the VM, which another app data dir owns.
-		return foreignHypervVMError(config, settings, "exists in Hyper-V, but this app data dir has no Vagrant machine for it")
+		return foreignHypervVMError(config, settings)
 	}
 	if exists {
 		if err := runHypervVagrantCommandWithEnv(
@@ -242,7 +242,7 @@ func RunHypervVagrantDestroyOnWindows(config alchemy_build.VirtualMachineConfig)
 			return fmt.Errorf("vagrant destroy finished, but checking whether the Hyper-V VM is gone failed: %w", err)
 		}
 		if stillExists {
-			return foreignHypervVMError(config, settings, "still exists in Hyper-V after vagrant destroy finished")
+			return survivingHypervVMError(config, settings)
 		}
 	}
 
@@ -276,15 +276,40 @@ func RunHypervVagrantDestroyOnWindows(config alchemy_build.VirtualMachineConfig)
 // foreignHypervVMError explains that the Hyper-V VM of a default instance is
 // not managed by this app data dir's Vagrant state, and where to destroy it.
 // A failed owner lookup only drops the owner from the message.
-func foreignHypervVMError(config alchemy_build.VirtualMachineConfig, settings hypervVagrantDeploySettings, problem string) error {
+func foreignHypervVMError(config alchemy_build.VirtualMachineConfig, settings hypervVagrantDeploySettings) error {
+	return hypervVMOwnershipError(config, settings, false)
+}
+
+// survivingHypervVMError explains that a VM still exists in Hyper-V after
+// vagrant destroy succeeded. This app data dir had Vagrant state for it, so the
+// VM is only blamed on another app data dir when its files say so.
+func survivingHypervVMError(config alchemy_build.VirtualMachineConfig, settings hypervVagrantDeploySettings) error {
+	return hypervVMOwnershipError(config, settings, true)
+}
+
+// appDataDirEnvAssignment renders the PowerShell assignment that points
+// sailwright at another app data dir, with the path quoted.
+func appDataDirEnvAssignment(appDataDir string) string {
+	return "$env:DEV_ALCHEMY_APP_DATA_DIR = " + powershellSingleQuote(appDataDir)
+}
+
+func hypervVMOwnershipError(config alchemy_build.VirtualMachineConfig, settings hypervVagrantDeploySettings, survivedDestroy bool) error {
 	vmName := alchemy_build.InstanceName(config)
 	dirs := alchemy_build.GetDirectoriesInstance()
 	expectedDotfile := hypervVagrantDotfilePath(vmName)
 	args := startCommandArguments(config)
-	msg := fmt.Sprintf(
-		"Hyper-V VM %q %s (app data dir %s, expected Vagrant state in %s); sailwright did not remove the VM. ",
-		vmName, problem, dirs.AppDataDir, expectedDotfile,
-	)
+	var msg string
+	if survivedDestroy {
+		msg = fmt.Sprintf(
+			"Hyper-V VM %q still exists in Hyper-V after vagrant destroy finished (app data dir %s, Vagrant state in %s). ",
+			vmName, dirs.AppDataDir, expectedDotfile,
+		)
+	} else {
+		msg = fmt.Sprintf(
+			"Hyper-V VM %q exists in Hyper-V, but this app data dir has no Vagrant machine for it (app data dir %s, expected Vagrant state in %s); sailwright did not remove the VM. ",
+			vmName, dirs.AppDataDir, expectedDotfile,
+		)
+	}
 
 	ownerDotfile, ownerAppData := "", ""
 	paths, err := hypervVMFilePathsLookup(settings.VagrantDir, vmName)
@@ -293,26 +318,39 @@ func foreignHypervVMError(config alchemy_build.VirtualMachineConfig, settings hy
 	} else {
 		ownerDotfile, ownerAppData = hypervVMOwnerFromPaths(paths, vmName)
 	}
-	if ownerDotfile != "" && strings.EqualFold(filepath.Clean(ownerDotfile), filepath.Clean(expectedDotfile)) {
+	ownedHere := ownerDotfile != "" && strings.EqualFold(filepath.Clean(ownerDotfile), filepath.Clean(expectedDotfile))
+	if ownedHere {
 		ownerDotfile, ownerAppData = "", ""
 	}
 
 	switch {
 	case ownerAppData != "":
 		msg += fmt.Sprintf(
-			"Its files are in %s, so it belongs to app data dir %s. Destroy it there: set DEV_ALCHEMY_APP_DATA_DIR=%s and run `sailwright destroy %s`",
-			ownerDotfile, ownerAppData, ownerAppData, args,
+			"Its files are in %s, so it belongs to app data dir %s. Destroy it there: in PowerShell run `%s; sailwright destroy %s`",
+			ownerDotfile, ownerAppData, appDataDirEnvAssignment(ownerAppData), args,
 		)
 	case ownerDotfile != "":
 		msg += fmt.Sprintf(
 			"Its Vagrant files are in %s, which belongs to another app data dir. Destroy it with the DEV_ALCHEMY_APP_DATA_DIR (or DEV_ALCHEMY_VAGRANT_DIR) that created it and run `sailwright destroy %s`",
 			ownerDotfile, args,
 		)
+	case survivedDestroy:
+		msg += fmt.Sprintf(
+			"This app data dir manages the VM, but it survived vagrant destroy; see the Vagrant output above. "+
+				"Run `sailwright destroy %s` again or remove the VM manually in Hyper-V (`Remove-VM -Name '%s' -Force`)",
+			args, vmName,
+		)
+	case ownedHere:
+		msg += fmt.Sprintf(
+			"Its files are already under %s, but Vagrant has no machine id for it (for example after an interrupted `vagrant up`). "+
+				"Remove the VM manually in Hyper-V (`Remove-VM -Name '%s' -Force`, then delete its files), then run `sailwright destroy %s` again",
+			expectedDotfile, vmName, args,
+		)
 	default:
 		msg += fmt.Sprintf(
 			"It probably belongs to another app data dir, for example the sailwright-gateway one (%%LOCALAPPDATA%%\\sailwright-gateway\\app). "+
-				"Find it with `Get-VMHardDiskDrive -VMName '%s'` (the path contains <app data dir>\\.vagrant\\%s), then set DEV_ALCHEMY_APP_DATA_DIR=<app data dir> and run `sailwright destroy %s`",
-			vmName, vmName, args,
+				"Find it with `Get-VMHardDiskDrive -VMName '%s'` (the path contains <app data dir>\\.vagrant\\%s), then in PowerShell run `%s; sailwright destroy %s`",
+			vmName, vmName, appDataDirEnvAssignment("<app data dir>"), args,
 		)
 	}
 	return errors.New(msg)
