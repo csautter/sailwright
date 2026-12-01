@@ -36,6 +36,10 @@ jobs:
         run: |
           bash deployments/terraform/scripts/install-check-tools.sh "$RUNNER_TEMP/terraform-tools"
           echo "$RUNNER_TEMP/terraform-tools" >> "$GITHUB_PATH"
+      - name: Install tflint plugins
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: tflint --init --config "$GITHUB_WORKSPACE/deployments/terraform/.tflint.hcl"
       - name: Test local plan safeguards
         run: make test-terraform
       - name: Check formatting, providers, validation and security
