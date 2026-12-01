@@ -48,10 +48,10 @@ func runCommandWithStreamingLogsWithEnvAndObserver(workingDir string, timeout ti
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	redact := newCredentialEnvRedactor(append(os.Environ(), extraEnv...))
+	redactor := newCredentialEnvRedactor(append(os.Environ(), extraEnv...))
 	// #nosec G204,G702 -- callers provide explicit executables and argv slices; no shell interpretation occurs.
 	cmd := exec.CommandContext(ctx, executable, args...)
-	sanitizedArgs := commandArgsForLogs(args, redact)
+	sanitizedArgs := commandArgsForLogs(args, redactor)
 	cmd.Dir = workingDir
 	cmd.Env = winpsenv.CommandEnv(executable, extraEnv)
 
@@ -72,7 +72,7 @@ func runCommandWithStreamingLogsWithEnvAndObserver(workingDir string, timeout ti
 
 	streamOutput := func(output io.Reader, streamName string) {
 		defer streamsWG.Done()
-		logStreamLinesRedacted(output, logPrefix, streamName, redact, onLine)
+		logStreamLinesRedacted(output, logPrefix, streamName, redactor, onLine)
 	}
 
 	streamsWG.Add(2)
@@ -120,49 +120,94 @@ var credentialEnvNames = map[string]bool{"ANSIBLE_BECOME_PASS": true, "ANSIBLE_S
 // is redacted; shorter values would garble unrelated log output.
 const minCredentialRedactLength = 4
 
-// newCredentialEnvRedactor returns a function that replaces the values of
-// credential environment variables in a log line, or nil when there are none.
-func newCredentialEnvRedactor(environ []string) func(string) string {
-	var values []string
+// credentialRedactor masks the values of credential environment variables in
+// log output. A nil *credentialRedactor leaves text unchanged.
+type credentialRedactor struct {
+	// secrets are the values and, for multiline values, their line fragments
+	// (a child's output is logged line by line), longest first.
+	secrets  []string
+	replacer *strings.Replacer
+}
+
+// newCredentialEnvRedactor returns a redactor for the credential environment
+// variables in environ, or nil when there are none.
+func newCredentialEnvRedactor(environ []string) *credentialRedactor {
+	var secrets []string
 	seen := map[string]bool{}
+	add := func(secret string) {
+		if utf8.RuneCountInString(secret) >= minCredentialRedactLength && !seen[secret] {
+			seen[secret] = true
+			secrets = append(secrets, secret)
+		}
+	}
+	isLineBreak := func(r rune) bool { return r == '\r' || r == '\n' }
 	for _, entry := range environ {
 		key, value, found := strings.Cut(entry, "=")
-		if !found || !credentialEnvNames[key] || utf8.RuneCountInString(value) < minCredentialRedactLength || seen[value] {
+		if !found || !credentialEnvNames[key] {
 			continue
 		}
-		seen[value] = true
-		values = append(values, value)
+		add(value)
+		for _, fragment := range strings.FieldsFunc(value, isLineBreak) {
+			add(fragment)
+		}
 	}
-	if len(values) == 0 {
+	if len(secrets) == 0 {
 		return nil
 	}
 	// Longer values first, so one value that contains another is fully redacted.
-	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
-	pairs := make([]string, 0, 2*len(values))
-	for _, value := range values {
-		pairs = append(pairs, value, "***REDACTED***")
+	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	pairs := make([]string, 0, 2*len(secrets))
+	for _, secret := range secrets {
+		pairs = append(pairs, secret, "***REDACTED***")
 	}
-	return strings.NewReplacer(pairs...).Replace
+	return &credentialRedactor{secrets: secrets, replacer: strings.NewReplacer(pairs...)}
+}
+
+// redact replaces every credential value in text.
+func (r *credentialRedactor) redact(text string) string {
+	if r == nil {
+		return text
+	}
+	return r.replacer.Replace(text)
+}
+
+// redactTruncated redacts text that was cut at the line length cap. A
+// credential that straddles the cut is incomplete there and does not match,
+// so the end of text that starts a credential is removed as well.
+func (r *credentialRedactor) redactTruncated(text string) string {
+	if r == nil {
+		return text
+	}
+	text = r.redact(text)
+	for _, secret := range r.secrets {
+		for n := len(secret) - 1; n > 0; n-- {
+			if strings.HasSuffix(text, secret[:n]) {
+				text = text[:len(text)-n]
+				break
+			}
+		}
+	}
+	return text
 }
 
 // commandArgsForLogs returns the copy of args that logs and errors show. The
 // literal credential values are replaced first: the key/value patterns stop at
 // whitespace, so masking `ansible_password='two words'` first would leave
 // "words'" behind, where the literal redaction no longer matches.
-func commandArgsForLogs(args []string, redact func(string) string) []string {
-	if redact != nil {
+func commandArgsForLogs(args []string, redactor *credentialRedactor) []string {
+	if redactor != nil {
 		redacted := make([]string, len(args))
 		for index, arg := range args {
-			redacted[index] = redact(arg)
+			redacted[index] = redactor.redact(arg)
 		}
 		args = redacted
 	}
 	return sanitizeCommandArgsForLogs(args)
 }
 
-// logStreamLinesRedacted is logStreamLines with redact (if non-nil) applied to
-// every logged line. onLine gets the raw line.
-func logStreamLinesRedacted(output io.Reader, logPrefix, streamName string, redact func(string) string, onLine func(line string)) {
+// logStreamLinesRedacted is logStreamLines with redactor (if non-nil) applied
+// to every logged line. onLine gets the raw line.
+func logStreamLinesRedacted(output io.Reader, logPrefix, streamName string, redactor *credentialRedactor, onLine func(line string)) {
 	reader := bufio.NewReaderSize(output, scannerInitialBufferSize)
 	var line []byte
 	truncated := false
@@ -189,8 +234,10 @@ func logStreamLinesRedacted(output io.Reader, logPrefix, streamName string, reda
 			if onLine != nil {
 				onLine(text)
 			}
-			if redact != nil {
-				text = redact(text)
+			if truncated {
+				text = redactor.redactTruncated(text)
+			} else {
+				text = redactor.redact(text)
 			}
 			log.Printf("%s %s: %s%s", logPrefix, streamName, text, suffix)
 		}
@@ -219,8 +266,8 @@ func runCommandWithCombinedOutputWithEnv(workingDir string, timeout time.Duratio
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		redact := newCredentialEnvRedactor(append(os.Environ(), extraEnv...))
-		return string(output), fmt.Errorf("command failed (%s %v): %w", executable, commandArgsForLogs(args, redact), err)
+		redactor := newCredentialEnvRedactor(append(os.Environ(), extraEnv...))
+		return string(output), fmt.Errorf("command failed (%s %v): %w", executable, commandArgsForLogs(args, redactor), err)
 	}
 
 	return string(output), nil

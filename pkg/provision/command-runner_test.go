@@ -52,6 +52,69 @@ func TestLogStreamLines_TruncatesOverlongLinesAndKeepsReading(t *testing.T) {
 	}
 }
 
+// clearCredentialEnv isolates a test from sudo credential variables set in the
+// environment that runs the tests; cases set their own values afterwards.
+func clearCredentialEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"ANSIBLE_BECOME_PASSWORD_FILE", "ANSIBLE_BECOME_PASS", "ANSIBLE_SUDO_PASS"} {
+		t.Setenv(name, "")
+	}
+}
+
+// TestLogStreamLinesRedactsMultilineCredential: a credential containing a line
+// break is logged as successive lines; each fragment is redacted.
+func TestLogStreamLinesRedactsMultilineCredential(t *testing.T) {
+	var logOutput strings.Builder
+	log.SetOutput(&logOutput)
+	defer log.SetOutput(os.Stderr)
+
+	secret := "synthetic-first\r\nsynthetic-second"
+	redactor := newCredentialEnvRedactor([]string{"ANSIBLE_BECOME_PASS=" + secret})
+	var observed []string
+	logStreamLinesRedacted(strings.NewReader("pass="+secret+" end\n"), "[p]", "stdout", redactor, func(line string) {
+		observed = append(observed, line)
+	})
+
+	logged := logOutput.String()
+	for _, leak := range []string{"synthetic-first", "synthetic-second"} {
+		if strings.Contains(logged, leak) {
+			t.Fatalf("log output contains %q:\n%s", leak, logged)
+		}
+	}
+	for _, want := range []string{"stdout: pass=***REDACTED***", "stdout: ***REDACTED*** end"} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("expected log output to contain %q:\n%s", want, logged)
+		}
+	}
+	if !slices.Equal(observed, []string{"pass=synthetic-first", "synthetic-second end"}) {
+		t.Fatalf("the observer must get the raw lines, got %q", observed)
+	}
+}
+
+// TestLogStreamLinesRedactsCredentialAtTruncation: a credential that straddles
+// the line length cap leaves no prefix in the truncated log line.
+func TestLogStreamLinesRedactsCredentialAtTruncation(t *testing.T) {
+	secret := "synthetic-straddling-credential"
+	redactor := newCredentialEnvRedactor([]string{"ANSIBLE_SUDO_PASS=" + secret})
+	for _, cut := range []int{1, 4, len(secret) / 2, len(secret) - 1} {
+		var logOutput strings.Builder
+		log.SetOutput(&logOutput)
+
+		line := strings.Repeat("x", scannerMaxBufferSize-cut) + secret + " tail"
+		var observed string
+		logStreamLinesRedacted(strings.NewReader(line+"\n"), "[p]", "stdout", redactor, func(raw string) { observed = raw })
+		log.SetOutput(os.Stderr)
+
+		logged := logOutput.String()
+		if !strings.Contains(logged, "[line truncated]") || !strings.HasSuffix(strings.TrimSuffix(logged, " [line truncated]\n"), "x") {
+			t.Fatalf("cut %d: expected the truncated line to end before the credential, got suffix %q", cut, logged[len(logged)-64:])
+		}
+		if observed != line[:scannerMaxBufferSize] {
+			t.Fatalf("cut %d: the observer must get the raw truncated line", cut)
+		}
+	}
+}
+
 // TestRunCommandWithStreamingLogsRedactsCredentialEnv: a child that echoes the raw
 // sudo password variables (as Ansible does with ANSIBLE_DEBUG=1) must not leak them
 // into the logs, including the command summary; the line observer gets raw lines.
@@ -61,6 +124,7 @@ func TestRunCommandWithStreamingLogsRedactsCredentialEnv(t *testing.T) {
 	}
 	becomePass := "synthetic two words"
 	sudoPass := "synthetic-sudo-cred-97"
+	clearCredentialEnv(t)
 	t.Setenv("ANSIBLE_BECOME_PASS", becomePass)
 	t.Setenv("ANSIBLE_BECOME_PASSWORD_FILE", "/synthetic/become-file")
 
@@ -122,16 +186,12 @@ func TestRunCommandWithStreamingLogsRedactsCredentialEnv(t *testing.T) {
 // counted in runes, are not redacted.
 func TestNewCredentialEnvRedactorMinimumLength(t *testing.T) {
 	for value, redacted := range map[string]bool{"abc": false, "abcd": true, "äöü": false, "äöüß": true} {
-		redact := newCredentialEnvRedactor([]string{"ANSIBLE_SUDO_PASS=" + value})
-		got := "x " + value + " y"
-		if redact != nil {
-			got = redact(got)
-		}
+		got := newCredentialEnvRedactor([]string{"ANSIBLE_SUDO_PASS=" + value}).redact("x " + value + " y")
 		if strings.Contains(got, value) == redacted {
 			t.Fatalf("value %q: got %q, want redacted=%t", value, got, redacted)
 		}
 	}
-	if redact := newCredentialEnvRedactor([]string{"CUSTOM_PASS=synthetic-custom", "ANSIBLE_BECOME_PASSWORD_FILE=/tmp/pw"}); redact != nil {
+	if redactor := newCredentialEnvRedactor([]string{"CUSTOM_PASS=synthetic-custom", "ANSIBLE_BECOME_PASSWORD_FILE=/tmp/pw"}); redactor != nil {
 		t.Fatal("only ANSIBLE_BECOME_PASS and ANSIBLE_SUDO_PASS are redacted")
 	}
 }
