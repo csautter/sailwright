@@ -6,12 +6,18 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"os/exec"
 	"regexp"
+	"slices"
+	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/csautter/dev-alchemy/internal/winpsenv"
+	"golang.org/x/term"
 )
 
 const (
@@ -35,16 +41,19 @@ func runCommandWithStreamingLogsWithEnv(workingDir string, timeout time.Duration
 
 // runCommandWithStreamingLogsWithEnvAndObserver is like
 // runCommandWithStreamingLogsWithEnv, but additionally invokes onLine with
-// every output line that is logged (the line text after truncation, without
-// the log prefix). onLine may be nil; when it is non-nil it is called from
-// two goroutines (one per stream) and must be safe for concurrent use.
+// every output line (the line text after truncation, without the log prefix).
+// onLine gets every raw line, also when the output is not logged because a
+// sudo password variable is set. onLine may be nil; when it is non-nil it is
+// called from two goroutines (one per stream) and must be safe for concurrent
+// use.
 func runCommandWithStreamingLogsWithEnvAndObserver(workingDir string, timeout time.Duration, executable string, args []string, extraEnv []string, logPrefix string, onLine func(line string)) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
+	credentials := credentialEnvValues(append(os.Environ(), extraEnv...))
 	// #nosec G204,G702 -- callers provide explicit executables and argv slices; no shell interpretation occurs.
 	cmd := exec.CommandContext(ctx, executable, args...)
-	sanitizedArgs := sanitizeCommandArgsForLogs(args)
+	sanitizedArgs := commandArgsForLogs(args, credentials)
 	cmd.Dir = workingDir
 	cmd.Env = winpsenv.CommandEnv(executable, extraEnv)
 
@@ -61,11 +70,23 @@ func runCommandWithStreamingLogsWithEnvAndObserver(workingDir string, timeout ti
 		return fmt.Errorf("failed to start command %q %v: %w", executable, sanitizedArgs, err)
 	}
 
+	// A child such as Ansible can echo the sudo password (for example with
+	// ANSIBLE_DEBUG=1), so its output is not logged while one is set. It is
+	// still shown when stderr is a terminal, which only the user sees.
+	logOutput := len(credentials) == 0
+	var display *lineDisplay
+	if !logOutput {
+		log.Printf("%s output of this command is not logged because a sudo password variable (ANSIBLE_BECOME_PASS or ANSIBLE_SUDO_PASS) is set", logPrefix)
+		if writer := suppressedOutputTerminal(); writer != nil {
+			display = &lineDisplay{writer: writer}
+		}
+	}
+
 	var streamsWG sync.WaitGroup
 
 	streamOutput := func(output io.Reader, streamName string) {
 		defer streamsWG.Done()
-		logStreamLines(output, logPrefix, streamName, onLine)
+		streamLines(output, logPrefix, streamName, logOutput, display, onLine)
 	}
 
 	streamsWG.Add(2)
@@ -101,6 +122,78 @@ func runCommandWithStreamingLogsWithEnvAndObserver(workingDir string, timeout ti
 // truncated instead of aborting, so the pipe is always drained and the child
 // process never blocks on a full pipe.
 func logStreamLines(output io.Reader, logPrefix, streamName string, onLine func(line string)) {
+	streamLines(output, logPrefix, streamName, true, nil, onLine)
+}
+
+// suppressedOutputTerminal returns where child output goes while it is not
+// logged: stderr when it is a terminal, otherwise nil (nothing is shown).
+// Tests replace it.
+var suppressedOutputTerminal = func() io.Writer { return terminalWriter(os.Stderr) }
+
+// terminalWriter returns file if it is a terminal, otherwise nil.
+func terminalWriter(file *os.File) io.Writer {
+	if file == nil || !term.IsTerminal(int(file.Fd())) { // #nosec G115 -- file descriptors fit in int.
+		return nil
+	}
+	return file
+}
+
+// lineDisplay writes whole lines to a terminal, bypassing the log package;
+// both output streams share it.
+type lineDisplay struct {
+	mu     sync.Mutex
+	writer io.Writer
+}
+
+func (d *lineDisplay) writeLine(text string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, _ = io.WriteString(d.writer, text+"\n")
+}
+
+// credentialEnvNames are the environment variables that carry the raw sudo
+// password for Ansible.
+var credentialEnvNames = map[string]bool{"ANSIBLE_BECOME_PASS": true, "ANSIBLE_SUDO_PASS": true}
+
+// minCredentialMaskLength is the shortest value, in characters (runes), that
+// commandArgsForLogs masks; shorter values would garble unrelated arguments.
+const minCredentialMaskLength = 4
+
+// credentialEnvValues returns the non-empty values of the credential
+// environment variables in environ.
+func credentialEnvValues(environ []string) []string {
+	var values []string
+	for _, entry := range environ {
+		if key, value, found := strings.Cut(entry, "="); found && credentialEnvNames[key] && value != "" {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+// commandArgsForLogs returns the copy of args that logs and errors show. The
+// credential values (at least minCredentialMaskLength runes, longest first) are
+// replaced first: the key/value patterns stop at whitespace, so masking
+// `ansible_password='two words'` first would leave "words'" behind.
+func commandArgsForLogs(args []string, credentials []string) []string {
+	credentials = slices.Clone(credentials)
+	sort.Slice(credentials, func(i, j int) bool { return len(credentials[i]) > len(credentials[j]) })
+	masked := make([]string, len(args))
+	for index, arg := range args {
+		for _, credential := range credentials {
+			if utf8.RuneCountInString(credential) >= minCredentialMaskLength {
+				arg = strings.ReplaceAll(arg, credential, "***REDACTED***")
+			}
+		}
+		masked[index] = arg
+	}
+	return sanitizeCommandArgsForLogs(masked)
+}
+
+// streamLines reads output line by line, passes every line to onLine (if
+// non-nil), logs it when logOutput is true and otherwise writes it to display
+// (if non-nil). Lines longer than scannerMaxBufferSize are truncated.
+func streamLines(output io.Reader, logPrefix, streamName string, logOutput bool, display *lineDisplay, onLine func(line string)) {
 	reader := bufio.NewReaderSize(output, scannerInitialBufferSize)
 	var line []byte
 	truncated := false
@@ -119,13 +212,18 @@ func logStreamLines(output io.Reader, logPrefix, streamName string, onLine func(
 				line = line[:scannerMaxBufferSize]
 				truncated = true
 			}
+			text := string(line)
+			if onLine != nil {
+				onLine(text)
+			}
 			suffix := ""
 			if truncated {
 				suffix = " [line truncated]"
 			}
-			log.Printf("%s %s: %s%s", logPrefix, streamName, line, suffix)
-			if onLine != nil {
-				onLine(string(line))
+			if logOutput {
+				log.Printf("%s %s: %s%s", logPrefix, streamName, text, suffix)
+			} else if display != nil {
+				display.writeLine(text + suffix)
 			}
 		}
 		line, truncated = line[:0], false
@@ -153,7 +251,8 @@ func runCommandWithCombinedOutputWithEnv(workingDir string, timeout time.Duratio
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return string(output), fmt.Errorf("command failed (%s %v): %w", executable, sanitizeCommandArgsForLogs(args), err)
+		credentials := credentialEnvValues(append(os.Environ(), extraEnv...))
+		return string(output), fmt.Errorf("command failed (%s %v): %w", executable, commandArgsForLogs(args, credentials), err)
 	}
 
 	return string(output), nil

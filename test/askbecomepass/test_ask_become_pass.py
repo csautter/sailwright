@@ -293,7 +293,7 @@ class AskBecomePassTest(unittest.TestCase):
         )
         self.assert_no_timeout(run)
         self.assertNotEqual(run.exit_code, 0)
-        self.assertIn("--ask-become-pass is only supported for local provisioning", run.plain)
+        self.assertIn("--ask-become-pass and --no-ask-become-pass are only supported for local provisioning", run.plain)
 
     def test_rejects_run_without_terminal(self):
         result = subprocess.run(

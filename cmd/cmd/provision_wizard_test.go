@@ -37,11 +37,30 @@ func TestWizardPreviewApplyAndCommand(t *testing.T) {
 	}{
 		{"preview and apply", true, true}, {"preview only", true, false}, {"apply without preview", false, true}, {"decline without preview", false, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) { testWizardFlow(t, tc.preview, tc.apply) })
+		t.Run(tc.name, func(t *testing.T) { testWizardFlow(t, tc.preview, tc.apply, true, false) })
 	}
 }
 
-func testWizardFlow(t *testing.T, preview, apply bool) {
+// TestWizardUsesSharedSudoDecision checks that the wizard makes the sudo password
+// decision of the direct CLI: a non-root run asks without -K, and the tip repeats
+// only an explicit -K.
+func TestWizardUsesSharedSudoDecision(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local Windows provisioning uses no sudo")
+	}
+	t.Run("automatic", func(t *testing.T) { testWizardFlow(t, true, true, false, false) })
+	t.Run("explicit -K", func(t *testing.T) { testWizardFlow(t, true, true, false, true) })
+}
+
+// testWizardFlow runs the wizard against a local catalog. asRoot selects the user
+// the run counts as, and withK sets -K on the command line.
+func testWizardFlow(t *testing.T, preview, apply, asRoot, withK bool) {
+	isolateAnsibleBecomeEnv(t)
+	useRootUser(t, asRoot)
+	previousAsk := askBecomePass
+	askBecomePass = withK
+	defer func() { askBecomePass = previousAsk }()
+	wantAsk := !asRoot || withK
 	dirs := alchemy_build.GetDirectoriesInstance()
 	previousDirs := *dirs
 	defer func() { *dirs = previousDirs }()
@@ -88,6 +107,9 @@ func testWizardFlow(t *testing.T, preview, apply bool) {
 	checks := []bool{}
 	runProvisionFunc = func(vm alchemy_build.VirtualMachineConfig, opts provision.ProvisionOptions) error {
 		checks = append(checks, opts.Check)
+		if opts.AskBecomePass != wantAsk {
+			t.Fatalf("AskBecomePass = %t, want %t", opts.AskBecomePass, wantAsk)
+		}
 		if _, err := os.Stat(opts.PlaybookPath); err != nil {
 			t.Fatal(err)
 		}
@@ -97,13 +119,10 @@ func testWizardFlow(t *testing.T, preview, apply bool) {
 	defer func() { provisionCmd.SetOut(nil); provisionCmd.SetIn(nil) }()
 	provisionCmd.SetOut(&output)
 	provisionCmd.SetIn(strings.NewReader(""))
-	oldNeedsSudo := wizardNeedsSudoPasswordFunc
-	defer func() { wizardNeedsSudoPasswordFunc = oldNeedsSudo }()
-	wizardNeedsSudoPasswordFunc = func() bool { return false }
 	if err := provisionWizard(provisionCmd); err != nil {
 		t.Fatal(err)
 	}
-	if len(selectedRoles) != 0 || playbookPath != "" || check || assumeYes || askBecomePass {
+	if len(selectedRoles) != 0 || playbookPath != "" || check || assumeYes || askBecomePass != withK {
 		t.Fatalf("wizard changed flag globals: roles=%v playbook=%q check=%t yes=%t ask=%t", selectedRoles, playbookPath, check, assumeYes, askBecomePass)
 	}
 	expected := []bool{}
@@ -116,7 +135,7 @@ func testWizardFlow(t *testing.T, preview, apply bool) {
 	if !slices.Equal(checks, expected) {
 		t.Fatalf("runs: %v, expected: %v", checks, expected)
 	}
-	if !strings.Contains(output.String(), "sailwright provision local --role tool") {
+	if !strings.Contains(output.String(), "sailwright provision local --role tool") || strings.Contains(output.String(), "--ask-become-pass") != withK {
 		t.Fatalf("output: %s", output.String())
 	}
 	files, _ := filepath.Glob(filepath.Join(root, "cache/selected-playbooks/*.yml"))

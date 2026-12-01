@@ -88,6 +88,7 @@ func TestBecomeSupported(t *testing.T) {
 		"provision --yes local":                   want,
 		"provision -K local":                      want,
 		"provision --ask-become-pass local":       want,
+		"provision --no-ask-become-pass local":    want,
 		"provision ubuntu --check":                false,
 		"install":                                 false,
 		"provision -- local":                      false,
@@ -142,6 +143,10 @@ func TestApprovalPromptShowsBecomeWarning(t *testing.T) {
 	waitFor(t, func() bool { return strings.Contains(out.String(), `"approve-sudo job1"`) })
 	if !strings.Contains(out.String(), "WARNING:   Ansible args after -- can point the play at another host") || !strings.Contains(out.String(), `"approve-sudo job1"`) {
 		t.Fatalf("the prompt must offer approve-sudo with the warning:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), `plain "approve" stops before Ansible starts unless the job runs as root,`) ||
+		!strings.Contains(out.String(), "supplies a password or its command shows --no-ask-become-pass") {
+		t.Fatalf("the prompt must explain the early stop of a plain approve:\n%s", out.String())
 	}
 	if _, err := io.WriteString(writer, "deny job1\n"); err != nil {
 		t.Fatal(err)

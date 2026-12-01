@@ -136,7 +136,7 @@ jobs:
           YAML
           cd /tmp
           ANSIBLE_PYTHON_INTERPRETER="$TEST_PYTHON" \
-            "$TEST_ROOT/bin/sailwright" provision local --check --yes --playbook "$TEST_ROOT/smoke.yml"
+            "$TEST_ROOT/bin/sailwright" provision local --check --yes --no-ask-become-pass --playbook "$TEST_ROOT/smoke.yml"
 
       - name: Copy tests and fixture where the test user can read them
         run: |

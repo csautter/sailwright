@@ -159,7 +159,8 @@ jobs:
           export DEV_ALCHEMY_APP_DATA_DIR="$RUNNER_TEMP/local-provision-data"
           export DEV_ALCHEMY_CONFIG_DIR="$RUNNER_TEMP/local-provision-config"
           for phase in check apply idempotency; do
-            args=(provision local --playbook playbooks/setup.yml --yes --verbosity 0)
+            # No terminal here; the runner user has passwordless sudo.
+            args=(provision local --playbook playbooks/setup.yml --yes --no-ask-become-pass --verbosity 0)
             if [[ "$phase" == check ]]; then args+=(--check); fi
             "$SAILWRIGHT_LOCAL_TEST_BIN" "${args[@]}" 2>&1 | tee "$log_dir/$phase.log"
             python test/localprovision/scripts/check_recap.py "$log_dir/$phase.log" "$phase"

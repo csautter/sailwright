@@ -260,3 +260,26 @@ func TestRunCommandWithStreamingLogsWithEnvAndObserver(t *testing.T) {
 		}
 	}
 }
+
+func TestNoHostsDetectorSeesRawLinesThroughRedactingRunner(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh is not available on windows")
+	}
+	// A credential value that collides with the no-hosts marker text.
+	t.Setenv("ANSIBLE_BECOME_PASS", "hosts")
+
+	detector := &ansibleNoHostsDetector{}
+	runErr := runCommandWithStreamingLogsWithEnvAndObserver(
+		t.TempDir(),
+		30*time.Second,
+		"sh",
+		[]string{"-c", `printf '%s' "$1"`, "sh", ansibleNoHostsOutput},
+		nil,
+		"[test]",
+		detector.observe,
+	)
+	err := ansibleProvisionRunResult(runErr, detector, []string{"playbook.yml"})
+	if !errors.Is(err, errAnsibleNoHostsMatched) {
+		t.Fatalf("expected errAnsibleNoHostsMatched, got %v", err)
+	}
+}

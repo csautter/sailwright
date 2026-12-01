@@ -25,6 +25,7 @@ var (
 	inventoryPath       string
 	ansibleVerbosity    int
 	askBecomePass       bool
+	noAskBecomePass     bool
 )
 
 const localProvisionVirtualizationEngine = alchemy_build.VirtualizationEngine("local")
@@ -129,6 +130,11 @@ Use sailwright provision catalog to discover tools and setups.
 Important Ansible options exposed directly:
   --check, --dry-run      Run ansible-playbook with --check.
   -K, --ask-become-pass   Ask for the sudo password that tasks with become need. Local macOS and Linux provisioning only.
+  --no-ask-become-pass    Do not ask for the sudo password (local macOS and Linux only); you make sure no task needs it.
+                          Without -K or this flag, a non-root local run asks for the sudo password in a terminal and
+                          stops before Ansible starts without one, unless it gets the password through
+                          -- --become-password-file <path>, ANSIBLE_BECOME_PASSWORD_FILE, ANSIBLE_BECOME_PASS or
+                          ANSIBLE_SUDO_PASS. See docs/local-provisioning.md.
   --proto PROTO          For local Windows provisioning, select winrm (default) or ssh.
   --force-winrm-uninstall For local Windows WinRM provisioning, force cleanup to disable WinRM.
   --force-ssh-uninstall   For local Windows SSH provisioning, force cleanup to disable sshd, remove SSH firewall rules, and remove the transient user without uninstalling OpenSSH Server.
@@ -176,6 +182,7 @@ Examples:
 			check:            check,
 			assumeYes:        assumeYes,
 			askBecomePass:    askBecomePass,
+			noAskBecomePass:  noAskBecomePass,
 		})
 	},
 }
@@ -194,6 +201,7 @@ type provisionRequest struct {
 	check            bool
 	assumeYes        bool
 	askBecomePass    bool
+	noAskBecomePass  bool
 }
 
 func executeProvision(cmd *cobra.Command, req provisionRequest) error {
@@ -245,16 +253,8 @@ func executeProvision(cmd *cobra.Command, req provisionRequest) error {
 		if cmd.Flags().Changed("proto") && selectedVM.HostOs != alchemy_build.HostOsWindows {
 			return fmt.Errorf("❌ --proto is only supported for local Windows provisioning")
 		}
-		if req.askBecomePass {
-			if selectedVM.HostOs == alchemy_build.HostOsWindows {
-				return fmt.Errorf("❌ --ask-become-pass is not supported for local Windows provisioning; Sailwright connects with a temporary administrator account")
-			}
-			if !isInteractiveInput(cmd.InOrStdin()) {
-				return fmt.Errorf("❌ --ask-become-pass needs an interactive terminal; pass `-- --become-password-file <path>` instead")
-			}
-			if hasBecomePasswordFileArg(req.extraArgs) {
-				return fmt.Errorf("❌ --ask-become-pass cannot be combined with --become-password-file; use one of them")
-			}
+		if (req.askBecomePass || req.noAskBecomePass) && selectedVM.HostOs == alchemy_build.HostOsWindows {
+			return fmt.Errorf("❌ --ask-become-pass and --no-ask-become-pass are not supported for local Windows provisioning; Sailwright connects with a temporary administrator account")
 		}
 		if selectedVM.HostOs == alchemy_build.HostOsWindows &&
 			options.LocalWindowsProtocol == alchemy_provision.LocalWindowsProvisionProtocolSSH &&
@@ -265,6 +265,19 @@ func executeProvision(cmd *cobra.Command, req provisionRequest) error {
 			options.LocalWindowsProtocol == alchemy_provision.LocalWindowsProvisionProtocolWinRM &&
 			forceSSHUninstall {
 			return fmt.Errorf("❌ --force-ssh-uninstall is only supported with local Windows --proto ssh")
+		}
+		if selectedVM.HostOs != alchemy_build.HostOsWindows {
+			decision, err := resolveLocalBecomePassword(becomeDecisionInput{
+				extraArgs:       req.extraArgs,
+				askBecomePass:   req.askBecomePass,
+				noAskBecomePass: req.noAskBecomePass,
+				interactive:     canPromptForBecomePassword(cmd.InOrStdin()),
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.ErrOrStderr(), decision.reason)
+			options.AskBecomePass = decision.ask
 		}
 
 		if err := confirmProvisionIntent(cmd, selectedVM, options, req.assumeYes); err != nil {
@@ -291,8 +304,8 @@ func executeProvision(cmd *cobra.Command, req provisionRequest) error {
 	if forceSSHUninstall {
 		return fmt.Errorf("❌ --force-ssh-uninstall is only supported for local Windows provisioning")
 	}
-	if req.askBecomePass {
-		return fmt.Errorf("❌ --ask-become-pass is only supported for local provisioning; Sailwright sets the credentials for VM targets")
+	if req.askBecomePass || req.noAskBecomePass {
+		return fmt.Errorf("❌ --ask-become-pass and --no-ask-become-pass are only supported for local provisioning; Sailwright sets the credentials for VM targets")
 	}
 
 	osType := alchemy_build.TargetType(osName, req.osType)
@@ -364,6 +377,7 @@ func init() {
 	provisionCmd.Flags().BoolVar(&check, "check", false, "Run ansible with --check (dry-run)")
 	provisionCmd.Flags().BoolVar(&check, "dry-run", false, "Alias for --check")
 	provisionCmd.Flags().BoolVarP(&askBecomePass, "ask-become-pass", "K", false, "Ask for the sudo password that tasks with become need (local macOS and Linux provisioning only)")
+	provisionCmd.Flags().BoolVar(&noAskBecomePass, "no-ask-become-pass", false, "Do not ask for the sudo password; you make sure no task needs it (local macOS and Linux provisioning only)")
 	provisionCmd.Flags().StringVar(&localProvisionProto, "proto", string(alchemy_provision.DefaultLocalWindowsProvisionProtocol()), "Local Windows provision transport: winrm or ssh")
 	provisionCmd.Flags().IntVar(&ansibleVerbosity, "verbosity", 3, "Ansible verbosity level (0-4). Default 3 is equivalent to -vvv")
 	provisionCmd.Flags().StringArrayVar(&selectedRoles, "role", nil, "Install a role from the catalog (repeatable; cannot be combined with --playbook)")
@@ -402,18 +416,6 @@ func splitProvisionArgs(cmd *cobra.Command, args []string) (string, []string) {
 	}
 
 	return args[0], extraAnsibleArgs
-}
-
-// hasBecomePasswordFileArg reports whether the passthrough Ansible args already supply
-// a become password file, which ansible-playbook rejects together with --ask-become-pass.
-func hasBecomePasswordFileArg(args []string) bool {
-	for _, arg := range args {
-		name, _, _ := strings.Cut(arg, "=")
-		if name == "--become-password-file" || name == "--become-pass-file" {
-			return true
-		}
-	}
-	return false
 }
 
 func confirmProvisionIntent(cmd *cobra.Command, vm alchemy_build.VirtualMachineConfig, options alchemy_provision.ProvisionOptions, assumeYes bool) error {

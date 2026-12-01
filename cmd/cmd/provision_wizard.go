@@ -3,8 +3,6 @@ package cmd
 import (
 	"fmt"
 	"os"
-	"os/exec"
-	"os/user"
 	"runtime"
 	"strings"
 
@@ -23,20 +21,21 @@ var runWizardForm = func(cmd *cobra.Command, fields ...huh.Field) error {
 // wizardSelection is the state collected by the wizard's phases. Running it
 // builds provisionRequest values instead of changing package-level flags.
 type wizardSelection struct {
-	vm            alchemy_build.VirtualMachineConfig
-	targetOS      string
-	roles         []string
-	playbook      string
-	preview       bool
-	askBecomePass bool
-	assumeYes     bool
+	vm              alchemy_build.VirtualMachineConfig
+	targetOS        string
+	roles           []string
+	playbook        string
+	preview         bool
+	askBecomePass   bool
+	noAskBecomePass bool
+	assumeYes       bool
 }
 
 func provisionWizard(cmd *cobra.Command) error {
 	if !isInteractiveInput(cmd.InOrStdin()) {
 		return fmt.Errorf("choose a target: run `sailwright provision local --check` or `sailwright provision list`")
 	}
-	sel := wizardSelection{askBecomePass: askBecomePass, assumeYes: assumeYes}
+	sel := wizardSelection{askBecomePass: askBecomePass, noAskBecomePass: noAskBecomePass, assumeYes: assumeYes}
 	if err := wizardSelectTarget(cmd, &sel); err != nil {
 		return err
 	}
@@ -133,7 +132,7 @@ func wizardSelectContent(cmd *cobra.Command, sel *wizardSelection) error {
 	}))
 }
 
-// wizardConfirmExecution asks about preview, sudo and Windows elevation.
+// wizardConfirmExecution asks about preview and Windows elevation.
 func wizardConfirmExecution(cmd *cobra.Command, sel *wizardSelection) error {
 	sel.preview = true
 	if err := runWizardForm(cmd, huh.NewConfirm().Title("Preview first (no changes)?").Value(&sel.preview)); err != nil {
@@ -143,9 +142,7 @@ func wizardConfirmExecution(cmd *cobra.Command, sel *wizardSelection) error {
 		return nil
 	}
 	if sel.vm.HostOs != alchemy_build.HostOsWindows {
-		if !sel.askBecomePass {
-			sel.askBecomePass = wizardNeedsSudoPasswordFunc()
-		}
+		// executeProvision makes the sudo password decision for every entry point.
 		return nil
 	}
 	if sel.assumeYes {
@@ -178,6 +175,7 @@ func wizardExecute(cmd *cobra.Command, sel wizardSelection) error {
 			check:            check,
 			assumeYes:        sel.assumeYes,
 			askBecomePass:    sel.askBecomePass,
+			noAskBecomePass:  sel.noAskBecomePass,
 		}
 	}
 	applied := false
@@ -198,16 +196,6 @@ func wizardExecute(cmd *cobra.Command, sel wizardSelection) error {
 	}
 	applied = true
 	return executeProvision(cmd, request(false))
-}
-
-// wizardNeedsSudoPasswordFunc is replaceable so tests never invoke sudo.
-var wizardNeedsSudoPasswordFunc = wizardNeedsSudoPassword
-
-func wizardNeedsSudoPassword() bool {
-	if current, err := user.Current(); err == nil && current.Uid == "0" {
-		return false
-	}
-	return exec.Command("sudo", "-n", "true").Run() != nil
 }
 
 func wizardCommand(cmd *cobra.Command, vm alchemy_build.VirtualMachineConfig, roles []string, playbook string, preview, ask, yes bool) string {
