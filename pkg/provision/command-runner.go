@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -40,18 +41,18 @@ func runCommandWithStreamingLogsWithEnv(workingDir string, timeout time.Duration
 // runCommandWithStreamingLogsWithEnvAndObserver is like
 // runCommandWithStreamingLogsWithEnv, but additionally invokes onLine with
 // every output line (the line text after truncation, without the log prefix).
-// onLine gets the raw line, before credential redaction, so decisions taken
-// from the output do not depend on it; only what is logged is redacted. onLine
-// may be nil; when it is non-nil it is called from two goroutines (one per
-// stream) and must be safe for concurrent use.
+// onLine gets every raw line, also when the output is not logged because a
+// sudo password variable is set. onLine may be nil; when it is non-nil it is
+// called from two goroutines (one per stream) and must be safe for concurrent
+// use.
 func runCommandWithStreamingLogsWithEnvAndObserver(workingDir string, timeout time.Duration, executable string, args []string, extraEnv []string, logPrefix string, onLine func(line string)) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	redactor := newCredentialEnvRedactor(append(os.Environ(), extraEnv...))
+	credentials := credentialEnvValues(append(os.Environ(), extraEnv...))
 	// #nosec G204,G702 -- callers provide explicit executables and argv slices; no shell interpretation occurs.
 	cmd := exec.CommandContext(ctx, executable, args...)
-	sanitizedArgs := commandArgsForLogs(args, redactor)
+	sanitizedArgs := commandArgsForLogs(args, credentials)
 	cmd.Dir = workingDir
 	cmd.Env = winpsenv.CommandEnv(executable, extraEnv)
 
@@ -68,11 +69,18 @@ func runCommandWithStreamingLogsWithEnvAndObserver(workingDir string, timeout ti
 		return fmt.Errorf("failed to start command %q %v: %w", executable, sanitizedArgs, err)
 	}
 
+	// A child such as Ansible can echo the sudo password (for example with
+	// ANSIBLE_DEBUG=1), so its output is not logged while one is set.
+	logOutput := len(credentials) == 0
+	if !logOutput {
+		log.Printf("%s output of this command is not logged because a sudo password variable (ANSIBLE_BECOME_PASS or ANSIBLE_SUDO_PASS) is set", logPrefix)
+	}
+
 	var streamsWG sync.WaitGroup
 
 	streamOutput := func(output io.Reader, streamName string) {
 		defer streamsWG.Done()
-		logStreamLinesRedacted(output, logPrefix, streamName, redactor, onLine)
+		streamLines(output, logPrefix, streamName, logOutput, onLine)
 	}
 
 	streamsWG.Add(2)
@@ -108,106 +116,52 @@ func runCommandWithStreamingLogsWithEnvAndObserver(workingDir string, timeout ti
 // truncated instead of aborting, so the pipe is always drained and the child
 // process never blocks on a full pipe.
 func logStreamLines(output io.Reader, logPrefix, streamName string, onLine func(line string)) {
-	logStreamLinesRedacted(output, logPrefix, streamName, nil, onLine)
+	streamLines(output, logPrefix, streamName, true, onLine)
 }
 
 // credentialEnvNames are the environment variables that carry the raw sudo
-// password for Ansible. A child such as Ansible can echo their values (for
-// example with ANSIBLE_DEBUG=1), so logs redact them.
+// password for Ansible.
 var credentialEnvNames = map[string]bool{"ANSIBLE_BECOME_PASS": true, "ANSIBLE_SUDO_PASS": true}
 
-// minCredentialRedactLength is the shortest value, in characters (runes), that
-// is redacted; shorter values would garble unrelated log output.
-const minCredentialRedactLength = 4
+// minCredentialMaskLength is the shortest value, in characters (runes), that
+// commandArgsForLogs masks; shorter values would garble unrelated arguments.
+const minCredentialMaskLength = 4
 
-// credentialRedactor masks the values of credential environment variables in
-// log output. A nil *credentialRedactor leaves text unchanged.
-type credentialRedactor struct {
-	// secrets are the values and, for multiline values, their line fragments
-	// (a child's output is logged line by line), longest first.
-	secrets  []string
-	replacer *strings.Replacer
-}
-
-// newCredentialEnvRedactor returns a redactor for the credential environment
-// variables in environ, or nil when there are none.
-func newCredentialEnvRedactor(environ []string) *credentialRedactor {
-	var secrets []string
-	seen := map[string]bool{}
-	add := func(secret string) {
-		if utf8.RuneCountInString(secret) >= minCredentialRedactLength && !seen[secret] {
-			seen[secret] = true
-			secrets = append(secrets, secret)
-		}
-	}
-	isLineBreak := func(r rune) bool { return r == '\r' || r == '\n' }
+// credentialEnvValues returns the non-empty values of the credential
+// environment variables in environ.
+func credentialEnvValues(environ []string) []string {
+	var values []string
 	for _, entry := range environ {
-		key, value, found := strings.Cut(entry, "=")
-		if !found || !credentialEnvNames[key] {
-			continue
-		}
-		add(value)
-		for _, fragment := range strings.FieldsFunc(value, isLineBreak) {
-			add(fragment)
+		if key, value, found := strings.Cut(entry, "="); found && credentialEnvNames[key] && value != "" {
+			values = append(values, value)
 		}
 	}
-	if len(secrets) == 0 {
-		return nil
-	}
-	// Longer values first, so one value that contains another is fully redacted.
-	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
-	pairs := make([]string, 0, 2*len(secrets))
-	for _, secret := range secrets {
-		pairs = append(pairs, secret, "***REDACTED***")
-	}
-	return &credentialRedactor{secrets: secrets, replacer: strings.NewReplacer(pairs...)}
-}
-
-// redact replaces every credential value in text.
-func (r *credentialRedactor) redact(text string) string {
-	if r == nil {
-		return text
-	}
-	return r.replacer.Replace(text)
-}
-
-// redactTruncated redacts text that was cut at the line length cap. A
-// credential that straddles the cut is incomplete there and does not match,
-// so the end of text that starts a credential is removed as well.
-func (r *credentialRedactor) redactTruncated(text string) string {
-	if r == nil {
-		return text
-	}
-	text = r.redact(text)
-	for _, secret := range r.secrets {
-		for n := len(secret) - 1; n > 0; n-- {
-			if strings.HasSuffix(text, secret[:n]) {
-				text = text[:len(text)-n]
-				break
-			}
-		}
-	}
-	return text
+	return values
 }
 
 // commandArgsForLogs returns the copy of args that logs and errors show. The
-// literal credential values are replaced first: the key/value patterns stop at
-// whitespace, so masking `ansible_password='two words'` first would leave
-// "words'" behind, where the literal redaction no longer matches.
-func commandArgsForLogs(args []string, redactor *credentialRedactor) []string {
-	if redactor != nil {
-		redacted := make([]string, len(args))
-		for index, arg := range args {
-			redacted[index] = redactor.redact(arg)
+// credential values (at least minCredentialMaskLength runes, longest first) are
+// replaced first: the key/value patterns stop at whitespace, so masking
+// `ansible_password='two words'` first would leave "words'" behind.
+func commandArgsForLogs(args []string, credentials []string) []string {
+	credentials = slices.Clone(credentials)
+	sort.Slice(credentials, func(i, j int) bool { return len(credentials[i]) > len(credentials[j]) })
+	masked := make([]string, len(args))
+	for index, arg := range args {
+		for _, credential := range credentials {
+			if utf8.RuneCountInString(credential) >= minCredentialMaskLength {
+				arg = strings.ReplaceAll(arg, credential, "***REDACTED***")
+			}
 		}
-		args = redacted
+		masked[index] = arg
 	}
-	return sanitizeCommandArgsForLogs(args)
+	return sanitizeCommandArgsForLogs(masked)
 }
 
-// logStreamLinesRedacted is logStreamLines with redactor (if non-nil) applied
-// to every logged line. onLine gets the raw line.
-func logStreamLinesRedacted(output io.Reader, logPrefix, streamName string, redactor *credentialRedactor, onLine func(line string)) {
+// streamLines reads output line by line, passes every line to onLine (if
+// non-nil) and logs it when logOutput is true. Lines longer than
+// scannerMaxBufferSize are truncated.
+func streamLines(output io.Reader, logPrefix, streamName string, logOutput bool, onLine func(line string)) {
 	reader := bufio.NewReaderSize(output, scannerInitialBufferSize)
 	var line []byte
 	truncated := false
@@ -226,20 +180,17 @@ func logStreamLinesRedacted(output io.Reader, logPrefix, streamName string, reda
 				line = line[:scannerMaxBufferSize]
 				truncated = true
 			}
-			suffix := ""
-			if truncated {
-				suffix = " [line truncated]"
-			}
 			text := string(line)
 			if onLine != nil {
 				onLine(text)
 			}
-			if truncated {
-				text = redactor.redactTruncated(text)
-			} else {
-				text = redactor.redact(text)
+			if logOutput {
+				suffix := ""
+				if truncated {
+					suffix = " [line truncated]"
+				}
+				log.Printf("%s %s: %s%s", logPrefix, streamName, text, suffix)
 			}
-			log.Printf("%s %s: %s%s", logPrefix, streamName, text, suffix)
 		}
 		line, truncated = line[:0], false
 		if err != nil {
@@ -266,8 +217,8 @@ func runCommandWithCombinedOutputWithEnv(workingDir string, timeout time.Duratio
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		redactor := newCredentialEnvRedactor(append(os.Environ(), extraEnv...))
-		return string(output), fmt.Errorf("command failed (%s %v): %w", executable, commandArgsForLogs(args, redactor), err)
+		credentials := credentialEnvValues(append(os.Environ(), extraEnv...))
+		return string(output), fmt.Errorf("command failed (%s %v): %w", executable, commandArgsForLogs(args, credentials), err)
 	}
 
 	return string(output), nil
