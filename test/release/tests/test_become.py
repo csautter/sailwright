@@ -42,7 +42,8 @@ credential_env = dict(
     for name in credential_names if name in os.environ
 )
 with open(os.environ["STUB_LOG"], "a") as log:
-    log.write(json.dumps(dict(args=args, credential_env=credential_env)) + "\\n")
+    log.write(json.dumps(dict(args=args, credential_env=credential_env,
+                              ask_env=os.environ.get("ANSIBLE_BECOME_ASK_PASS"))) + "\\n")
 head, extra = (args[: args.index("--")], args[args.index("--") + 1:]) if "--" in args else (args, [])
 ask = "-K" in head or "--ask-become-pass" in head or "-K" in extra
 noask = "--no-ask-become-pass" in head
@@ -128,6 +129,7 @@ class BecomeMappingTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.password_file = Path(self.directory.name) / "pw"
         self.password_file.write_text(SECRET + "\n")
+        self.password_file.chmod(0o600)
 
     def test_none_maps_to_no_ask_become_pass(self):
         status, mode, file, args, _ = resolve("none", 1000)
@@ -177,6 +179,24 @@ class BecomeMappingTests(unittest.TestCase):
         directory = resolve(f"file:{self.directory.name}", 1000)
         self.assertEqual(directory[0], 2)
 
+    def test_file_needs_owner_only_permissions_without_executable_bit(self):
+        for mode, accepted in ((0o600, True), (0o400, True), (0o644, False), (0o640, False),
+                               (0o700, False), (0o500, False), (0o4600, False)):
+            with self.subTest(mode=oct(mode)):
+                self.password_file.chmod(mode)
+                status, mode_name, _, args, stderr = resolve(f"file:{self.password_file}", 1000)
+                if accepted:
+                    self.assertEqual((status, mode_name), (0, "file"), stderr)
+                else:
+                    self.assertEqual((status, args), (2, []))
+                    self.assertIn("must have mode 0600 or 0400", stderr)
+                self.assertNotIn(SECRET, stderr)
+
+    def test_symlink_to_a_regular_owner_only_file_is_accepted(self):
+        link = Path(self.directory.name) / "link"
+        link.symlink_to(self.password_file)
+        self.assertEqual(resolve(f"file:{link}", 1000)[:2], (0, "file"))
+
     def test_file_inside_the_run_directory_is_refused(self):
         status, _, _, _, stderr = resolve(f"file:{self.password_file}", 1000, self.directory.name)
         self.assertEqual(status, 2)
@@ -199,6 +219,7 @@ class ProvisionLocalPhaseTests(unittest.TestCase):
         self.secret_dir.mkdir()
         self.password_file = self.secret_dir / "pw"
         self.password_file.write_text(SECRET + "\n")
+        self.password_file.chmod(0o600)
         self._script(self.bin / "sailwright",
                      FAKE_SAILWRIGHT.format(python=sys.executable, credential_names=BECOME_ENV))
         self._script(self.bin / "sailwright-gateway", "#!/bin/sh\nexit 0\n")
@@ -287,6 +308,7 @@ class ProvisionLocalPhaseTests(unittest.TestCase):
         command = next(line for line in manual.splitlines() if line.startswith("env "))
         self.assertEqual(shlex.split(command), [
             "env", "-u", BECOME_ENV[0], "-u", BECOME_ENV[1], "-u", BECOME_ENV[2],
+            "ANSIBLE_BECOME_ASK_PASS=False",
             str(self.bin / "sailwright"), "provision", "local", "--check", "--yes",
             "--playbook", str(self.probe),
         ])
@@ -338,6 +360,7 @@ class ProvisionLocalPhaseTests(unittest.TestCase):
         inside = self.run_dir / "pw"
         self.run_dir.mkdir()
         inside.write_text(SECRET)
+        inside.chmod(0o600)
         alias = self.run_dir.with_name("run-alias")
         alias.symlink_to(self.run_dir, target_is_directory=True)
         link_inside = self.run_dir / "link-outside"
@@ -367,6 +390,81 @@ class ProvisionLocalPhaseTests(unittest.TestCase):
                 self.assertEqual([check for check, status in results.items() if status == "FAIL"], ["PL-11"])
                 self.assertEqual(len(self.calls()), 7)
                 self.log.unlink()
+
+    def test_case_alias_of_the_run_directory_is_refused(self):
+        self.run_dir.mkdir()
+        probe = self.run_dir / "CaseProbe"
+        probe.mkdir()
+        if not (self.run_dir / "caseprobe").exists():
+            self.skipTest("the test filesystem is case-sensitive, so a case alias cannot name the run directory")
+        probe.rmdir()
+        inside = self.run_dir / "pw"
+        inside.write_text(SECRET)
+        inside.chmod(0o600)
+        alias = self.run_dir.with_name(self.run_dir.name.upper())
+        for run_dir, file in ((str(alias), inside), (str(self.run_dir), alias / "pw")):
+            with self.subTest(run_dir=run_dir, file=file):
+                result = self.phase(RT_RUN_DIR=run_dir, RT_BECOME=f"file:{file}")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("must be outside the run directory", result.stderr)
+                self.assertEqual(self.results(), {"PL-00": "FAIL"})
+                self.assertEqual(self.calls(), [])
+
+    def test_executable_password_file_is_refused_and_never_executed(self):
+        marker = Path(self.directory.name) / "executed"
+        provider = self.secret_dir / "provider"
+        provider.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\necho {SECRET}\n")
+        provider.chmod(0o700)
+        result = self.phase(RT_BECOME=f"file:{provider}")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("must have mode 0600 or 0400", result.stderr)
+        self.assertEqual(self.results(), {"PL-00": "FAIL"})
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(marker.exists(), "the executable password file was run")
+        result = self.phase(RT_BECOME="none", RT_SUDO_PASSWORD_FILE=str(provider))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("must have mode 0600 or 0400", result.stdout)
+        self.assertEqual([c for c, status in self.results().items() if status == "FAIL"], ["PL-11"])
+        self.assertFalse(marker.exists(), "the executable password file was run")
+        self.assertNotIn(SECRET, self.run_files_text())
+
+    def test_world_readable_password_file_is_refused(self):
+        self.password_file.chmod(0o644)
+        result = self.phase(RT_BECOME=f"file:{self.password_file}")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("must have mode 0600 or 0400", result.stderr)
+        self.assertEqual(self.results(), {"PL-00": "FAIL"})
+        self.assertEqual(self.calls(), [])
+        result = self.phase(RT_BECOME="none", RT_SUDO_PASSWORD_FILE=str(self.password_file))
+        self.assertEqual([c for c, status in self.results().items() if status == "FAIL"], ["PL-11"])
+
+    def test_owner_only_password_file_modes_are_accepted(self):
+        for mode in (0o600, 0o400):
+            with self.subTest(mode=oct(mode)):
+                self.password_file.chmod(mode)
+                result = self.phase(RT_BECOME=f"file:{self.password_file}",
+                                    RT_SUDO_PASSWORD_FILE=str(self.password_file))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.log.unlink()
+
+    def test_inherited_ask_setting_is_turned_off_for_non_root_runs(self):
+        result = self.phase(RT_BECOME=f"file:{self.password_file}",
+                            RT_SUDO_PASSWORD_FILE=str(self.password_file), ANSIBLE_BECOME_ASK_PASS="true")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.calls()
+        self.assertEqual(len(calls), 10)
+        self.assertEqual({call["ask_env"] for call in calls}, {"False"})
+        self.log.unlink()
+        self.phase(RT_BECOME="none", ANSIBLE_BECOME_ASK_PASS="true")
+        self.assertEqual({call["ask_env"] for call in self.calls()}, {"False"})
+        manual = (self.run_dir / "provision-local/manual.txt").read_text()
+        command = shlex.split(next(line for line in manual.splitlines() if line.startswith("env ")))
+        self.assertIn("ANSIBLE_BECOME_ASK_PASS=False", command)
+        self.assertLess(command.index("ANSIBLE_BECOME_ASK_PASS=False"), command.index(str(self.bin / "sailwright")))
+
+    def test_root_keeps_an_inherited_ask_setting(self):
+        self.phase(uid=0, ANSIBLE_BECOME_ASK_PASS="true")
+        self.assertEqual([call["ask_env"] for call in self.calls()], ["true"] * 3)
 
     def test_unreadable_prompt_password_file_fails_pl_11_only(self):
         result = self.phase(RT_BECOME="none", RT_SUDO_PASSWORD_FILE=str(self.secret_dir / "missing"))

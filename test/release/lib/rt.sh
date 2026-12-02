@@ -53,23 +53,53 @@ rt_wait_lock_holder() {
 	return 1
 }
 
-# Check both the file's location and its target, without reading its contents.
-# Resolve the parent separately so a symlink located in RUN_DIR is also refused.
-rt_file_outside_run_dir() { # FILE RUN_DIR
+# rt_password_file_problem FILE [RUN_DIR]: succeed silently when FILE is usable
+# as a password file; otherwise print the reason on stdout and fail. FILE must
+# resolve to a regular file with mode 0600 or 0400 (owner only, no executable
+# bit: Ansible runs executable password files and reports their output). It
+# must not lie in RUN_DIR: no ancestor directory of the supplied location or of
+# the resolved file may be RUN_DIR itself, compared by device and inode
+# (os.path.samefile), so trailing slashes, symlinked and case aliases of either
+# path are refused too. Only metadata is read, never the contents.
+rt_password_file_problem() {
 	python3 -I -c '
 import os
+import stat
 import sys
 
 file, run_dir = sys.argv[1:]
-roots = (os.path.abspath(run_dir), os.path.realpath(run_dir))
-locations = (
-    os.path.abspath(file),
-    os.path.join(os.path.realpath(os.path.dirname(file)), os.path.basename(file)),
-    os.path.realpath(file),
-)
-sys.exit(any(os.path.commonpath((root, location)) == root
-             for root in roots for location in locations))
-' "$1" "$2"
+try:
+    info = os.stat(file)
+except OSError:
+    sys.exit("does not exist or is not readable")
+if not stat.S_ISREG(info.st_mode) or not os.access(file, os.R_OK):
+    sys.exit("does not exist or is not readable")
+
+
+def ancestors(path):
+    while True:
+        parent = os.path.dirname(path)
+        if parent == path:
+            return
+        yield parent
+        path = parent
+
+
+def same(a, b):
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+if run_dir and os.path.isdir(run_dir):
+    for location in (os.path.abspath(file), os.path.realpath(file)):
+        if any(same(ancestor, run_dir) for ancestor in ancestors(location)):
+            sys.exit("must be outside the run directory")
+if stat.S_IMODE(info.st_mode) not in (0o600, 0o400):
+    sys.exit("must have mode 0600 or 0400 (owner only, not executable); it has mode %04o"
+             % stat.S_IMODE(info.st_mode))
+' "$1" "${2:-}" 2>&1
 }
 
 # rt_become_resolve SETTING UID [RUN_DIR]: map RT_BECOME to the sudo password
@@ -80,13 +110,14 @@ sys.exit(any(os.path.commonpath((root, location)) == root
 # user, so the caller can stop before any check runs.
 #
 #   none         --no-ask-become-pass (disposable VMs with passwordless sudo)
-#   file:<path>  -- --become-password-file <path> (absolute, readable, outside RUN_DIR)
+#   file:<path>  -- --become-password-file <path> (absolute; a regular file with
+#                mode 0600 or 0400, outside RUN_DIR: rt_password_file_problem)
 #   root, empty  nothing; only for root, which needs no password
 #
 # Only the path is used: the file is never read, printed or copied.
 # shellcheck disable=SC2034 # the RT_BECOME_* results are read by the phase scripts
 rt_become_resolve() {
-	local setting="$1" uid="$2" run_dir="${3:-}" path
+	local setting="$1" uid="$2" run_dir="${3:-}" path problem
 	RT_BECOME_MODE="" RT_BECOME_FILE="" RT_BECOME_ARGS=()
 	case "$setting" in
 	"" | root)
@@ -115,12 +146,8 @@ rt_become_resolve() {
 			return 2
 			;;
 		esac
-		if [ ! -f "$path" ] || [ ! -r "$path" ]; then
-			rt__become_refuse "The RT_BECOME password file '$path' does not exist or is not readable."
-			return 2
-		fi
-		if [ -n "$run_dir" ] && ! rt_file_outside_run_dir "$path" "$run_dir"; then
-			rt__become_refuse "The RT_BECOME password file must be outside the run directory '$run_dir'."
+		if ! problem="$(rt_password_file_problem "$path" "$run_dir")"; then
+			rt__become_refuse "The RT_BECOME password file '$path' ${problem:-could not be checked}."
 			return 2
 		fi
 		RT_BECOME_MODE="file"
@@ -140,7 +167,7 @@ rt__become_refuse() {
 $1
 Set RT_BECOME in test/release/release.env (or on the command line) to one of:
   RT_BECOME=none               --no-ask-become-pass; the VM has passwordless sudo
-  RT_BECOME=file:/abs/path     --become-password-file; the file holds the sudo password (mode 0600, outside the run directory)
+  RT_BECOME=file:/abs/path     --become-password-file; the file holds the sudo password (a regular file with mode 0600 or 0400, outside the run directory)
 Run the phase as root, or run provision-interactive in a terminal, to use the sudo prompt instead.
 EOF
 }

@@ -110,11 +110,14 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
   starts. A non-root run without a terminal stops, and one with a terminal
   prompts; the kit's output goes to a log, so the prompt would look like a
   hang. Set `RT_BECOME=none` (disposable VM with passwordless sudo) or
-  `RT_BECOME=file:<abs path>` (sudo password in a mode 0600 file outside the
-  run directory) for a non-root user. Without it the phase stops before PL-01
+  `RT_BECOME=file:<abs path>` (sudo password in a regular file with mode 0600
+  or 0400, outside the run directory) for a non-root user. Without it the phase stops before PL-01
   with a single `PL-00` failure that says so; root needs no setting.
-- Keep both password files outside the run directory. The kit refuses a
-  password file located there or linked to a target there. Pass only the file
+- Both password files must be regular files with mode 0600 or 0400 and no
+  executable bit; Ansible would run an executable file and log its output.
+  Keep them outside the run directory. The kit refuses a file whose location
+  or resolved target lies under the run directory, compared by device and
+  inode, so aliases of the run directory are refused too. Pass only the file
   path on the command line. The PTY helper types the first line of
   `RT_SUDO_PASSWORD_FILE` without echo and masks it in the transcript.
 - Non-root runs add PL-05..PL-11 for the cases a person would otherwise try by
@@ -124,7 +127,9 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
   a generated check-mode playbook with one unprivileged localhost task. The
   setup playbook still runs in PL-01 through PL-03. PL-07 and PL-08 need
   `RT_BECOME=file:`, and PL-11 needs `RT_SUDO_PASSWORD_FILE`. List skipped
-  automated cases as not run.
+  automated cases as not run. Every non-root command, and the PL-12 command,
+  sets `ANSIBLE_BECOME_ASK_PASS=False` so an inherited ask default in the
+  environment or `ansible.cfg` cannot add a hidden prompt.
 - When `RT_SUDO_PASSWORD_FILE` is unset, follow PL-12 in `manual.txt`. Run the
   supplied `provision local --check --yes` command in a real foreground
   terminal as non-root, with no ask flags or supplied credentials. Verify

@@ -336,8 +336,12 @@ recap_check() { # ID DESC PHASE(check|apply|idempotency) ARGS...
 # Local provisioning decides about the sudo password before it starts Ansible: a
 # non-root run asks in a terminal and stops without one. The kit runs without a
 # terminal, so RT_BECOME states how the password is handled (rt_become_resolve).
-# Clear inherited credentials so each non-root check uses its selected source.
-NO_BECOME_ENV=(env -u ANSIBLE_BECOME_PASSWORD_FILE -u ANSIBLE_BECOME_PASS -u ANSIBLE_SUDO_PASS)
+# Clear inherited credentials so each non-root check uses its selected source,
+# and turn off an inherited Ansible ask default (ANSIBLE_BECOME_ASK_PASS or
+# become_ask_pass in ansible.cfg; the environment wins) so only sailwright's
+# own decision makes Ansible prompt. ANSIBLE_CONFIG and the repository's
+# ansible.cfg stay in effect.
+NO_BECOME_ENV=(env -u ANSIBLE_BECOME_PASSWORD_FILE -u ANSIBLE_BECOME_PASS -u ANSIBLE_SUDO_PASS ANSIBLE_BECOME_ASK_PASS=False)
 NOTTY=("${NO_BECOME_ENV[@]}" python3 -I "$KIT_DIR/lib/notty.py" --)
 
 phase_provision_local() {
@@ -436,12 +440,9 @@ provision_sudo_prompt_check() {
 	/*) ;;
 	*) rt_fail PL-11 "automatic sudo prompt answered in a pseudo-terminal" "RT_SUDO_PASSWORD_FILE needs an absolute path"; return ;;
 	esac
-	if [ ! -f "$file" ] || [ ! -r "$file" ]; then
-		rt_fail PL-11 "automatic sudo prompt answered in a pseudo-terminal" "RT_SUDO_PASSWORD_FILE does not exist or is not readable"
-		return
-	fi
-	if ! rt_file_outside_run_dir "$file" "$RT_RUN_DIR"; then
-		rt_fail PL-11 "automatic sudo prompt answered in a pseudo-terminal" "RT_SUDO_PASSWORD_FILE must be outside the run directory"
+	local problem
+	if ! problem="$(rt_password_file_problem "$file" "$RT_RUN_DIR")"; then
+		rt_fail PL-11 "automatic sudo prompt answered in a pseudo-terminal" "RT_SUDO_PASSWORD_FILE ${problem:-could not be checked}"
 		return
 	fi
 	local prompt_timeout=120 exit_timeout=120 cleanup_margin=30

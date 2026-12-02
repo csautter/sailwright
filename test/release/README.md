@@ -61,18 +61,27 @@ so a non-root `provision-local` needs `RT_BECOME` (root needs nothing):
 | `RT_BECOME` | PL-01..03 run with |
 | --- | --- |
 | `none` | `--no-ask-become-pass` (disposable VM with passwordless sudo) |
-| `file:/abs/path` | `-- --become-password-file /abs/path` (mode 0600, outside the run directory) |
+| `file:/abs/path` | `-- --become-password-file /abs/path` (regular file, mode 0600 or 0400, outside the run directory) |
 | unset or invalid, non-root | the phase stops before PL-01: one `PL-00` failure with the instructions |
 
-The kit passes only the path of the `RT_BECOME` file to Ansible. Keep both
-password files outside the run directory. The kit checks the file locations
-and their resolved targets.
+The kit passes only the path of the `RT_BECOME` file to Ansible. Both password
+files (`RT_BECOME=file:` and `RT_SUDO_PASSWORD_FILE`) must resolve to a regular
+file with mode `0600` or `0400`. Any other mode, including an executable bit, is
+refused, because Ansible runs executable password files and reports their
+output. Keep both files outside the run directory. The kit refuses a file when
+the run directory is an ancestor of its location or of its resolved target,
+compared by device and inode, so symlinked or differently cased spellings of
+the run directory are refused too. An unusable `RT_BECOME` file stops the phase
+with `PL-00` before PL-01; an unusable `RT_SUDO_PASSWORD_FILE` fails PL-11.
 
 PL-01 through PL-03 use the configured setup playbook. For PL-05 through PL-11,
 the kit generates a check-mode playbook with one unprivileged localhost task.
 Every non-root command in this phase clears `ANSIBLE_BECOME_PASSWORD_FILE`,
 `ANSIBLE_BECOME_PASS` and `ANSIBLE_SUDO_PASS` before applying that check's
-credential settings.
+credential settings. It also sets `ANSIBLE_BECOME_ASK_PASS=False`, which takes
+precedence over `become_ask_pass` in `ansible.cfg`, so an inherited ask default
+cannot make Ansible prompt; only sailwright's own decision does. `ANSIBLE_CONFIG`
+and the repository's `ansible.cfg` stay in effect. Root runs are unchanged.
 
 | ID | Case | Expected |
 | --- | --- | --- |
@@ -86,14 +95,15 @@ credential settings.
 
 "No terminal" holds even when the kit itself runs in one: `lib/notty.py` starts the
 command in a new session, so `/dev/tty` cannot be opened (Linux and macOS alike,
-no `setsid` command needed). PL-11 uses the first line of the mode 0600
+no `setsid` command needed). PL-11 uses the first line of the mode 0600 or 0400
 `RT_SUDO_PASSWORD_FILE` at either the `BECOME password:` or `SUDO password:`
 prompt. `ptyctl.py` types it without echo and masks it in the transcript.
 
 If `RT_SUDO_PASSWORD_FILE` is unset, PL-11 is skipped and PL-12 supplies a
 command in `manual.txt`. Run it as a non-root user in a real foreground
 terminal. It invokes `provision local --check --yes` with the generated
-playbook and no ask flags or supplied credentials. Verify the
+playbook, no ask flags or supplied credentials, and the same
+`ANSIBLE_BECOME_ASK_PASS=False` override. Verify the
 `sudo password: asking for it (non-root run …)` line and the password prompt,
 enter the password, and verify a successful `PLAY RECAP`. PL-04 points to the
 separate PI-01 full setup check, which passes `-K` explicitly. Root runs skip
