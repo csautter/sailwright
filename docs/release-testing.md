@@ -21,7 +21,7 @@ person or an agent performs them.
 
 | Goal | Where | Why |
 | --- | --- | --- |
-| Installers, `provision-local`, "fresh machine" checks (Homebrew, Java) | **Disposable VM only** (`RT_DISPOSABLE=1`) | They change the system and cannot be repeated on a used host. Never run them on a developer or operator machine. |
+| Installers, `provision-local`, "fresh machine" checks (Homebrew, Java) | **Disposable VM only** (`RT_DISPOSABLE=1`; non-root `provision-local` also needs `RT_BECOME`) | They change the system and cannot be repeated on a used host. Never run them on a developer or operator machine. |
 | VM lifecycle, builds, gateway, interrupts | **Physical host** with real hypervisors | A guest without hardware virtualization skips most of them. |
 | Kit logic, parsers, offline helper tests, `cli`, parts of `preflight` | **Anywhere** | No host effects. |
 
@@ -103,6 +103,50 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
   limitation.
 - A check with a skip path can pass vacuously. State in the check text what a
   skip proves.
+
+### Sudo password in `provision-local`
+
+- `sailwright provision local` decides about the sudo password before Ansible
+  starts. A non-root run without a terminal stops, and one with a terminal
+  prompts; the kit's output goes to a log, so the prompt would look like a
+  hang. Set `RT_BECOME=none` (disposable VM with passwordless sudo) or
+  `RT_BECOME=file:<abs path>` (sudo password in a regular file with mode 0600
+  or 0400, outside the run directory) for a non-root user. Without it the phase stops before PL-01
+  with a single `PL-00` failure that says so; root needs no setting.
+- Both password files must be regular files with mode 0600 or 0400 and no
+  executable bit; Ansible would run an executable file and log its output.
+  Keep them outside the run directory. The kit refuses a file whose location
+  or resolved target lies under the run directory, compared by device and
+  inode, so aliases of the run directory are refused too. For a non-root run,
+  an unusable file in either setting stops the phase with one `PL-00` failure
+  before PL-01, so no setup run changes the host. Pass only the file
+  path on the command line. The PTY helper types the first line of
+  `RT_SUDO_PASSWORD_FILE` without echo and masks it in the transcript.
+- Non-root runs add PL-05..PL-11 for the cases a person would otherwise try by
+  hand (early refusal without a terminal, `--no-ask-become-pass`, a password
+  file through `--become-password-file` and through `ANSIBLE_BECOME_PASSWORD_FILE`,
+  `-K` combination and terminal errors, the automatic prompt). These checks use
+  a generated check-mode playbook with one unprivileged localhost task. The
+  setup playbook still runs in PL-01 through PL-03. PL-07 and PL-08 need
+  `RT_BECOME=file:`, and PL-11 needs `RT_SUDO_PASSWORD_FILE`. List skipped
+  automated cases as not run. Every non-root command, and the PL-12 command,
+  sets `ANSIBLE_BECOME_ASK_PASS=False` so an inherited ask default in the
+  environment or `ansible.cfg` cannot add a hidden prompt.
+- When `RT_SUDO_PASSWORD_FILE` is unset, follow PL-12 in `manual.txt`. Run the
+  supplied `provision local --check --yes` command in a real foreground
+  terminal as non-root, with no ask flags or supplied credentials. Verify
+  `sudo password: asking for it (non-root run …)`, enter the password at the
+  prompt, and verify a successful `PLAY RECAP`. PL-04 still delegates the
+  explicit `-K` check to PI-01.
+- "Without a terminal" has to hold when the kit itself runs in a terminal, so
+  `stdin </dev/null` is not enough: the product also opens the controlling
+  terminal. The kit starts those cases through `lib/notty.py` (new session, no
+  controlling terminal; works the same on Linux and macOS, where there is no
+  `setsid` command). Every non-root check in `provision-local` clears
+  `ANSIBLE_BECOME_PASSWORD_FILE`, `ANSIBLE_BECOME_PASS` and `ANSIBLE_SUDO_PASS`
+  before applying the credential settings for that check.
+- The Windows `cli` phase checks that `--no-ask-become-pass` and `-K` are
+  refused for local Windows provisioning (CLI-17, CLI-18).
 
 ### UTM
 

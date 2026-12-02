@@ -8,6 +8,9 @@ real keypress does. Steps run in order:
   wait:REGEX[:SECONDS]   wait until the output matches REGEX (default 600 s)
   sleep:SECONDS          wait a fixed time
   intr                   press Ctrl+C
+  secret:FILE            type the first line of FILE and press Enter, without
+                         echo; the text never reaches the transcript or the
+                         JSON summary (every occurrence is masked as ***)
   exit[:SECONDS]         wait for the command to exit (default 120 s)
 
 The transcript (ANSI sequences removed) goes to --log and stderr, so callers can
@@ -22,6 +25,7 @@ Example:
 """
 
 import argparse
+import codecs
 import fcntl
 import json
 import os
@@ -40,7 +44,10 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r")
 class Session:
     def __init__(self, argv, log_path):
         self.log = open(log_path, "w", encoding="utf-8")
+        self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.buffer = ""
+        self.secrets = []
+        self.pending = ""
         self.status = None
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -70,17 +77,56 @@ class Session:
             data = os.read(self.fd, 65536)
         except OSError:
             data = b""
+        self.record(ANSI.sub("", self.decoder.decode(data, final=not data)))
         if not data:
             os.close(self.fd)
             self.fd = None
             self.reap(block=True)
-            return
-        text = ANSI.sub("", data.decode("utf-8", errors="replace"))
+
+    def record(self, text, final=False):
+        """Mask typed secrets, then write the text to the transcript and the buffer.
+
+        A secret split across two reads is held back until the next read, so the
+        masking never sees half of it. With no secret typed nothing is held back,
+        and nothing is held back once the output is final.
+        """
+        text = self.pending + text
+        self.pending = ""
+        for secret in self.secrets:
+            text = text.replace(secret, "***")
+            if final:
+                continue
+            # Hold back a tail that could be the start of a secret.
+            for size in range(min(len(secret) - 1, len(text)), 0, -1):
+                if secret.startswith(text[-size:]):
+                    self.pending = text[-size:]
+                    text = text[:-size]
+                    break
         self.log.write(text)
         self.log.flush()
         sys.stderr.write(text)
         sys.stderr.flush()
         self.buffer = (self.buffer + text)[-1_000_000:]
+
+    def flush_pending(self):
+        if self.pending:
+            self.record("", final=True)
+
+    def type_secret(self, secret):
+        """Type SECRET and Enter with terminal echo off, then restore the echo flag."""
+        self.secrets.append(secret)
+        saved = termios.tcgetattr(self.fd)
+        silent = termios.tcgetattr(self.fd)
+        silent[3] &= ~(termios.ECHO | termios.ECHONL)
+        termios.tcsetattr(self.fd, termios.TCSANOW, silent)
+        try:
+            os.write(self.fd, secret.encode("utf-8") + b"\r")
+        finally:
+            # The program may have changed the flags meanwhile (a prompt that
+            # disables echo itself); only the echo bits are restored.
+            current = termios.tcgetattr(self.fd)
+            current[3] = (current[3] & ~(termios.ECHO | termios.ECHONL)) | (saved[3] & (termios.ECHO | termios.ECHONL))
+            termios.tcsetattr(self.fd, termios.TCSANOW, current)
 
     def reap(self, block=False):
         if self.status is not None:
@@ -122,6 +168,15 @@ def parse_step(text):
         return ("sleep", None, float(rest))
     if kind == "intr" and not rest:
         return ("intr", None, 0.0)
+    if kind == "secret" and rest:
+        try:
+            with open(rest, encoding="utf-8") as handle:
+                secret = handle.readline().rstrip("\r\n")
+        except OSError as error:
+            raise ValueError(f"cannot read the secret file: {error.strerror}") from None
+        if not secret:
+            raise ValueError("the secret file has no first line")
+        return ("secret", secret, 0.0)
     if kind == "exit":
         return ("exit", None, float(rest or 120))
     raise ValueError(f"unknown step {text!r}")
@@ -148,7 +203,7 @@ def main():
     code = None
     for kind, pattern, seconds in steps:
         step_started = time.monotonic()
-        entry = {"step": kind if pattern is None else f"wait:{pattern.pattern}"}
+        entry = {"step": f"wait:{pattern.pattern}" if kind == "wait" else kind}
         if kind == "wait":
             deadline = step_started + seconds
             while not pattern.search(session.buffer):
@@ -165,6 +220,12 @@ def main():
             if session.fd is not None:
                 os.write(session.fd, b"\x03")
             last_intr = time.monotonic()
+        elif kind == "secret":
+            if session.fd is None:
+                entry["result"] = "exited before the secret was typed"
+                code = 124
+            else:
+                session.type_secret(pattern)
         elif kind == "exit":
             deadline = step_started + seconds
             while session.running() or session.fd is not None:
@@ -184,6 +245,7 @@ def main():
             if time.monotonic() - started > 6 * 3600:
                 code = 124
                 break
+    session.flush_pending()
     if code == 124:
         session.kill()
     else:

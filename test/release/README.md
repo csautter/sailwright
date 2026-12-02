@@ -31,7 +31,7 @@ protocol, where each kind of check must run, and known pitfalls.
 | `cli` | temp dirs only | read-only CLI and gateway surface, update settings, config validation |
 | `selfupdate` | temp dirs only | network; `RT_RELEASE_TAG` / `RT_UPDATE_FROM` for released versions |
 | `install` | **host** | disposable VM (`RT_DISPOSABLE=1`); installers and `sailwright install` |
-| `provision-local` | **host** | disposable VM; full bundled setup: check, apply, idempotent re-run |
+| `provision-local` | **host** | disposable VM; full bundled setup: check, apply, idempotent re-run, and the [sudo password cases](#sudo-password-in-provision-local) (non-root) |
 | `provision-interactive` | **host** | run by the human in a terminal: sudo password prompts (macOS/Linux) |
 | `hyperv-verify` | nothing | Windows, after `install --hyperv` and a restart |
 | `netclass` | **libvirt network** | disposable Linux VM with libvirtd; IPv6 NAT classification, restores the network |
@@ -51,6 +51,67 @@ every phase that creates a VM first checks that the target does not exist.
 Invocation `RT_*` settings override `release.env`, including explicit empty values.
 Use a separate `RT_RUN_DIR` for a second target and clear target-specific pull and
 guard settings when switching hypervisors.
+
+### Sudo password in `provision-local`
+
+`sailwright provision local` decides up front how it gets the sudo password: a
+non-root run asks in a terminal and stops without one. The kit has no terminal,
+so a non-root `provision-local` needs `RT_BECOME` (root needs nothing):
+
+| `RT_BECOME` | PL-01..03 run with |
+| --- | --- |
+| `none` | `--no-ask-become-pass` (disposable VM with passwordless sudo) |
+| `file:/abs/path` | `-- --become-password-file /abs/path` (regular file, mode 0600 or 0400, outside the run directory) |
+| unset or invalid, non-root | the phase stops before PL-01: one `PL-00` failure with the instructions |
+
+The kit passes only the path of the `RT_BECOME` file to Ansible. Both password
+files (`RT_BECOME=file:` and `RT_SUDO_PASSWORD_FILE`) must resolve to a regular
+file with mode `0600` or `0400`. Any other mode, including an executable bit, is
+refused, because Ansible runs executable password files and reports their
+output. Keep both files outside the run directory. The kit refuses a file when
+the run directory is an ancestor of its location or of its resolved target,
+compared by device and inode, so symlinked or differently cased spellings of
+the run directory are refused too. For a non-root run, an unusable `RT_BECOME`
+file or `RT_SUDO_PASSWORD_FILE` stops the phase with one `PL-00` failure before
+PL-01, so nothing runs; root runs skip PL-11 and ignore `RT_SUDO_PASSWORD_FILE`.
+
+PL-01 through PL-03 use the configured setup playbook. For PL-05 through PL-11,
+the kit generates a check-mode playbook with one unprivileged localhost task.
+Every non-root command in this phase clears `ANSIBLE_BECOME_PASSWORD_FILE`,
+`ANSIBLE_BECOME_PASS` and `ANSIBLE_SUDO_PASS` before applying that check's
+credential settings. It also sets `ANSIBLE_BECOME_ASK_PASS=False`, which takes
+precedence over `become_ask_pass` in `ansible.cfg`, so an inherited ask default
+cannot make Ansible prompt; only sailwright's own decision does. `ANSIBLE_CONFIG`
+and the repository's `ansible.cfg` stay in effect. Root runs are unchanged.
+
+| ID | Case | Expected |
+| --- | --- | --- |
+| PL-05 | no terminal, no password option | refusal naming `--become-password-file`, `ANSIBLE_BECOME_PASSWORD_FILE`, `--no-ask-become-pass`, `approve-sudo`; no Ansible run |
+| PL-06 | no terminal, `--no-ask-become-pass` | `sudo password: not asked`, run ok |
+| PL-07 | no terminal, `-- --become-password-file` (`RT_BECOME=file:`) | `supplied through --become-password-file`, run ok |
+| PL-08 | no terminal, `ANSIBLE_BECOME_PASSWORD_FILE` (`RT_BECOME=file:`) | `supplied through ANSIBLE_BECOME_PASSWORD_FILE`, run ok |
+| PL-09 | `-K --no-ask-become-pass` | combination error |
+| PL-10 | `-K`, no terminal | error: needs an interactive terminal |
+| PL-11 | automatic prompt in a pseudo-terminal (`RT_SUDO_PASSWORD_FILE`) | `sudo password: asking for it`, password typed, run ok |
+
+"No terminal" holds even when the kit itself runs in one: `lib/notty.py` starts the
+command in a new session, so `/dev/tty` cannot be opened (Linux and macOS alike,
+no `setsid` command needed). PL-11 uses the first line of the mode 0600 or 0400
+`RT_SUDO_PASSWORD_FILE` at either the `BECOME password:` or `SUDO password:`
+prompt. `ptyctl.py` types it without echo and masks it in the transcript.
+
+If `RT_SUDO_PASSWORD_FILE` is unset, PL-11 is skipped and PL-12 supplies a
+command in `manual.txt`. Run it as a non-root user in a real foreground
+terminal. It invokes `provision local --check --yes` with the generated
+playbook, no ask flags or supplied credentials, and the same
+`ANSIBLE_BECOME_ASK_PASS=False` override. Verify the
+`sudo password: asking for it (non-root run …)` line and the password prompt,
+enter the password, and verify a successful `PLAY RECAP`. PL-04 points to the
+separate PI-01 full setup check, which passes `-K` explicitly. Root runs skip
+PL-05 through PL-11.
+
+On Windows the `cli` phase checks that `provision local --no-ask-become-pass` and
+`provision local -K` are refused with the local-Windows message (CLI-17, CLI-18).
 
 ### Windows host prerequisites
 
@@ -96,6 +157,10 @@ python3 test/release/lib/ptyctl.py --log build.log \
   --step 'wait:(?i)downloading:600' --step intr --step exit:30 -- \
   sailwright build ubuntu --arch arm64 --headless
 ```
+
+`--step secret:FILE` types the first line of FILE and Enter without echo and masks
+it in the transcript, so a password never reaches a log. `lib/notty.py -- CMD...`
+runs CMD without a controlling terminal and with empty stdin.
 
 The PTY helper keeps its JSON summary on stdout and writes the terminal transcript
 to stderr as well as `--log`, so output assertions and JSON checks can be combined.

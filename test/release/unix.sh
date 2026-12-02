@@ -333,17 +333,148 @@ recap_check() { # ID DESC PHASE(check|apply|idempotency) ARGS...
 		exit "$rc"' sh "$log" "$kind" "$@"
 }
 
+# Local provisioning decides about the sudo password before it starts Ansible: a
+# non-root run asks in a terminal and stops without one. The kit runs without a
+# terminal, so RT_BECOME states how the password is handled (rt_become_resolve).
+# Clear inherited credentials so each non-root check uses its selected source,
+# and turn off an inherited Ansible ask default (ANSIBLE_BECOME_ASK_PASS or
+# become_ask_pass in ansible.cfg; the environment wins) so only sailwright's
+# own decision makes Ansible prompt. ANSIBLE_CONFIG and the repository's
+# ansible.cfg stay in effect.
+NO_BECOME_ENV=(env -u ANSIBLE_BECOME_PASSWORD_FILE -u ANSIBLE_BECOME_PASS -u ANSIBLE_SUDO_PASS ANSIBLE_BECOME_ASK_PASS=False)
+NOTTY=("${NO_BECOME_ENV[@]}" python3 -I "$KIT_DIR/lib/notty.py" --)
+
 phase_provision_local() {
 	rt_require_disposable
 	need_bin
 	rt_init provision-local
+	local uid
+	uid="$(id -u)"
+	if ! rt_become_resolve "${RT_BECOME:-}" "$uid" "$RT_RUN_DIR" 2>"$RT_PHASE_DIR/become.err"; then
+		cat "$RT_PHASE_DIR/become.err" >&2
+		rt_fail PL-00 "sudo password setting (RT_BECOME)" "stopped before PL-01: $(head -n 1 "$RT_PHASE_DIR/become.err")"
+		rt_summary
+		return 1
+	fi
+	rm -f "$RT_PHASE_DIR/become.err"
+	# The PL-11 prompt file is checked here too, so an unusable file stops the
+	# phase before PL-02 and PL-03 change the host. Root runs skip PL-11.
+	local problem
+	if [ "$uid" != 0 ] && [ -n "${RT_SUDO_PASSWORD_FILE:-}" ] && ! problem="$(sudo_prompt_file_problem)"; then
+		echo "RT_SUDO_PASSWORD_FILE $problem." >&2
+		rt_fail PL-00 "sudo password setting (RT_SUDO_PASSWORD_FILE)" "stopped before PL-01: RT_SUDO_PASSWORD_FILE $problem"
+		rt_summary
+		return 1
+	fi
+	rt_note "sudo password: RT_BECOME mode $RT_BECOME_MODE"
 	local playbook="${RT_PLAYBOOK:-$RT_REPO_ROOT/playbooks/setup.yml}"
-	recap_check PL-01 "full bundled setup in check mode" check "$BIN" provision local --check --yes --playbook "$playbook"
-	recap_check PL-02 "full bundled setup" apply "$BIN" provision local --yes --playbook "$playbook"
-	recap_check PL-03 "second run changes nothing" idempotency "$BIN" provision local --yes --playbook "$playbook"
+	local -a provision=("$BIN" provision local)
+	if [ "$uid" != 0 ]; then provision=("${NO_BECOME_ENV[@]}" "${provision[@]}"); fi
+	recap_check PL-01 "full bundled setup in check mode" check "${provision[@]}" --check --yes --playbook "$playbook" ${RT_BECOME_ARGS[@]+"${RT_BECOME_ARGS[@]}"}
+	recap_check PL-02 "full bundled setup" apply "${provision[@]}" --yes --playbook "$playbook" ${RT_BECOME_ARGS[@]+"${RT_BECOME_ARGS[@]}"}
+	recap_check PL-03 "second run changes nothing" idempotency "${provision[@]}" --yes --playbook "$playbook" ${RT_BECOME_ARGS[@]+"${RT_BECOME_ARGS[@]}"}
 	rt_manual PL-04 "interactive run without --yes, with sudo password" \
 		"In a real terminal on this machine: bash test/release/unix.sh provision-interactive  (types the sudo password at the prompt; results land in the provision-interactive phase)."
+	if [ "$uid" = 0 ]; then
+		local id
+		for id in PL-05 PL-06 PL-07 PL-08 PL-09 PL-10 PL-11; do
+			rt_skip "$id" "sudo password decision (non-root only)" "running as root: no password is needed"
+		done
+	else
+		provision_sudo_decision_checks
+	fi
 	rt_summary
+}
+
+# The sudo password decision cases share a check-mode playbook that works on
+# accounts with either password-requiring or passwordless sudo.
+provision_sudo_decision_checks() {
+	local probe="$RT_PHASE_DIR/sudo-probe.yml"
+	if [[ "$probe" != /* ]]; then probe="$PWD/$probe"; fi
+	cat >"$probe" <<'YAML'
+---
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Confirm the local playbook ran
+      ansible.builtin.debug:
+        msg: Local provisioning sudo probe
+YAML
+	local -a args=(provision local --check --yes --playbook "$probe")
+	local ran='PLAY RECAP' not_ran='PLAY \[|TASK \[|PLAY RECAP'
+	rt_check PL-05 "no terminal and no password option: early refusal that names the options, no Ansible run" --exit-nonzero \
+		--match '--become-password-file' --match 'ANSIBLE_BECOME_PASSWORD_FILE' --match '--no-ask-become-pass' --match 'approve-sudo' --nomatch "$not_ran" -- \
+		"${NOTTY[@]}" "$BIN" "${args[@]}"
+	rt_check PL-06 "--no-ask-become-pass without a terminal: not asked, run ok" --timeout 10800 \
+		--match 'sudo password: not asked \(--no-ask-become-pass\)' --match "$ran" -- \
+		"${NOTTY[@]}" "$BIN" "${args[@]}" --no-ask-become-pass
+	if [ "$RT_BECOME_MODE" = file ]; then
+		rt_check PL-07 "-- --become-password-file without a terminal: supplied, run ok" --timeout 10800 \
+			--match 'sudo password: supplied through --become-password-file' --match "$ran" -- \
+			"${NOTTY[@]}" "$BIN" "${args[@]}" -- --become-password-file "$RT_BECOME_FILE"
+		rt_check PL-08 "ANSIBLE_BECOME_PASSWORD_FILE without a terminal: supplied, run ok" --timeout 10800 \
+			--match 'sudo password: supplied through ANSIBLE_BECOME_PASSWORD_FILE' --match "$ran" -- \
+			"${NOTTY[@]}" env ANSIBLE_BECOME_PASSWORD_FILE="$RT_BECOME_FILE" "$BIN" "${args[@]}"
+	else
+		rt_skip PL-07 "-- --become-password-file without a terminal" "needs RT_BECOME=file:<path>"
+		rt_skip PL-08 "ANSIBLE_BECOME_PASSWORD_FILE without a terminal" "needs RT_BECOME=file:<path>"
+	fi
+	rt_check PL-09 "-K with --no-ask-become-pass is refused" --exit-nonzero \
+		--match '--no-ask-become-pass cannot be combined with -K' --nomatch "$not_ran" -- \
+		"${NOTTY[@]}" "$BIN" "${args[@]}" -K --no-ask-become-pass
+	rt_check PL-10 "-K without a terminal is refused" --exit-nonzero \
+		--match 'needs an interactive terminal' --nomatch "$not_ran" -- \
+		"${NOTTY[@]}" "$BIN" "${args[@]}" -K
+	if [ -n "${RT_SUDO_PASSWORD_FILE:-}" ]; then
+		provision_sudo_prompt_check "${args[@]}"
+	else
+		rt_skip PL-11 "automatic sudo prompt answered in a pseudo-terminal" "RT_SUDO_PASSWORD_FILE not set; run PL-12 for manual coverage"
+		local command
+		printf -v command '%q ' "${NO_BECOME_ENV[@]}" "$BIN" "${args[@]}"
+		rt_manual PL-12 "automatic sudo prompt in a foreground terminal" \
+			"As a non-root user, from the same directory in a real foreground terminal, run:
+${command% }
+Expect 'sudo password: asking for it (non-root run …)' and a BECOME or SUDO password prompt. Enter the sudo password and verify a successful PLAY RECAP."
+	fi
+}
+
+# sudo_prompt_file_problem: succeed silently when RT_SUDO_PASSWORD_FILE is an
+# absolute path to a usable password file outside the run directory
+# (rt_password_file_problem); otherwise print the reason and fail. Only
+# metadata is read, never the contents.
+sudo_prompt_file_problem() {
+	local problem
+	case "$RT_SUDO_PASSWORD_FILE" in
+	/*) ;;
+	*)
+		echo "needs an absolute path"
+		return 1
+		;;
+	esac
+	if ! problem="$(rt_password_file_problem "$RT_SUDO_PASSWORD_FILE" "$RT_RUN_DIR")"; then
+		echo "${problem:-could not be checked}"
+		return 1
+	fi
+}
+
+# PL-11: the automatic prompt of a non-root run in a terminal. ptyctl types the
+# password from RT_SUDO_PASSWORD_FILE without echo and masks it in the transcript;
+# the file is read by ptyctl only and never copied or printed.
+provision_sudo_prompt_check() {
+	local file="$RT_SUDO_PASSWORD_FILE" problem
+	# Defence in depth: the PL-00 preflight already refused an unusable file.
+	if ! problem="$(sudo_prompt_file_problem)"; then
+		rt_fail PL-11 "automatic sudo prompt answered in a pseudo-terminal" "RT_SUDO_PASSWORD_FILE $problem"
+		return
+	fi
+	local prompt_timeout=120 exit_timeout=120 cleanup_margin=30
+	rt_check PL-11 "automatic sudo prompt answered in a pseudo-terminal, run ok" --timeout "$((prompt_timeout + exit_timeout + cleanup_margin))" \
+		--match 'sudo password: asking for it \(non-root run' --match 'PLAY RECAP' --match '"exit": 0' -- \
+		"${NO_BECOME_ENV[@]}" \
+		python3 -I "$KIT_DIR/lib/ptyctl.py" --log "$RT_PHASE_DIR/logs/PL-11.pty.log" \
+		--step "wait:(?:\A|\n)(?:BECOME|SUDO) password: ?\Z:$prompt_timeout" --step "secret:$file" --step "exit:$exit_timeout" -- "$BIN" "$@"
 }
 
 phase_provision_interactive() {
