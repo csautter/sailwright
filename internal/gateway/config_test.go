@@ -54,6 +54,9 @@ func TestLegacyDataDir(t *testing.T) {
 }
 
 func TestResolveLiveViewAndStuckHint(t *testing.T) {
+	// Isolate the shared Vagrant dir: an inherited DEV_ALCHEMY_VAGRANT_DIR outside
+	// the temp dirs would overlap the temp agent dir and fail Resolve.
+	t.Setenv(envVagrantDir, t.TempDir())
 	resolve := func(view string, stuck string) (Config, error) {
 		cfg := Config{StateDir: t.TempDir(), AgentDir: t.TempDir(), ViewListen: view, ScreenStuckAfter: stuck}
 		return cfg, cfg.Resolve()
@@ -84,6 +87,9 @@ func TestResolveLiveViewAndStuckHint(t *testing.T) {
 }
 
 func TestResolveListenOff(t *testing.T) {
+	// Isolate the shared Vagrant dir: an inherited DEV_ALCHEMY_VAGRANT_DIR outside
+	// the temp dirs would overlap the temp agent dir and fail Resolve.
+	t.Setenv(envVagrantDir, t.TempDir())
 	cfg := Config{StateDir: t.TempDir(), AgentDir: t.TempDir(), Listen: disabledSetting}
 	err := cfg.Resolve()
 	if runtime.GOOS == "windows" {

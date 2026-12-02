@@ -20,6 +20,9 @@ func runGatewayCLI(t *testing.T, args ...string) (string, error) {
 }
 
 func TestWorkspaceCommandAddListRemove(t *testing.T) {
+	// Isolate the shared Vagrant dir: an inherited DEV_ALCHEMY_VAGRANT_DIR outside
+	// the temp dirs would overlap the temp agent dir and fail Resolve.
+	t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", t.TempDir())
 	base := t.TempDir()
 	stateDir := filepath.Join(base, "state")
 	host, err := filepath.EvalSymlinks(t.TempDir())
