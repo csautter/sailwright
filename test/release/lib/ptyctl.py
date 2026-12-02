@@ -25,6 +25,7 @@ Example:
 """
 
 import argparse
+import codecs
 import fcntl
 import json
 import os
@@ -43,6 +44,7 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r")
 class Session:
     def __init__(self, argv, log_path):
         self.log = open(log_path, "w", encoding="utf-8")
+        self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.buffer = ""
         self.secrets = []
         self.pending = ""
@@ -75,12 +77,11 @@ class Session:
             data = os.read(self.fd, 65536)
         except OSError:
             data = b""
+        self.record(ANSI.sub("", self.decoder.decode(data, final=not data)))
         if not data:
             os.close(self.fd)
             self.fd = None
             self.reap(block=True)
-            return
-        self.record(ANSI.sub("", data.decode("utf-8", errors="replace")))
 
     def record(self, text, final=False):
         """Mask typed secrets, then write the text to the transcript and the buffer.

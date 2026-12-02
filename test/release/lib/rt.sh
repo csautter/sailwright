@@ -53,6 +53,25 @@ rt_wait_lock_holder() {
 	return 1
 }
 
+# Check both the file's location and its target, without reading its contents.
+# Resolve the parent separately so a symlink located in RUN_DIR is also refused.
+rt_file_outside_run_dir() { # FILE RUN_DIR
+	python3 -I -c '
+import os
+import sys
+
+file, run_dir = sys.argv[1:]
+roots = (os.path.abspath(run_dir), os.path.realpath(run_dir))
+locations = (
+    os.path.abspath(file),
+    os.path.join(os.path.realpath(os.path.dirname(file)), os.path.basename(file)),
+    os.path.realpath(file),
+)
+sys.exit(any(os.path.commonpath((root, location)) == root
+             for root in roots for location in locations))
+' "$1" "$2"
+}
+
 # rt_become_resolve SETTING UID [RUN_DIR]: map RT_BECOME to the sudo password
 # options of `sailwright provision local`. Sets RT_BECOME_MODE (root, none or
 # file), RT_BECOME_FILE (file mode only) and RT_BECOME_ARGS (options to append
@@ -100,13 +119,9 @@ rt_become_resolve() {
 			rt__become_refuse "The RT_BECOME password file '$path' does not exist or is not readable."
 			return 2
 		fi
-		if [ -n "$run_dir" ]; then
-			case "$path" in
-			"$run_dir"/*)
-				rt__become_refuse "The RT_BECOME password file must be outside the run directory '$run_dir'."
-				return 2
-				;;
-			esac
+		if [ -n "$run_dir" ] && ! rt_file_outside_run_dir "$path" "$run_dir"; then
+			rt__become_refuse "The RT_BECOME password file must be outside the run directory '$run_dir'."
+			return 2
 		fi
 		RT_BECOME_MODE="file"
 		RT_BECOME_FILE="$path"

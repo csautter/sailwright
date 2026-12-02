@@ -6,17 +6,20 @@ kit's provision-local phase, and a fake `id` makes the kit believe it runs as a
 non-root user (or as root).
 """
 
+from contextlib import redirect_stderr
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 
 KIT = Path(__file__).resolve().parents[1]
@@ -24,19 +27,27 @@ RT_SH = str(KIT / "lib/rt.sh")
 NOTTY = str(KIT / "lib/notty.py")
 PTYCTL = str(KIT / "lib/ptyctl.py")
 SECRET = "s3cr3t-Pa55word"
+BECOME_ENV = ("ANSIBLE_BECOME_PASSWORD_FILE", "ANSIBLE_BECOME_PASS", "ANSIBLE_SUDO_PASS")
+SETUP_PLAYBOOK = "/nonexistent/playbook.yml"
 
 FAKE_SAILWRIGHT = '''#!{python}
+import json
 import os
 import sys
 
 args = sys.argv[1:]
+credential_names = {credential_names!r}
+credential_env = dict(
+    (name, os.environ[name] == os.environ["STUB_PASSWORD_FILE"])
+    for name in credential_names if name in os.environ
+)
 with open(os.environ["STUB_LOG"], "a") as log:
-    log.write(" ".join(args) + "\\n")
+    log.write(json.dumps(dict(args=args, credential_env=credential_env)) + "\\n")
 head, extra = (args[: args.index("--")], args[args.index("--") + 1:]) if "--" in args else (args, [])
 ask = "-K" in head or "--ask-become-pass" in head or "-K" in extra
 noask = "--no-ask-become-pass" in head
 token_file = "--become-password-file" in extra
-env_name = next((n for n in ("ANSIBLE_BECOME_PASSWORD_FILE", "ANSIBLE_BECOME_PASS", "ANSIBLE_SUDO_PASS") if os.environ.get(n)), None)
+env_name = next((n for n in credential_names if os.environ.get(n)), None)
 
 
 def has_tty():
@@ -55,7 +66,7 @@ def fail(message):
 def run(reason, prompt=False):
     print(reason, file=sys.stderr)
     if prompt:
-        sys.stdout.write("BECOME password: ")
+        sys.stdout.write(os.environ.get("STUB_PROMPT", "BECOME password: "))
         sys.stdout.flush()
         typed = sys.stdin.readline().rstrip("\\n")
         with open(os.environ["STUB_PASSWORD_FILE"]) as handle:
@@ -182,12 +193,14 @@ class ProvisionLocalPhaseTests(unittest.TestCase):
         self.bin = root / "bin"
         self.bin.mkdir()
         self.run_dir = root / "run"
+        self.probe = self.run_dir / "provision-local/sudo-probe.yml"
         self.log = root / "calls.log"
         self.secret_dir = root / "secrets"
         self.secret_dir.mkdir()
         self.password_file = self.secret_dir / "pw"
         self.password_file.write_text(SECRET + "\n")
-        self._script(self.bin / "sailwright", FAKE_SAILWRIGHT.format(python=sys.executable))
+        self._script(self.bin / "sailwright",
+                     FAKE_SAILWRIGHT.format(python=sys.executable, credential_names=BECOME_ENV))
         self._script(self.bin / "sailwright-gateway", "#!/bin/sh\nexit 0\n")
         self.fake_id = root / "fakeid"
         self.fake_id.mkdir()
@@ -202,11 +215,13 @@ class ProvisionLocalPhaseTests(unittest.TestCase):
         env = {**os.environ,
                "PATH": f"{self.fake_id}:{os.environ['PATH']}",
                "RT_RUN_DIR": str(self.run_dir), "RT_BIN_DIR": str(self.bin),
-               "RT_DISPOSABLE": "1", "RT_PLAYBOOK": "/nonexistent/playbook.yml",
+               "RT_DISPOSABLE": "1", "RT_PLAYBOOK": SETUP_PLAYBOOK,
                "RT_BECOME": "", "RT_SUDO_PASSWORD_FILE": "",
                "STUB_LOG": str(self.log), "STUB_PASSWORD_FILE": str(self.password_file),
                "STUB_ROOT": "1" if uid == 0 else "0",
                "ANSIBLE_BECOME_PASSWORD_FILE": "/stale/from/environment",
+               "ANSIBLE_BECOME_PASS": "stale-become-password",
+               "ANSIBLE_SUDO_PASS": "stale-sudo-password",
                **settings}
         result = subprocess.run(["bash", str(KIT / "unix.sh"), "provision-local"],
                                 env=env, capture_output=True, text=True, timeout=120)
@@ -217,7 +232,21 @@ class ProvisionLocalPhaseTests(unittest.TestCase):
         return {row.split("\t")[0]: row.split("\t")[1] for row in rows}
 
     def calls(self):
-        return self.log.read_text().splitlines() if self.log.exists() else []
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def assert_setup_calls(self, calls, become_args, credential_env):
+        setup = ["--yes", "--playbook", SETUP_PLAYBOOK, *become_args]
+        self.assertEqual(len(calls), 3)
+        for check, options in zip(calls, (["--check", *setup], setup, setup)):
+            self.assertEqual(check["args"], ["provision", "local", *options])
+            self.assertEqual(check["credential_env"], credential_env)
+
+    def assert_probe_calls(self, calls, expected):
+        self.assertEqual(len(calls), len(expected))
+        base = ["provision", "local", "--check", "--yes", "--playbook", str(self.probe)]
+        for call, (options, credential_env) in zip(calls, expected):
+            self.assertEqual(call["args"], [*base, *options])
+            self.assertEqual(call["credential_env"], credential_env)
 
     def run_files_text(self):
         return "\n".join(path.read_text(errors="replace") for path in self.run_dir.rglob("*") if path.is_file())
@@ -240,37 +269,104 @@ class ProvisionLocalPhaseTests(unittest.TestCase):
             self.assertEqual(results[check], "SKIP", check)
         self.assertEqual(results["PL-04"], "MANUAL")
         calls = self.calls()
-        for line in calls[:3]:
-            self.assertTrue(line.endswith("--no-ask-become-pass"), line)
+        self.assert_setup_calls(calls[:3], ["--no-ask-become-pass"], {})
+        self.assert_probe_calls(calls[3:], [
+            ([], {}),
+            (["--no-ask-become-pass"], {}),
+            (["-K", "--no-ask-become-pass"], {}),
+            (["-K"], {}),
+        ])
+
+    def test_manual_fallback_exercises_the_automatic_prompt(self):
+        result = self.phase(RT_BECOME="none")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.results()["PL-12"], "MANUAL")
+        phase = self.run_dir / "provision-local"
+        self.assertIn("run PL-12 for manual coverage", (phase / "results.tsv").read_text())
+        manual = (phase / "manual.txt").read_text()
+        command = next(line for line in manual.splitlines() if line.startswith("env "))
+        self.assertEqual(shlex.split(command), [
+            "env", "-u", BECOME_ENV[0], "-u", BECOME_ENV[1], "-u", BECOME_ENV[2],
+            str(self.bin / "sailwright"), "provision", "local", "--check", "--yes",
+            "--playbook", str(self.probe),
+        ])
+        self.assertIn("non-root user", manual)
+        self.assertIn("real foreground terminal", manual)
+        self.assertIn("sudo password: asking for it (non-root run", manual)
+        self.assertIn("successful PLAY RECAP", manual)
 
     def test_phase_exit_status_is_zero_when_all_checks_pass(self):
         result = self.phase(RT_BECOME="none")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_file_adds_the_password_file_cases(self):
-        result = self.phase(RT_BECOME=f"file:{self.password_file}", RT_SUDO_PASSWORD_FILE=str(self.password_file))
+        result = self.phase(RT_BECOME=f"file:{self.password_file}",
+                            RT_SUDO_PASSWORD_FILE=str(self.password_file), STUB_PROMPT="SUDO password: ")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         results = self.results()
         for check in ("PL-01", "PL-02", "PL-03", "PL-05", "PL-06", "PL-07", "PL-08", "PL-09", "PL-10", "PL-11"):
             self.assertEqual(results[check], "PASS", (check, results))
-        self.assertTrue(self.calls()[0].endswith(f"-- --become-password-file {self.password_file}"))
+        self.assertIn("SUDO password:", (self.probe.parent / "logs/PL-11.pty.log").read_text())
+        self.assertNotIn("PL-12", results)
+        become_args = ["--", "--become-password-file", str(self.password_file)]
+        calls = self.calls()
+        self.assert_setup_calls(calls[:3], become_args, {})
+        self.assert_probe_calls(calls[3:], [
+            ([], {}),
+            (["--no-ask-become-pass"], {}),
+            (become_args, {}),
+            ([], {BECOME_ENV[0]: True}),
+            (["-K", "--no-ask-become-pass"], {}),
+            (["-K"], {}),
+            ([], {}),
+        ])
+        for line in ("hosts: localhost", "connection: local", "gather_facts: false",
+                     "become: false", "ansible.builtin.debug:"):
+            self.assertIn(line, self.probe.read_text())
 
     def test_no_password_or_file_content_reaches_the_run_directory(self):
         self.phase(RT_BECOME=f"file:{self.password_file}", RT_SUDO_PASSWORD_FILE=str(self.password_file))
         text = self.run_files_text()
         self.assertNotIn(SECRET, text)
+        self.assertNotIn("stale-become-password", text)
+        self.assertNotIn("stale-sudo-password", text)
         self.assertIn("typed: ***", (self.run_dir / "provision-local/logs/PL-11.pty.log").read_text())
         self.assertIn("sudo password: asking for it (non-root run", text)
         self.assertFalse(list(self.run_dir.rglob("pw")), "the password file must not be copied")
 
-    def test_password_file_inside_the_run_directory_is_refused(self):
+    def test_password_files_inside_the_run_directory_are_refused(self):
         inside = self.run_dir / "pw"
         self.run_dir.mkdir()
         inside.write_text(SECRET)
-        result = self.phase(RT_BECOME=f"file:{inside}")
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(self.results(), {"PL-00": "FAIL"})
-        self.assertEqual(self.calls(), [])
+        alias = self.run_dir.with_name("run-alias")
+        alias.symlink_to(self.run_dir, target_is_directory=True)
+        link_inside = self.run_dir / "link-outside"
+        link_inside.symlink_to(self.password_file)
+        link_outside = self.secret_dir / "link-inside"
+        link_outside.symlink_to(inside)
+        cases = (
+            (str(self.run_dir), inside),
+            (f"{self.run_dir}/", inside),
+            (str(alias), inside),
+            (str(self.run_dir), alias / "pw"),
+            (str(self.run_dir), alias / link_inside.name),
+            (str(self.run_dir), link_outside),
+        )
+        for run_dir, file in cases:
+            with self.subTest(setting="RT_BECOME", run_dir=run_dir, file=file):
+                result = self.phase(RT_RUN_DIR=run_dir, RT_BECOME=f"file:{file}")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("must be outside the run directory", result.stderr)
+                self.assertEqual(self.results(), {"PL-00": "FAIL"})
+                self.assertEqual(self.calls(), [])
+            with self.subTest(setting="RT_SUDO_PASSWORD_FILE", run_dir=run_dir, file=file):
+                result = self.phase(RT_RUN_DIR=run_dir, RT_BECOME="none", RT_SUDO_PASSWORD_FILE=str(file))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("must be outside the run directory", result.stdout)
+                results = self.results()
+                self.assertEqual([check for check, status in results.items() if status == "FAIL"], ["PL-11"])
+                self.assertEqual(len(self.calls()), 7)
+                self.log.unlink()
 
     def test_unreadable_prompt_password_file_fails_pl_11_only(self):
         result = self.phase(RT_BECOME="none", RT_SUDO_PASSWORD_FILE=str(self.secret_dir / "missing"))
@@ -286,9 +382,7 @@ class ProvisionLocalPhaseTests(unittest.TestCase):
         self.assertEqual([results[c] for c in ("PL-01", "PL-02", "PL-03")], ["PASS"] * 3)
         for check in ("PL-05", "PL-06", "PL-07", "PL-08", "PL-09", "PL-10", "PL-11"):
             self.assertEqual(results[check], "SKIP", check)
-        for line in self.calls():
-            self.assertNotIn("become", line)
-            self.assertNotIn("-K", line)
+        self.assert_setup_calls(self.calls(), [], dict.fromkeys(BECOME_ENV, False))
 
 
 class NottyTests(unittest.TestCase):
@@ -412,6 +506,28 @@ class SecretStepTests(unittest.TestCase):
             written = (Path(directory) / "log").read_text()
         self.assertEqual(written, "got *** and more s3cr")
         self.assertEqual(session.buffer, written)
+
+    def test_secret_with_multibyte_character_split_across_reads_is_masked(self):
+        spec = importlib.util.spec_from_file_location("ptyctl_under_test", PTYCTL)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        secret = "prefix-ä-suffix"
+        echoed = f"got {secret} and more".encode("utf-8")
+        command = [sys.executable, "-c", f"import os; os.write(1, {echoed!r})"]
+        read = os.read
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "log"
+            session = module.Session(command, log)
+            session.secrets.append(secret)
+            with session.log, redirect_stderr(stderr), mock.patch.object(
+                module.os, "read", side_effect=lambda fd, size: read(fd, 1)
+            ):
+                while session.fd is not None:
+                    session.pump(1)
+                session.flush_pending()
+            self.assertEqual(log.read_text(), "got *** and more")
+        self.assertEqual(stderr.getvalue(), "got *** and more")
 
 
 if __name__ == "__main__":

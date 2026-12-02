@@ -113,22 +113,31 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
   `RT_BECOME=file:<abs path>` (sudo password in a mode 0600 file outside the
   run directory) for a non-root user. Without it the phase stops before PL-01
   with a single `PL-00` failure that says so; root needs no setting.
-- The kit never reads, prints, logs or copies the password file. Do not put
-  it into the run directory (the kit refuses that) and do not pass the
-  password on a command line.
+- Keep both password files outside the run directory. The kit refuses a
+  password file located there or linked to a target there. Pass only the file
+  path on the command line. The PTY helper types the first line of
+  `RT_SUDO_PASSWORD_FILE` without echo and masks it in the transcript.
 - Non-root runs add PL-05..PL-11 for the cases a person would otherwise try by
   hand (early refusal without a terminal, `--no-ask-become-pass`, a password
   file through `--become-password-file` and through `ANSIBLE_BECOME_PASSWORD_FILE`,
-  `-K` combination and terminal errors, the automatic prompt). PL-07 and PL-08
-  need `RT_BECOME=file:`; PL-11 needs `RT_SUDO_PASSWORD_FILE` and is skipped
-  without it, with PL-04 (manual) covering the prompt. A skip of PL-07, PL-08
-  or PL-11 proves nothing about that case; list it as not run.
+  `-K` combination and terminal errors, the automatic prompt). These checks use
+  a generated check-mode playbook with one unprivileged localhost task. The
+  setup playbook still runs in PL-01 through PL-03. PL-07 and PL-08 need
+  `RT_BECOME=file:`, and PL-11 needs `RT_SUDO_PASSWORD_FILE`. List skipped
+  automated cases as not run.
+- When `RT_SUDO_PASSWORD_FILE` is unset, follow PL-12 in `manual.txt`. Run the
+  supplied `provision local --check --yes` command in a real foreground
+  terminal as non-root, with no ask flags or supplied credentials. Verify
+  `sudo password: asking for it (non-root run …)`, enter the password at the
+  prompt, and verify a successful `PLAY RECAP`. PL-04 still delegates the
+  explicit `-K` check to PI-01.
 - "Without a terminal" has to hold when the kit itself runs in a terminal, so
   `stdin </dev/null` is not enough: the product also opens the controlling
   terminal. The kit starts those cases through `lib/notty.py` (new session, no
   controlling terminal; works the same on Linux and macOS, where there is no
-  `setsid`) and clears `ANSIBLE_BECOME_PASSWORD_FILE`, `ANSIBLE_BECOME_PASS`
-  and `ANSIBLE_SUDO_PASS` for them.
+  `setsid` command). Every non-root check in `provision-local` clears
+  `ANSIBLE_BECOME_PASSWORD_FILE`, `ANSIBLE_BECOME_PASS` and `ANSIBLE_SUDO_PASS`
+  before applying the credential settings for that check.
 - The Windows `cli` phase checks that `--no-ask-become-pass` and `-K` are
   refused for local Windows provisioning (CLI-17, CLI-18).
 
