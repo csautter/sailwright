@@ -51,6 +51,9 @@ const directCancelGracePeriod = 10 * time.Second
 
 // Run implements Executor.
 func (d *DirectExecutor) Run(ctx context.Context, req StepRequest) (Result, error) {
+	if req.HostOS == "" {
+		req.HostOS = runtime.GOOS
+	}
 	argv, err := DirectArgv(req)
 	if err != nil {
 		return Result{}, err
@@ -163,6 +166,9 @@ func DirectArgv(req StepRequest) ([]string, error) {
 		argv := []string{"provision", "local", "--yes"}
 		if step.Bool("check") {
 			argv = append(argv, "--check")
+		}
+		if step.Bool("no_ask_become_pass") && becomePromptFlagSupported(req.HostOS) {
+			argv = append(argv, "--no-ask-become-pass")
 		}
 		return argv, nil
 	case OpList:

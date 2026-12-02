@@ -34,6 +34,9 @@ type RunOptions struct {
 	Getenv func(string) string
 	Logf   func(format string, args ...any)
 	Now    func() time.Time
+
+	// hostOS is the executor's host OS from Describe, passed on to every step.
+	hostOS string
 }
 
 // StepReport is the outcome of one step.
@@ -92,6 +95,7 @@ func Run(ctx context.Context, scenario Scenario, executor Executor, opts RunOpti
 	}
 	if env, err := executor.Describe(ctx); err == nil {
 		report.Environment = env
+		opts.hostOS = env.HostOS
 	} else {
 		report.Environment = Environment{Executor: executor.Name()}
 		opts.Logf("describe executor: %v", err)
@@ -171,7 +175,7 @@ func runStep(ctx context.Context, step Step, executor Executor, opts RunOptions)
 		runCtx, cancel = context.WithTimeout(ctx, step.cancelAfter)
 		defer cancel()
 	}
-	result, err := executor.Run(runCtx, StepRequest{Step: step, Target: opts.Target, Getenv: opts.Getenv, Logf: opts.Logf})
+	result, err := executor.Run(runCtx, StepRequest{Step: step, Target: opts.Target, Getenv: opts.Getenv, Logf: opts.Logf, HostOS: opts.hostOS})
 	report.Duration = opts.Now().Sub(started)
 	report.Argv = result.Argv
 	report.OutputTail = tail(result.Output, outputTailLines)

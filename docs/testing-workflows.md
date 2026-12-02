@@ -189,7 +189,7 @@ that runs as a subtest of `go test -tags e2e ./test/e2e`:
 | `smoke` | nothing | help output and `list --json` for commands that need no hypervisor |
 | `vm-lifecycle` | `SAILWRIGHT_E2E_TARGET` | target VM must not exist yet (preflight), pull or build, create, start, provision `--check`, provision, idempotent re-run, stop, destroy (always) |
 | `destroy-idempotent` | `SAILWRIGHT_E2E_TARGET` | destroying twice succeeds |
-| `local-check` | host changes allowed | `provision local --check` with the default playbook |
+| `local-check` | host changes allowed | `provision local --check` with the default playbook, without collecting a sudo password on macOS and Linux (`no_ask_become_pass`; not sent on Windows) |
 | `vm-lifecycle-linux` | Linux host | the `vm-lifecycle` steps for every VM option of a Linux host |
 | `vm-lifecycle-macos` | macOS host | the same for every VM option of a macOS host (Tart, UTM) |
 | `vm-lifecycle-windows` | Windows host | the same for every VM option of a Windows host (Hyper-V) |
@@ -314,6 +314,9 @@ steps:
       recap: {failed: 0, changed: 0}
       state: {command: start, field: state, regex: "^running$"}
       max_duration: 30m
+  - name: check the local host without a password prompt
+    op: provision_local
+    with: {check: true, no_ask_become_pass: true}
   - name: direct-only call
     op: cli
     only: direct             # or gateway
@@ -346,6 +349,16 @@ already exists, instead of destroying it at the end. Remove a leftover VM with
 `sailwright destroy <os> [--type ...] --arch ...` and run the scenario again.
 Only `${SAILWRIGHT_E2E_*}` variables are expanded in `with` values. Unknown
 fields, operations and recap keys are rejected when the scenario loads.
+`provision_local` takes `no_ask_become_pass: true`: on macOS and Linux hosts
+the direct executor adds `--no-ask-become-pass` to the argv and the gateway
+executor sends the `no_ask_become_pass` request field, so the run never
+collects a sudo password interactively. On Windows hosts the option is
+ignored: local Windows provisioning never asks for a sudo password and the CLI
+rejects the flag, so the step runs `provision local --yes --check` as before.
+The host is the one that runs `sailwright`: the runner's own OS for the direct
+executor, and the gateway host's OS (`host_os` from `gateway_info`) for the
+gateway executor. `local-check` sets the option, because its unattended check
+run has no terminal to ask in.
 
 ## OCI Build Artifact Registry Workflow
 

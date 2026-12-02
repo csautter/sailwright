@@ -277,6 +277,38 @@ func TestDestroyRefusesBlockedRelativeHypervStateDirWithHint(t *testing.T) {
 	assertDestroyStateDirRefusal(t, run("destroy", "all"), *steps, work, "occupied")
 }
 
+// A relative Hyper-V state dir is refused before the target combination is
+// validated: the config table that validates the target would already
+// initialize the managed directories, so only the state dir check can refuse
+// a Windows destroy before anything runs. The same command with an absolute
+// state dir reaches the validation and is refused there instead.
+func TestDestroyRelativeStateDirRefusalPrecedesTargetValidation(t *testing.T) {
+	// The command body initializes the cached directories; do that here from
+	// the inherited environment, as other command tests do, so later tests do
+	// not inherit this test's temporary directories.
+	alchemy_build.GetDirectoriesInstance()
+	work, run, steps := destroyStateDirTestEnv(t)
+	t.Run("relative state dir", func(t *testing.T) {
+		t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", "state")
+		err := run("destroy", "ubuntu", "--type", "laptop")
+		assertDestroyStateDirRefusal(t, err, *steps, work)
+	})
+	t.Run("absolute state dir", func(t *testing.T) {
+		t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", filepath.Join(t.TempDir(), "vagrant"))
+		*steps = nil
+		err := run("destroy", "ubuntu", "--type", "laptop")
+		if err == nil || !strings.Contains(err.Error(), "invalid combination") {
+			t.Fatalf("expected the invalid combination to be reported, got %v", err)
+		}
+		if len(*steps) != 1 || (*steps)[0] != "managed dirs" {
+			t.Fatalf("expected only the root hook before the validation, got %v", *steps)
+		}
+		if entries, err := os.ReadDir(work); err != nil || len(entries) != 0 {
+			t.Fatalf("expected an untouched working directory, got %v %v", entries, err)
+		}
+	})
+}
+
 func TestDestroyAbsoluteHypervStateDirKeepsCommandOrder(t *testing.T) {
 	// The command body initializes the cached directories; do that here from
 	// the inherited environment, as other command tests do, so later tests do
@@ -325,5 +357,44 @@ func TestDestroyStateDirCheckIgnoresOtherHosts(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(work); err != nil || len(entries) != 0 {
 		t.Fatalf("expected an untouched working directory, got %v %v", entries, err)
+	}
+}
+
+// destroyPersistentPreRun calls rootCmd.PersistentPreRun by hand because Cobra
+// only executes the nearest persistent hook. The command tree therefore runs
+// the root hook exactly once for an accepted destroy target and for destroy
+// list; a dropped call, or a switch to PersistentPreRunE or
+// EnableTraverseRunHooks that would double it, is caught here.
+func TestDestroyRootPersistentHookRunsExactlyOnce(t *testing.T) {
+	// The command body initializes the cached directories; do that here from
+	// the inherited environment, as other command tests do, so later tests do
+	// not inherit this test's temporary directories.
+	alchemy_build.GetDirectoriesInstance()
+	_, run, steps := destroyStateDirTestEnv(t)
+	t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", filepath.Join(t.TempDir(), "vagrant"))
+	oldInspector := inspectDestroyTargetExists
+	t.Cleanup(func() { inspectDestroyTargetExists = oldInspector })
+	inspectDestroyTargetExists = func(alchemy_build.VirtualMachineConfig) (bool, error) { return false, nil }
+	fakeGuestSecurity(t, "nat", true, false)
+	for _, args := range [][]string{
+		{"destroy", "windows11", "--arch", "amd64"},
+		{"destroy", "all"},
+		{"destroy", "list"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			*steps = nil
+			if err := run(args...); err != nil {
+				t.Fatal(err)
+			}
+			ran := 0
+			for _, step := range *steps {
+				if step == "managed dirs" {
+					ran++
+				}
+			}
+			if ran != 1 {
+				t.Fatalf("root hook ran %d times for %v, steps %v", ran, args, *steps)
+			}
+		})
 	}
 }

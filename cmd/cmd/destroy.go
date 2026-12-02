@@ -161,7 +161,11 @@ func destroyStateDirTargets(cmd *cobra.Command, args []string) []alchemy_build.V
 
 // destroyPersistentPreRun refuses a non-absolute Hyper-V Vagrant state dir
 // before the root hook initializes managed directories, the operation lock
-// runs and named instances are discovered.
+// runs and named instances are discovered. The refusal deliberately comes
+// before the target validation of RunE: the config table that validates the
+// combination already initializes the managed directories, so an invalid
+// Windows target with a relative state dir reports the state dir problem
+// first (TestDestroyRelativeStateDirRefusalPrecedesTargetValidation).
 func destroyPersistentPreRun(cmd *cobra.Command, args []string) error {
 	if cmd == destroyCmd {
 		if err := alchemy_deploy.CheckHypervDestroyStateDir(destroyStateDirTargets(cmd, args)); err != nil {

@@ -96,6 +96,9 @@ func runClean(t *testing.T, stateDir string) (string, error) {
 func TestCleanRefusesWhileStateDirIsLocked(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", t.TempDir())
+	// Isolate the shared Vagrant dir: an inherited DEV_ALCHEMY_VAGRANT_DIR outside
+	// the temp dirs would overlap the temp agent dir and fail Resolve.
+	t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", t.TempDir())
 	stateDir := t.TempDir()
 	lock, err := gateway.AcquireStateLock(stateDir)
 	if err != nil {

@@ -15,6 +15,9 @@ func TestSharedDirectoriesKeepConfigAndAssetsPrivate(t *testing.T) {
 	t.Setenv(envAppDataDir, app)
 	t.Setenv(envCacheDir, cache)
 	t.Setenv(envConfigDir, t.TempDir())
+	// Isolate the shared Vagrant dir: an inherited DEV_ALCHEMY_VAGRANT_DIR outside
+	// the temp dirs would overlap the temp agent dir and fail Resolve.
+	t.Setenv(envVagrantDir, t.TempDir())
 	cfg := Config{StateDir: t.TempDir(), AgentDir: t.TempDir()}
 	if err := cfg.Resolve(); err != nil {
 		t.Fatal(err)
@@ -81,6 +84,9 @@ func TestSharedAppDataMirrorsCLIDefaults(t *testing.T) {
 
 func TestUnsetIsolationKeepsLegacyGatewayState(t *testing.T) {
 	t.Setenv(envAppDataDir, t.TempDir())
+	// Isolate the shared Vagrant dir: an inherited DEV_ALCHEMY_VAGRANT_DIR outside
+	// the temp dirs would overlap the temp agent dir and fail Resolve.
+	t.Setenv(envVagrantDir, t.TempDir())
 	cfg := Config{StateDir: t.TempDir(), AgentDir: t.TempDir()}
 	if err := os.MkdirAll(filepath.Join(cfg.StateDir, "data", "app", ".vagrant"), 0o700); err != nil {
 		t.Fatal(err)

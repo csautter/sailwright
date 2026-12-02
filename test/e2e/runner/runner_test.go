@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -239,8 +240,12 @@ func TestScenariosAgainstGatewayWithFakeCLI(t *testing.T) {
 	}
 
 	// The host-changing step must have gone through an approval.
-	if !strings.Contains(h.Console.String(), "approval") || !strings.Contains(h.Console.String(), "provision local --yes --check") {
-		t.Fatalf("expected an approval for local provisioning:\n%s", h.Console.String())
+	wantLocal := "provision local --yes --check --no-ask-become-pass"
+	if runtime.GOOS == "windows" {
+		wantLocal = "provision local --yes --check\n"
+	}
+	if !strings.Contains(h.Console.String(), "approval") || !strings.Contains(h.Console.String(), wantLocal) {
+		t.Fatalf("expected an approval for %q:\n%s", wantLocal, h.Console.String())
 	}
 }
 
@@ -471,6 +476,49 @@ steps:
 		}
 		if got := strings.Join(argv, " "); got != want[i] {
 			t.Fatalf("step %d: got %q, want %q", i, got, want[i])
+		}
+	}
+}
+
+func TestProvisionLocalNoAskBecomePass(t *testing.T) {
+	scenario, err := runner.LoadScenario(writeScenario(t, "provision-local", `name: provision-local
+steps:
+  - {name: default, op: provision_local, with: {check: true}}
+  - {name: no password prompt, op: provision_local, with: {check: true, no_ask_become_pass: true}}
+  - {name: explicit false, op: provision_local, with: {check: true, no_ask_become_pass: false}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	getenv := func(string) string { return "" }
+	for _, hostOS := range []string{"linux", "darwin", "windows"} {
+		// Windows rejects the sudo password flags, so the option is dropped there.
+		withFlag := hostOS != "windows"
+		wantArgv := []string{"provision local --yes --check", "provision local --yes --check", "provision local --yes --check"}
+		if withFlag {
+			wantArgv[1] += " --no-ask-become-pass"
+		}
+		for i, step := range scenario.Steps {
+			req := runner.StepRequest{Step: step, Getenv: getenv, HostOS: hostOS}
+			argv, err := runner.DirectArgv(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(argv, " "); got != wantArgv[i] {
+				t.Fatalf("%s step %d: got %q, want %q", hostOS, i, got, wantArgv[i])
+			}
+			tool, args, err := runner.GatewayRequest(req)
+			if err != nil || tool != "provision_local" || args["check"] != true {
+				t.Fatalf("%s step %d: tool %q, args %+v, %v", hostOS, i, tool, args, err)
+			}
+			value, set := args["no_ask_become_pass"]
+			if i == 1 && withFlag {
+				if value != true {
+					t.Fatalf("%s step %d: request %+v must set no_ask_become_pass", hostOS, i, args)
+				}
+			} else if set {
+				t.Fatalf("%s step %d: request %+v must not set no_ask_become_pass", hostOS, i, args)
+			}
 		}
 	}
 }

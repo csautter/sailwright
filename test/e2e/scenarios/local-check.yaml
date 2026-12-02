@@ -7,6 +7,10 @@ requires: [host-changes]
 steps:
   - name: provision local in check mode
     op: provision_local
-    with: {check: true}
+    # no_ask_become_pass avoids interactive password collection on macOS and
+    # Linux: the run has no terminal to ask a non-root user for the sudo
+    # password. On Windows hosts the runner drops it, because local Windows
+    # provisioning never asks for a sudo password and rejects the flag.
+    with: {check: true, no_ask_become_pass: true}
     expect:
       recap: {failed: 0, unreachable: 0}
