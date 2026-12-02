@@ -7,6 +7,8 @@ requires: [host-changes]
 steps:
   - name: provision local in check mode
     op: provision_local
-    with: {check: true}
+    # no_ask_become_pass avoids interactive password collection: the run has
+    # no terminal to ask a non-root user for the sudo password.
+    with: {check: true, no_ask_become_pass: true}
     expect:
       recap: {failed: 0, unreachable: 0}

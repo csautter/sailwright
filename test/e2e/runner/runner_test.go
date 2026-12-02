@@ -475,6 +475,47 @@ steps:
 	}
 }
 
+func TestProvisionLocalNoAskBecomePass(t *testing.T) {
+	scenario, err := runner.LoadScenario(writeScenario(t, "provision-local", `name: provision-local
+steps:
+  - {name: default, op: provision_local, with: {check: true}}
+  - {name: no password prompt, op: provision_local, with: {check: true, no_ask_become_pass: true}}
+  - {name: explicit false, op: provision_local, with: {check: true, no_ask_become_pass: false}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	getenv := func(string) string { return "" }
+	wantArgv := []string{
+		"provision local --yes --check",
+		"provision local --yes --check --no-ask-become-pass",
+		"provision local --yes --check",
+	}
+	for i, step := range scenario.Steps {
+		argv, err := runner.DirectArgv(runner.StepRequest{Step: step, Getenv: getenv})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(argv, " "); got != wantArgv[i] {
+			t.Fatalf("step %d: got %q, want %q", i, got, wantArgv[i])
+		}
+		tool, args, err := runner.GatewayRequest(runner.StepRequest{Step: step, Getenv: getenv})
+		if err != nil || tool != "provision_local" {
+			t.Fatalf("step %d: tool %q, %v", i, tool, err)
+		}
+		switch i {
+		case 1:
+			if args["no_ask_become_pass"] != true {
+				t.Fatalf("step %d: request %+v must set no_ask_become_pass", i, args)
+			}
+		default:
+			if value, set := args["no_ask_become_pass"]; set && value != false {
+				t.Fatalf("step %d: request %+v must not set no_ask_become_pass", i, args)
+			}
+		}
+	}
+}
+
 func TestLoadScenarioRejectsInvalidTargetOptions(t *testing.T) {
 	cases := map[string]string{
 		"cli-target-needs-requires": "name: cli-target-needs-requires\nsteps: [{name: a, op: cli, with: {args: [vm, info], target: true}}]\n",

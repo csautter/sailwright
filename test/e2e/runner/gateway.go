@@ -105,7 +105,7 @@ func (g *GatewayExecutor) List(ctx context.Context, command string) ([]ListedTar
 
 // Run implements Executor.
 func (g *GatewayExecutor) Run(ctx context.Context, req StepRequest) (Result, error) {
-	tool, args, err := gatewayCall(req)
+	tool, args, err := GatewayRequest(req)
 	if err != nil {
 		return Result{}, err
 	}
@@ -180,8 +180,10 @@ func (f *outputFollower) fetch(ctx context.Context) error {
 	}
 }
 
-// gatewayCall maps a step to a gateway tool call.
-func gatewayCall(req StepRequest) (string, map[string]any, error) {
+// GatewayRequest maps a step to a gateway tool call: the tool name and its
+// request arguments. It is exported like DirectArgv so tests can inspect the
+// request the gateway executor sends.
+func GatewayRequest(req StepRequest) (string, map[string]any, error) {
 	step := req.Step
 	getenv := req.Getenv
 	target := map[string]any{"os": req.Target.OS}
@@ -236,6 +238,9 @@ func gatewayCall(req StepRequest) (string, map[string]any, error) {
 		args := map[string]any{"check": step.Bool("check"), "reason": "E2E scenario step: " + step.Name}
 		if playbook := step.String("playbook", getenv); playbook != "" {
 			args["playbook"] = playbook
+		}
+		if step.Bool("no_ask_become_pass") {
+			args["no_ask_become_pass"] = true
 		}
 		return "provision_local", args, nil
 	case OpList:

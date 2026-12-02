@@ -164,6 +164,9 @@ func DirectArgv(req StepRequest) ([]string, error) {
 		if step.Bool("check") {
 			argv = append(argv, "--check")
 		}
+		if step.Bool("no_ask_become_pass") {
+			argv = append(argv, "--no-ask-become-pass")
+		}
 		return argv, nil
 	case OpList:
 		return []string{step.String("command", getenv), "list", "--json"}, nil
