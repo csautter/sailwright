@@ -19,6 +19,29 @@ GOARCH = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "amd
 EXE = ".exe" if GOOS == "windows" else ""
 
 
+def path_without_cosign(shadow_root):
+    """Return PATH with cosign hidden, so release hosts with cosign installed can run the unsigned fixtures.
+
+    Each PATH directory that provides cosign is replaced by a shadow directory with links to all
+    its other entries. Windows keeps PATH unchanged (symlinks need extra privileges there).
+    """
+    path = os.environ.get("PATH", "")
+    if EXE:
+        return path
+    dirs = []
+    for index, entry in enumerate(path.split(os.pathsep)):
+        if not entry or not os.access(os.path.join(entry, "cosign"), os.X_OK):
+            dirs.append(entry)
+            continue
+        shadow = shadow_root / str(index)
+        shadow.mkdir(parents=True)
+        for item in os.scandir(entry):
+            if item.name != "cosign":
+                (shadow / item.name).symlink_to(item.path)
+        dirs.append(str(shadow))
+    return os.pathsep.join(dirs)
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/releases/latest":
@@ -63,6 +86,7 @@ class UpdateTest(unittest.TestCase):
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         cls.url = f"http://127.0.0.1:{cls.server.server_port}"
+        cls.path = path_without_cosign(cls.root / "path")
 
     @classmethod
     def tearDownClass(cls):
@@ -79,10 +103,11 @@ class UpdateTest(unittest.TestCase):
         self.env = dict(os.environ, SAILWRIGHT_UPDATE_BASE_URL=self.url,
                         SAILWRIGHT_DOWNLOAD_URL=self.url + "/releases/download",
                         DEV_ALCHEMY_CONFIG_DIR=str(Path(self.work.name) / "config"),
-                        DEV_ALCHEMY_CACHE_DIR=str(Path(self.work.name) / "cache"))
+                        DEV_ALCHEMY_CACHE_DIR=str(Path(self.work.name) / "cache"),
+                        PATH=self.path)
         # Fixtures are unsigned. Keep system tools available to the installers,
-        # but fail explicitly if a machine unexpectedly provides cosign.
-        if shutil.which("cosign"):
+        # but hide a cosign the host provides; fail explicitly if that is not possible.
+        if shutil.which("cosign", path=self.path):
             self.fail("Run unsigned local fixtures without cosign in PATH")
         if EXE:
             self.env.update(SAILWRIGHT_VERSION="v1.0.0", SAILWRIGHT_INSTALL_DIR=str(self.bin))

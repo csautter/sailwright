@@ -73,6 +73,8 @@ class InstallerTest(unittest.TestCase):
                 del self.env[key]
         self.env.update(
             PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            # Assertions read tool messages such as sha256sum's "FAILED"; keep them in English.
+            LC_ALL="C",
             SAILWRIGHT_VERSION="v1.2.3",
             SAILWRIGHT_DOWNLOAD_URL=f"http://127.0.0.1:{self.server.server_port}",
         )
