@@ -170,6 +170,10 @@ function Invoke-PhaseCli {
     Invoke-RtScript CLI-14 'token ACL grants only the current user and SYSTEM/Administrators' "icacls '$gws\token'" -NoMatch @('Everyone', 'BUILTIN\\Users', 'Authenticated Users')
     Invoke-RtCheck -Id CLI-15 -Desc 'connect --check without a gateway fails clearly' -File $Gw -Arguments @('connect', '--check') -Env @{ SAILWRIGHT_GATEWAY_URL = 'http://127.0.0.1:9/mcp'; SAILWRIGHT_GATEWAY_DIR = (Join-Path $script:RtPhaseDir 'none') } -NonZero
     Invoke-RtCheck -Id CLI-16 -Desc 'gateway metadata reports lock protocol 2' -File $Bin -Arguments @('--gateway-metadata') -Match @('"lock_version":2')
+    # The sudo password options belong to macOS and Linux; local Windows provisioning refuses them before it does anything.
+    $becomeRefusal = 'ask-become-pass and --no-ask-become-pass are not supported for local Windows provisioning'
+    Invoke-RtCheck -Id CLI-17 -Desc 'provision local --no-ask-become-pass is refused on Windows' -File $Bin -Arguments @('provision', 'local', '--check', '--no-ask-become-pass') -NonZero -Match @([regex]::Escape($becomeRefusal))
+    Invoke-RtCheck -Id CLI-18 -Desc 'provision local -K is refused on Windows' -File $Bin -Arguments @('provision', 'local', '--check', '-K') -NonZero -Match @([regex]::Escape($becomeRefusal))
     Complete-RtPhase
 }
 
