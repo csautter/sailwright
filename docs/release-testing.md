@@ -117,7 +117,9 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
   executable bit; Ansible would run an executable file and log its output.
   Keep them outside the run directory. The kit refuses a file whose location
   or resolved target lies under the run directory, compared by device and
-  inode, so aliases of the run directory are refused too. Pass only the file
+  inode, so aliases of the run directory are refused too. For a non-root run,
+  an unusable file in either setting stops the phase with one `PL-00` failure
+  before PL-01, so no setup run changes the host. Pass only the file
   path on the command line. The PTY helper types the first line of
   `RT_SUDO_PASSWORD_FILE` without echo and masks it in the transcript.
 - Non-root runs add PL-05..PL-11 for the cases a person would otherwise try by

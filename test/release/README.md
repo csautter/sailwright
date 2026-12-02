@@ -71,8 +71,9 @@ refused, because Ansible runs executable password files and reports their
 output. Keep both files outside the run directory. The kit refuses a file when
 the run directory is an ancestor of its location or of its resolved target,
 compared by device and inode, so symlinked or differently cased spellings of
-the run directory are refused too. An unusable `RT_BECOME` file stops the phase
-with `PL-00` before PL-01; an unusable `RT_SUDO_PASSWORD_FILE` fails PL-11.
+the run directory are refused too. For a non-root run, an unusable `RT_BECOME`
+file or `RT_SUDO_PASSWORD_FILE` stops the phase with one `PL-00` failure before
+PL-01, so nothing runs; root runs skip PL-11 and ignore `RT_SUDO_PASSWORD_FILE`.
 
 PL-01 through PL-03 use the configured setup playbook. For PL-05 through PL-11,
 the kit generates a check-mode playbook with one unprivileged localhost task.

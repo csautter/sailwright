@@ -357,6 +357,15 @@ phase_provision_local() {
 		return 1
 	fi
 	rm -f "$RT_PHASE_DIR/become.err"
+	# The PL-11 prompt file is checked here too, so an unusable file stops the
+	# phase before PL-02 and PL-03 change the host. Root runs skip PL-11.
+	local problem
+	if [ "$uid" != 0 ] && [ -n "${RT_SUDO_PASSWORD_FILE:-}" ] && ! problem="$(sudo_prompt_file_problem)"; then
+		echo "RT_SUDO_PASSWORD_FILE $problem." >&2
+		rt_fail PL-00 "sudo password setting (RT_SUDO_PASSWORD_FILE)" "stopped before PL-01: RT_SUDO_PASSWORD_FILE $problem"
+		rt_summary
+		return 1
+	fi
 	rt_note "sudo password: RT_BECOME mode $RT_BECOME_MODE"
 	local playbook="${RT_PLAYBOOK:-$RT_REPO_ROOT/playbooks/setup.yml}"
 	local -a provision=("$BIN" provision local)
@@ -431,18 +440,33 @@ Expect 'sudo password: asking for it (non-root run …)' and a BECOME or SUDO pa
 	fi
 }
 
+# sudo_prompt_file_problem: succeed silently when RT_SUDO_PASSWORD_FILE is an
+# absolute path to a usable password file outside the run directory
+# (rt_password_file_problem); otherwise print the reason and fail. Only
+# metadata is read, never the contents.
+sudo_prompt_file_problem() {
+	local problem
+	case "$RT_SUDO_PASSWORD_FILE" in
+	/*) ;;
+	*)
+		echo "needs an absolute path"
+		return 1
+		;;
+	esac
+	if ! problem="$(rt_password_file_problem "$RT_SUDO_PASSWORD_FILE" "$RT_RUN_DIR")"; then
+		echo "${problem:-could not be checked}"
+		return 1
+	fi
+}
+
 # PL-11: the automatic prompt of a non-root run in a terminal. ptyctl types the
 # password from RT_SUDO_PASSWORD_FILE without echo and masks it in the transcript;
 # the file is read by ptyctl only and never copied or printed.
 provision_sudo_prompt_check() {
-	local file="$RT_SUDO_PASSWORD_FILE"
-	case "$file" in
-	/*) ;;
-	*) rt_fail PL-11 "automatic sudo prompt answered in a pseudo-terminal" "RT_SUDO_PASSWORD_FILE needs an absolute path"; return ;;
-	esac
-	local problem
-	if ! problem="$(rt_password_file_problem "$file" "$RT_RUN_DIR")"; then
-		rt_fail PL-11 "automatic sudo prompt answered in a pseudo-terminal" "RT_SUDO_PASSWORD_FILE ${problem:-could not be checked}"
+	local file="$RT_SUDO_PASSWORD_FILE" problem
+	# Defence in depth: the PL-00 preflight already refused an unusable file.
+	if ! problem="$(sudo_prompt_file_problem)"; then
+		rt_fail PL-11 "automatic sudo prompt answered in a pseudo-terminal" "RT_SUDO_PASSWORD_FILE $problem"
 		return
 	fi
 	local prompt_timeout=120 exit_timeout=120 cleanup_margin=30

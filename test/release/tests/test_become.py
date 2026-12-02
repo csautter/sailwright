@@ -385,11 +385,9 @@ class ProvisionLocalPhaseTests(unittest.TestCase):
             with self.subTest(setting="RT_SUDO_PASSWORD_FILE", run_dir=run_dir, file=file):
                 result = self.phase(RT_RUN_DIR=run_dir, RT_BECOME="none", RT_SUDO_PASSWORD_FILE=str(file))
                 self.assertEqual(result.returncode, 1)
-                self.assertIn("must be outside the run directory", result.stdout)
-                results = self.results()
-                self.assertEqual([check for check, status in results.items() if status == "FAIL"], ["PL-11"])
-                self.assertEqual(len(self.calls()), 7)
-                self.log.unlink()
+                self.assertIn("RT_SUDO_PASSWORD_FILE must be outside the run directory", result.stderr)
+                self.assertEqual(self.results(), {"PL-00": "FAIL"})
+                self.assertEqual(self.calls(), [])
 
     def test_case_alias_of_the_run_directory_is_refused(self):
         self.run_dir.mkdir()
@@ -423,8 +421,9 @@ class ProvisionLocalPhaseTests(unittest.TestCase):
         self.assertFalse(marker.exists(), "the executable password file was run")
         result = self.phase(RT_BECOME="none", RT_SUDO_PASSWORD_FILE=str(provider))
         self.assertEqual(result.returncode, 1)
-        self.assertIn("must have mode 0600 or 0400", result.stdout)
-        self.assertEqual([c for c, status in self.results().items() if status == "FAIL"], ["PL-11"])
+        self.assertIn("RT_SUDO_PASSWORD_FILE must have mode 0600 or 0400", result.stderr)
+        self.assertEqual(self.results(), {"PL-00": "FAIL"})
+        self.assertEqual(self.calls(), [])
         self.assertFalse(marker.exists(), "the executable password file was run")
         self.assertNotIn(SECRET, self.run_files_text())
 
@@ -436,7 +435,10 @@ class ProvisionLocalPhaseTests(unittest.TestCase):
         self.assertEqual(self.results(), {"PL-00": "FAIL"})
         self.assertEqual(self.calls(), [])
         result = self.phase(RT_BECOME="none", RT_SUDO_PASSWORD_FILE=str(self.password_file))
-        self.assertEqual([c for c, status in self.results().items() if status == "FAIL"], ["PL-11"])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("RT_SUDO_PASSWORD_FILE must have mode 0600 or 0400", result.stderr)
+        self.assertEqual(self.results(), {"PL-00": "FAIL"})
+        self.assertEqual(self.calls(), [])
 
     def test_owner_only_password_file_modes_are_accepted(self):
         for mode in (0o600, 0o400):
@@ -466,12 +468,24 @@ class ProvisionLocalPhaseTests(unittest.TestCase):
         self.phase(uid=0, ANSIBLE_BECOME_ASK_PASS="true")
         self.assertEqual([call["ask_env"] for call in self.calls()], ["true"] * 3)
 
-    def test_unreadable_prompt_password_file_fails_pl_11_only(self):
-        result = self.phase(RT_BECOME="none", RT_SUDO_PASSWORD_FILE=str(self.secret_dir / "missing"))
-        self.assertEqual(result.returncode, 1)
-        results = self.results()
-        self.assertEqual(results["PL-11"], "FAIL")
-        self.assertEqual(results["PL-06"], "PASS")
+    def test_unusable_prompt_password_file_stops_before_pl_01(self):
+        cases = (
+            ("pw", "RT_SUDO_PASSWORD_FILE needs an absolute path"),
+            (str(self.secret_dir / "missing"), "RT_SUDO_PASSWORD_FILE does not exist or is not readable"),
+        )
+        for file, reason in cases:
+            with self.subTest(file=file):
+                result = self.phase(RT_BECOME="none", RT_SUDO_PASSWORD_FILE=file)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(reason, result.stderr)
+                self.assertEqual(self.results(), {"PL-00": "FAIL"})
+                self.assertEqual(self.calls(), [])
+
+    def test_root_ignores_the_prompt_password_file(self):
+        result = self.phase(uid=0, RT_SUDO_PASSWORD_FILE="pw")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.results()["PL-11"], "SKIP")
+        self.assertEqual(len(self.calls()), 3)
 
     def test_root_keeps_the_previous_behavior(self):
         result = self.phase(uid=0)
