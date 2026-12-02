@@ -21,7 +21,7 @@ person or an agent performs them.
 
 | Goal | Where | Why |
 | --- | --- | --- |
-| Installers, `provision-local`, "fresh machine" checks (Homebrew, Java) | **Disposable VM only** (`RT_DISPOSABLE=1`) | They change the system and cannot be repeated on a used host. Never run them on a developer or operator machine. |
+| Installers, `provision-local`, "fresh machine" checks (Homebrew, Java) | **Disposable VM only** (`RT_DISPOSABLE=1`; non-root `provision-local` also needs `RT_BECOME`) | They change the system and cannot be repeated on a used host. Never run them on a developer or operator machine. |
 | VM lifecycle, builds, gateway, interrupts | **Physical host** with real hypervisors | A guest without hardware virtualization skips most of them. |
 | Kit logic, parsers, offline helper tests, `cli`, parts of `preflight` | **Anywhere** | No host effects. |
 
@@ -103,6 +103,34 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
   limitation.
 - A check with a skip path can pass vacuously. State in the check text what a
   skip proves.
+
+### Sudo password in `provision-local`
+
+- `sailwright provision local` decides about the sudo password before Ansible
+  starts. A non-root run without a terminal stops, and one with a terminal
+  prompts; the kit's output goes to a log, so the prompt would look like a
+  hang. Set `RT_BECOME=none` (disposable VM with passwordless sudo) or
+  `RT_BECOME=file:<abs path>` (sudo password in a mode 0600 file outside the
+  run directory) for a non-root user. Without it the phase stops before PL-01
+  with a single `PL-00` failure that says so; root needs no setting.
+- The kit never reads, prints, logs or copies the password file. Do not put
+  it into the run directory (the kit refuses that) and do not pass the
+  password on a command line.
+- Non-root runs add PL-05..PL-11 for the cases a person would otherwise try by
+  hand (early refusal without a terminal, `--no-ask-become-pass`, a password
+  file through `--become-password-file` and through `ANSIBLE_BECOME_PASSWORD_FILE`,
+  `-K` combination and terminal errors, the automatic prompt). PL-07 and PL-08
+  need `RT_BECOME=file:`; PL-11 needs `RT_SUDO_PASSWORD_FILE` and is skipped
+  without it, with PL-04 (manual) covering the prompt. A skip of PL-07, PL-08
+  or PL-11 proves nothing about that case; list it as not run.
+- "Without a terminal" has to hold when the kit itself runs in a terminal, so
+  `stdin </dev/null` is not enough: the product also opens the controlling
+  terminal. The kit starts those cases through `lib/notty.py` (new session, no
+  controlling terminal; works the same on Linux and macOS, where there is no
+  `setsid`) and clears `ANSIBLE_BECOME_PASSWORD_FILE`, `ANSIBLE_BECOME_PASS`
+  and `ANSIBLE_SUDO_PASS` for them.
+- The Windows `cli` phase checks that `--no-ask-become-pass` and `-K` are
+  refused for local Windows provisioning (CLI-17, CLI-18).
 
 ### UTM
 

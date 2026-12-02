@@ -53,6 +53,83 @@ rt_wait_lock_holder() {
 	return 1
 }
 
+# rt_become_resolve SETTING UID [RUN_DIR]: map RT_BECOME to the sudo password
+# options of `sailwright provision local`. Sets RT_BECOME_MODE (root, none or
+# file), RT_BECOME_FILE (file mode only) and RT_BECOME_ARGS (options to append
+# after the other arguments; `--` last for the password file). Returns 2 with
+# a message on stderr when the setting is missing or invalid for a non-root
+# user, so the caller can stop before any check runs.
+#
+#   none         --no-ask-become-pass (disposable VMs with passwordless sudo)
+#   file:<path>  -- --become-password-file <path> (absolute, readable, outside RUN_DIR)
+#   root, empty  nothing; only for root, which needs no password
+#
+# Only the path is used: the file is never read, printed or copied.
+# shellcheck disable=SC2034 # the RT_BECOME_* results are read by the phase scripts
+rt_become_resolve() {
+	local setting="$1" uid="$2" run_dir="${3:-}" path
+	RT_BECOME_MODE="" RT_BECOME_FILE="" RT_BECOME_ARGS=()
+	case "$setting" in
+	"" | root)
+		if [ "$uid" = 0 ]; then
+			RT_BECOME_MODE="root"
+			return 0
+		fi
+		if [ -z "$setting" ]; then
+			rt__become_refuse "RT_BECOME is not set, and this run is not root, so the sudo password decision of 'sailwright provision local' cannot be made without a terminal."
+		else
+			rt__become_refuse "RT_BECOME=root, but this run is not root (uid $uid)."
+		fi
+		return 2
+		;;
+	none)
+		RT_BECOME_MODE="none"
+		RT_BECOME_ARGS=(--no-ask-become-pass)
+		return 0
+		;;
+	file:*)
+		path="${setting#file:}"
+		case "$path" in
+		/*) ;;
+		*)
+			rt__become_refuse "RT_BECOME=file:<path> needs an absolute path."
+			return 2
+			;;
+		esac
+		if [ ! -f "$path" ] || [ ! -r "$path" ]; then
+			rt__become_refuse "The RT_BECOME password file '$path' does not exist or is not readable."
+			return 2
+		fi
+		if [ -n "$run_dir" ]; then
+			case "$path" in
+			"$run_dir"/*)
+				rt__become_refuse "The RT_BECOME password file must be outside the run directory '$run_dir'."
+				return 2
+				;;
+			esac
+		fi
+		RT_BECOME_MODE="file"
+		RT_BECOME_FILE="$path"
+		RT_BECOME_ARGS=(-- --become-password-file "$path")
+		return 0
+		;;
+	*)
+		rt__become_refuse "RT_BECOME has an invalid value."
+		return 2
+		;;
+	esac
+}
+
+rt__become_refuse() {
+	cat >&2 <<EOF
+$1
+Set RT_BECOME in test/release/release.env (or on the command line) to one of:
+  RT_BECOME=none               --no-ask-become-pass; the VM has passwordless sudo
+  RT_BECOME=file:/abs/path     --become-password-file; the file holds the sudo password (mode 0600, outside the run directory)
+Run the phase as root, or run provision-interactive in a terminal, to use the sudo prompt instead.
+EOF
+}
+
 # rt_init PHASE: create the phase directory and reset its results.
 rt_init() {
 	RT_PHASE="$1"

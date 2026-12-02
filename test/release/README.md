@@ -31,7 +31,7 @@ protocol, where each kind of check must run, and known pitfalls.
 | `cli` | temp dirs only | read-only CLI and gateway surface, update settings, config validation |
 | `selfupdate` | temp dirs only | network; `RT_RELEASE_TAG` / `RT_UPDATE_FROM` for released versions |
 | `install` | **host** | disposable VM (`RT_DISPOSABLE=1`); installers and `sailwright install` |
-| `provision-local` | **host** | disposable VM; full bundled setup: check, apply, idempotent re-run |
+| `provision-local` | **host** | disposable VM; full bundled setup: check, apply, idempotent re-run, and the [sudo password cases](#sudo-password-in-provision-local) (non-root) |
 | `provision-interactive` | **host** | run by the human in a terminal: sudo password prompts (macOS/Linux) |
 | `hyperv-verify` | nothing | Windows, after `install --hyperv` and a restart |
 | `netclass` | **libvirt network** | disposable Linux VM with libvirtd; IPv6 NAT classification, restores the network |
@@ -51,6 +51,43 @@ every phase that creates a VM first checks that the target does not exist.
 Invocation `RT_*` settings override `release.env`, including explicit empty values.
 Use a separate `RT_RUN_DIR` for a second target and clear target-specific pull and
 guard settings when switching hypervisors.
+
+### Sudo password in `provision-local`
+
+`sailwright provision local` decides up front how it gets the sudo password: a
+non-root run asks in a terminal and stops without one. The kit has no terminal,
+so a non-root `provision-local` needs `RT_BECOME` (root needs nothing):
+
+| `RT_BECOME` | PL-01..03 run with |
+| --- | --- |
+| `none` | `--no-ask-become-pass` (disposable VM with passwordless sudo) |
+| `file:/abs/path` | `-- --become-password-file /abs/path` (mode 0600, outside the run directory) |
+| unset or invalid, non-root | the phase stops before PL-01: one `PL-00` failure with the instructions |
+
+Only the path of the password file is used by the kit; its content is never
+read, printed, logged or copied into the run directory.
+
+Non-root runs also check the decision itself (check mode, playbook as PL-01):
+
+| ID | Case | Expected |
+| --- | --- | --- |
+| PL-05 | no terminal, no password option | refusal naming `--become-password-file`, `ANSIBLE_BECOME_PASSWORD_FILE`, `--no-ask-become-pass`, `approve-sudo`; no Ansible run |
+| PL-06 | no terminal, `--no-ask-become-pass` | `sudo password: not asked`, run ok |
+| PL-07 | no terminal, `-- --become-password-file` (`RT_BECOME=file:`) | `supplied through --become-password-file`, run ok |
+| PL-08 | no terminal, `ANSIBLE_BECOME_PASSWORD_FILE` (`RT_BECOME=file:`) | `supplied through ANSIBLE_BECOME_PASSWORD_FILE`, run ok |
+| PL-09 | `-K --no-ask-become-pass` | combination error |
+| PL-10 | `-K`, no terminal | error: needs an interactive terminal |
+| PL-11 | automatic prompt in a pseudo-terminal (`RT_SUDO_PASSWORD_FILE`) | `sudo password: asking for it`, password typed, run ok |
+
+"No terminal" holds even when the kit itself runs in one: `lib/notty.py` starts the
+command in a new session, so `/dev/tty` cannot be opened (Linux and macOS alike,
+no `setsid` needed), and removes any sudo password variables from the environment.
+PL-11 needs `RT_SUDO_PASSWORD_FILE`; `ptyctl.py` types its first line without echo
+and masks it in the transcript. Without it PL-11 is skipped and PL-04 (manual) covers
+the prompt. As root, PL-05..PL-11 are skipped.
+
+On Windows the `cli` phase checks that `provision local --no-ask-become-pass` and
+`provision local -K` are refused with the local-Windows message (CLI-17, CLI-18).
 
 ### Windows host prerequisites
 
@@ -96,6 +133,10 @@ python3 test/release/lib/ptyctl.py --log build.log \
   --step 'wait:(?i)downloading:600' --step intr --step exit:30 -- \
   sailwright build ubuntu --arch arm64 --headless
 ```
+
+`--step secret:FILE` types the first line of FILE and Enter without echo and masks
+it in the transcript, so a password never reaches a log. `lib/notty.py -- CMD...`
+runs CMD without a controlling terminal and with empty stdin.
 
 The PTY helper keeps its JSON summary on stdout and writes the terminal transcript
 to stderr as well as `--log`, so output assertions and JSON checks can be combined.

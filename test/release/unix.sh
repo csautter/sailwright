@@ -333,17 +333,99 @@ recap_check() { # ID DESC PHASE(check|apply|idempotency) ARGS...
 		exit "$rc"' sh "$log" "$kind" "$@"
 }
 
+# Local provisioning decides about the sudo password before it starts Ansible: a
+# non-root run asks in a terminal and stops without one. The kit runs without a
+# terminal, so RT_BECOME states how the password is handled (rt_become_resolve).
+# NOTTY runs a command without a controlling terminal and without a sudo password
+# from the environment, so that each case below exercises exactly its own option.
+NOTTY=(env -u ANSIBLE_BECOME_PASSWORD_FILE -u ANSIBLE_BECOME_PASS -u ANSIBLE_SUDO_PASS python3 -I "$KIT_DIR/lib/notty.py" --)
+
 phase_provision_local() {
 	rt_require_disposable
 	need_bin
 	rt_init provision-local
+	if ! rt_become_resolve "${RT_BECOME:-}" "$(id -u)" "$RT_RUN_DIR" 2>"$RT_PHASE_DIR/become.err"; then
+		cat "$RT_PHASE_DIR/become.err" >&2
+		rt_fail PL-00 "sudo password setting (RT_BECOME)" "stopped before PL-01: $(head -n 1 "$RT_PHASE_DIR/become.err")"
+		rt_summary
+		return 1
+	fi
+	rm -f "$RT_PHASE_DIR/become.err"
+	rt_note "sudo password: RT_BECOME mode $RT_BECOME_MODE"
 	local playbook="${RT_PLAYBOOK:-$RT_REPO_ROOT/playbooks/setup.yml}"
-	recap_check PL-01 "full bundled setup in check mode" check "$BIN" provision local --check --yes --playbook "$playbook"
-	recap_check PL-02 "full bundled setup" apply "$BIN" provision local --yes --playbook "$playbook"
-	recap_check PL-03 "second run changes nothing" idempotency "$BIN" provision local --yes --playbook "$playbook"
+	local -a base=(provision local --check --yes --playbook "$playbook")
+	recap_check PL-01 "full bundled setup in check mode" check "$BIN" provision local --check --yes --playbook "$playbook" ${RT_BECOME_ARGS[@]+"${RT_BECOME_ARGS[@]}"}
+	recap_check PL-02 "full bundled setup" apply "$BIN" provision local --yes --playbook "$playbook" ${RT_BECOME_ARGS[@]+"${RT_BECOME_ARGS[@]}"}
+	recap_check PL-03 "second run changes nothing" idempotency "$BIN" provision local --yes --playbook "$playbook" ${RT_BECOME_ARGS[@]+"${RT_BECOME_ARGS[@]}"}
 	rt_manual PL-04 "interactive run without --yes, with sudo password" \
 		"In a real terminal on this machine: bash test/release/unix.sh provision-interactive  (types the sudo password at the prompt; results land in the provision-interactive phase)."
+	if [ "$(id -u)" = 0 ]; then
+		local id
+		for id in PL-05 PL-06 PL-07 PL-08 PL-09 PL-10 PL-11; do
+			rt_skip "$id" "sudo password decision (non-root only)" "running as root: no password is needed"
+		done
+	else
+		provision_sudo_decision_checks "${base[@]}"
+	fi
 	rt_summary
+}
+
+# The sudo password decision cases, all in check mode and without a terminal
+# unless stated. ARGS is the common command line after the binary.
+provision_sudo_decision_checks() {
+	local -a args=("$@")
+	local ran='PLAY RECAP' not_ran='PLAY \[|TASK \[|PLAY RECAP'
+	rt_check PL-05 "no terminal and no password option: early refusal that names the options, no Ansible run" --exit-nonzero \
+		--match '--become-password-file' --match 'ANSIBLE_BECOME_PASSWORD_FILE' --match '--no-ask-become-pass' --match 'approve-sudo' --nomatch "$not_ran" -- \
+		"${NOTTY[@]}" "$BIN" "${args[@]}"
+	rt_check PL-06 "--no-ask-become-pass without a terminal: not asked, run ok" --timeout 10800 \
+		--match 'sudo password: not asked \(--no-ask-become-pass\)' --match "$ran" -- \
+		"${NOTTY[@]}" "$BIN" "${args[@]}" --no-ask-become-pass
+	if [ "$RT_BECOME_MODE" = file ]; then
+		rt_check PL-07 "-- --become-password-file without a terminal: supplied, run ok" --timeout 10800 \
+			--match 'sudo password: supplied through --become-password-file' --match "$ran" -- \
+			"${NOTTY[@]}" "$BIN" "${args[@]}" -- --become-password-file "$RT_BECOME_FILE"
+		rt_check PL-08 "ANSIBLE_BECOME_PASSWORD_FILE without a terminal: supplied, run ok" --timeout 10800 \
+			--match 'sudo password: supplied through ANSIBLE_BECOME_PASSWORD_FILE' --match "$ran" -- \
+			env -u ANSIBLE_BECOME_PASS -u ANSIBLE_SUDO_PASS ANSIBLE_BECOME_PASSWORD_FILE="$RT_BECOME_FILE" python3 -I "$KIT_DIR/lib/notty.py" -- "$BIN" "${args[@]}"
+	else
+		rt_skip PL-07 "-- --become-password-file without a terminal" "needs RT_BECOME=file:<path>"
+		rt_skip PL-08 "ANSIBLE_BECOME_PASSWORD_FILE without a terminal" "needs RT_BECOME=file:<path>"
+	fi
+	rt_check PL-09 "-K with --no-ask-become-pass is refused" --exit-nonzero \
+		--match '--no-ask-become-pass cannot be combined with -K' --nomatch "$not_ran" -- \
+		"${NOTTY[@]}" "$BIN" "${args[@]}" -K --no-ask-become-pass
+	rt_check PL-10 "-K without a terminal is refused" --exit-nonzero \
+		--match 'needs an interactive terminal' --nomatch "$not_ran" -- \
+		"${NOTTY[@]}" "$BIN" "${args[@]}" -K
+	if [ -n "${RT_SUDO_PASSWORD_FILE:-}" ]; then
+		provision_sudo_prompt_check "${args[@]}"
+	else
+		rt_skip PL-11 "automatic sudo prompt answered in a pseudo-terminal" "RT_SUDO_PASSWORD_FILE not set; PL-04 covers the prompt by hand"
+	fi
+}
+
+# PL-11: the automatic prompt of a non-root run in a terminal. ptyctl types the
+# password from RT_SUDO_PASSWORD_FILE without echo and masks it in the transcript;
+# the file is read by ptyctl only and never copied or printed.
+provision_sudo_prompt_check() {
+	local file="$RT_SUDO_PASSWORD_FILE"
+	case "$file" in
+	/*) ;;
+	*) rt_fail PL-11 "automatic sudo prompt answered in a pseudo-terminal" "RT_SUDO_PASSWORD_FILE needs an absolute path"; return ;;
+	esac
+	if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+		rt_fail PL-11 "automatic sudo prompt answered in a pseudo-terminal" "RT_SUDO_PASSWORD_FILE does not exist or is not readable"
+		return
+	fi
+	case "$file" in
+	"$RT_RUN_DIR"/*) rt_fail PL-11 "automatic sudo prompt answered in a pseudo-terminal" "RT_SUDO_PASSWORD_FILE must be outside the run directory"; return ;;
+	esac
+	rt_check PL-11 "automatic sudo prompt answered in a pseudo-terminal, run ok" --timeout 10800 \
+		--match 'sudo password: asking for it \(non-root run' --match 'PLAY RECAP' --match '"exit": 0' -- \
+		env -u ANSIBLE_BECOME_PASSWORD_FILE -u ANSIBLE_BECOME_PASS -u ANSIBLE_SUDO_PASS \
+		python3 -I "$KIT_DIR/lib/ptyctl.py" --log "$RT_PHASE_DIR/logs/PL-11.pty.log" \
+		--step 'wait:BECOME password:120' --step "secret:$file" --step exit:10800 -- "$BIN" "$@"
 }
 
 phase_provision_interactive() {
