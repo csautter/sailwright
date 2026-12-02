@@ -70,7 +70,16 @@ type StepRequest struct {
 	Target Target
 	Getenv func(string) string
 	Logf   func(format string, args ...any)
+	// HostOS is the OS of the host that runs sailwright (runtime.GOOS values), which
+	// for the gateway executor is the gateway host, not the runner's. Steps whose
+	// flags depend on it read it here; executors fill it in when it is empty.
+	HostOS string
 }
+
+// becomePromptFlagSupported reports whether `provision local` accepts
+// --no-ask-become-pass on the host: the CLI rejects the sudo password flags for
+// local Windows provisioning, which never collects a sudo password.
+func becomePromptFlagSupported(hostOS string) bool { return hostOS != "windows" }
 
 // Result is what an executor reports for one operation.
 type Result struct {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -239,8 +240,12 @@ func TestScenariosAgainstGatewayWithFakeCLI(t *testing.T) {
 	}
 
 	// The host-changing step must have gone through an approval.
-	if !strings.Contains(h.Console.String(), "approval") || !strings.Contains(h.Console.String(), "provision local --yes --check") {
-		t.Fatalf("expected an approval for local provisioning:\n%s", h.Console.String())
+	wantLocal := "provision local --yes --check --no-ask-become-pass"
+	if runtime.GOOS == "windows" {
+		wantLocal = "provision local --yes --check\n"
+	}
+	if !strings.Contains(h.Console.String(), "approval") || !strings.Contains(h.Console.String(), wantLocal) {
+		t.Fatalf("expected an approval for %q:\n%s", wantLocal, h.Console.String())
 	}
 }
 
@@ -486,31 +491,33 @@ steps:
 		t.Fatal(err)
 	}
 	getenv := func(string) string { return "" }
-	wantArgv := []string{
-		"provision local --yes --check",
-		"provision local --yes --check --no-ask-become-pass",
-		"provision local --yes --check",
-	}
-	for i, step := range scenario.Steps {
-		argv, err := runner.DirectArgv(runner.StepRequest{Step: step, Getenv: getenv})
-		if err != nil {
-			t.Fatal(err)
+	for _, hostOS := range []string{"linux", "darwin", "windows"} {
+		// Windows rejects the sudo password flags, so the option is dropped there.
+		withFlag := hostOS != "windows"
+		wantArgv := []string{"provision local --yes --check", "provision local --yes --check", "provision local --yes --check"}
+		if withFlag {
+			wantArgv[1] += " --no-ask-become-pass"
 		}
-		if got := strings.Join(argv, " "); got != wantArgv[i] {
-			t.Fatalf("step %d: got %q, want %q", i, got, wantArgv[i])
-		}
-		tool, args, err := runner.GatewayRequest(runner.StepRequest{Step: step, Getenv: getenv})
-		if err != nil || tool != "provision_local" {
-			t.Fatalf("step %d: tool %q, %v", i, tool, err)
-		}
-		switch i {
-		case 1:
-			if args["no_ask_become_pass"] != true {
-				t.Fatalf("step %d: request %+v must set no_ask_become_pass", i, args)
+		for i, step := range scenario.Steps {
+			req := runner.StepRequest{Step: step, Getenv: getenv, HostOS: hostOS}
+			argv, err := runner.DirectArgv(req)
+			if err != nil {
+				t.Fatal(err)
 			}
-		default:
-			if value, set := args["no_ask_become_pass"]; set && value != false {
-				t.Fatalf("step %d: request %+v must not set no_ask_become_pass", i, args)
+			if got := strings.Join(argv, " "); got != wantArgv[i] {
+				t.Fatalf("%s step %d: got %q, want %q", hostOS, i, got, wantArgv[i])
+			}
+			tool, args, err := runner.GatewayRequest(req)
+			if err != nil || tool != "provision_local" || args["check"] != true {
+				t.Fatalf("%s step %d: tool %q, args %+v, %v", hostOS, i, tool, args, err)
+			}
+			value, set := args["no_ask_become_pass"]
+			if i == 1 && withFlag {
+				if value != true {
+					t.Fatalf("%s step %d: request %+v must set no_ask_become_pass", hostOS, i, args)
+				}
+			} else if set {
+				t.Fatalf("%s step %d: request %+v must not set no_ask_become_pass", hostOS, i, args)
 			}
 		}
 	}

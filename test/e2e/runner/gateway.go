@@ -105,6 +105,14 @@ func (g *GatewayExecutor) List(ctx context.Context, command string) ([]ListedTar
 
 // Run implements Executor.
 func (g *GatewayExecutor) Run(ctx context.Context, req StepRequest) (Result, error) {
+	if req.HostOS == "" && req.Step.Op == OpProvisionLocal {
+		// The request depends on the gateway host's OS, which may differ from ours.
+		env, err := g.Describe(ctx)
+		if err != nil {
+			return Result{}, fmt.Errorf("gateway host OS: %w", err)
+		}
+		req.HostOS = env.HostOS
+	}
 	tool, args, err := GatewayRequest(req)
 	if err != nil {
 		return Result{}, err
@@ -239,7 +247,7 @@ func GatewayRequest(req StepRequest) (string, map[string]any, error) {
 		if playbook := step.String("playbook", getenv); playbook != "" {
 			args["playbook"] = playbook
 		}
-		if step.Bool("no_ask_become_pass") {
+		if step.Bool("no_ask_become_pass") && becomePromptFlagSupported(req.HostOS) {
 			args["no_ask_become_pass"] = true
 		}
 		return "provision_local", args, nil
