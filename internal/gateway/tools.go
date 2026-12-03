@@ -61,7 +61,34 @@ func (g *Gateway) newMCPServer() *mcp.Server {
 	mcp.AddTool(server, &mcp.Tool{Name: "job_cancel", Description: "Cancel a pending or running job."}, g.toolJobCancel)
 	mcp.AddTool(server, &mcp.Tool{Name: "job_list", Description: "List recent jobs.", Annotations: readOnly}, g.toolJobList)
 	mcp.AddTool(server, &mcp.Tool{Name: "job_screenshot", Description: "Show the VM console of a build job as an image (recorded during QEMU builds). Use it when the user asks to see the VM; job_status already reports whether the console still changes.", Annotations: readOnly}, g.toolJobScreenshot)
+	server.AddReceivingMiddleware(g.waitForTargetsMiddleware)
 	return server
+}
+
+// toolsWithoutTargets answer without the target catalog or playbook list, so they
+// run while the startup refresh is still loading. list_targets runs its own listing.
+var toolsWithoutTargets = map[string]bool{
+	"gateway_info":   true,
+	"list_targets":   true,
+	"command_help":   true,
+	"job_status":     true,
+	"job_output":     true,
+	"job_cancel":     true,
+	"job_list":       true,
+	"job_screenshot": true,
+}
+
+// waitForTargetsMiddleware holds every other tool call until the startup refresh
+// has filled the catalog.
+func (g *Gateway) waitForTargetsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil && !toolsWithoutTargets[call.Params.Name] {
+			if err := g.waitForTargets(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return next(ctx, method, req)
+	}
 }
 
 // ---- inputs and outputs ----
@@ -85,8 +112,11 @@ type GatewayInfo struct {
 	ActiveJob       string              `json:"active_job,omitempty"`
 	Targets         map[string][]string `json:"targets"`
 	TargetErrors    map[string]string   `json:"target_errors,omitempty"`
-	VMAccess        string              `json:"vm_access"`
-	Limits          GatewayLimits       `json:"limits"`
+	// TargetsLoading is true while the startup refresh runs; targets and playbooks
+	// are incomplete until then, and VM tools wait for it.
+	TargetsLoading bool          `json:"targets_loading,omitempty"`
+	VMAccess       string        `json:"vm_access"`
+	Limits         GatewayLimits `json:"limits"`
 }
 
 // GatewayLimits are the operator-configured limits an agent can run into.
@@ -247,6 +277,7 @@ func (g *Gateway) toolGatewayInfo(_ context.Context, _ *mcp.CallToolRequest, _ e
 		ActiveJob:       g.jobs.Active(),
 		Targets:         g.catalog.Summary(),
 		TargetErrors:    g.catalog.Errors(),
+		TargetsLoading:  g.TargetsLoading(),
 		VMAccess:        "SSH and WinRM through vm_info and vm tunnel",
 		Limits: GatewayLimits{
 			MaxInstances:       g.cfg.MaxInstances,

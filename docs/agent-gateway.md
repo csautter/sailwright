@@ -246,6 +246,11 @@ on its host.
 
 Check the connection inside the container with
 `sailwright-gateway connect --check`. It prints where it found the gateway.
+Right after the start it also says that the gateway is still loading targets:
+the gateway listens at once and asks the pinned binary for the targets in the
+background (more than ten seconds on Hyper-V hosts). VM tools wait until the
+targets are loaded; `gateway_info`, `list_targets`, `command_help` and the job
+tools answer immediately.
 
 `connect` finds the gateway by itself:
 
@@ -398,7 +403,7 @@ screen_stuck_after: 15m            # hint when console and output stay unchanged
 
 | Tool | Tier | Maps to |
 | --- | --- | --- |
-| `gateway_info` | info | host, binary hash, targets, playbooks, approval state, limits (timeout, output, snapshot, disk) |
+| `gateway_info` | info | host, binary hash, targets (`targets_loading` while the start-up listing runs), playbooks, approval state, limits (timeout, output, snapshot, disk) |
 | `list_targets` | info | `sailwright <command> list --json` |
 | `command_help` | info | `sailwright [command] [list] --help` |
 | `vm_info` | info | `sailwright vm info`; guest credentials, SSH config and Ansible inventory |

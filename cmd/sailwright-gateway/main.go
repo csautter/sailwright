@@ -8,6 +8,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -172,6 +173,26 @@ func newTokenCommand(stateDir *string) *cobra.Command {
 	return command
 }
 
+// gatewayStillLoadingTargets asks gateway_info whether the startup refresh still
+// runs. An older gateway without the field, or a failed call, counts as ready:
+// the connection itself was already confirmed.
+func gatewayStillLoadingTargets(ctx context.Context, session *mcp.ClientSession) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "gateway_info"})
+	if err != nil || result.IsError || result.StructuredContent == nil {
+		return false
+	}
+	data, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		return false
+	}
+	var info struct {
+		TargetsLoading bool `json:"targets_loading"`
+	}
+	return json.Unmarshal(data, &info) == nil && info.TargetsLoading
+}
+
 func newConnectCommand() *cobra.Command {
 	var check bool
 	command := &cobra.Command{
@@ -203,6 +224,9 @@ to http://127.0.0.1:7391/mcp. SAILWRIGHT_GATEWAY_TOKEN overrides the file token.
 				}
 				defer session.Close()
 				fmt.Fprintf(cmd.OutOrStdout(), "connected to %s (%s)\n", endpoint, endpoint.Source)
+				if gatewayStillLoadingTargets(ctx, session) {
+					fmt.Fprintln(cmd.OutOrStdout(), "the gateway is still starting: it is loading targets from the pinned binary, VM tools wait until that is done")
+				}
 				return nil
 			}
 			bridge := &client.Bridge{Endpoint: endpoint, Version: version}
@@ -369,9 +393,11 @@ func runServe(parent context.Context, flags serveFlags) error {
 		}
 	}()
 
-	refreshCtx, cancelRefresh := context.WithTimeout(ctx, 2*time.Minute)
-	g.RefreshTargets(refreshCtx)
-	cancelRefresh()
+	// The CLI listings take several seconds (more than ten on Hyper-V hosts). Listen
+	// right away; tools that need targets wait for this first refresh. It starts
+	// before Listen, so no request can see the empty catalog without waiting.
+	fmt.Fprintln(out, "loading targets from the pinned binary; VM tools wait until they are loaded")
+	g.LoadTargetsInBackground()
 
 	// Bind before printing the banner so a failed bind is not reported as listening.
 	listeners, err := g.Listen()

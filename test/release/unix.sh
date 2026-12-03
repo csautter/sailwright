@@ -803,8 +803,8 @@ EOF
 		DEV_ALCHEMY_APP_DATA_DIR="$RT_APPDATA" "$GW" --state-dir "$GW_STATE" serve --config "$GW_STATE/gateway.yaml" --binary "$BIN" ${pin[@]+"${pin[@]}"} "$1" >"$2" 2>&1 </dev/null &
 	fi
 	GW_PID=$!
-	# The gateway lists the targets through the CLI before it listens, which took about
-	# 75 s on a Hyper-V host. Wait by deadline, not by a short fixed count.
+	# Older gateways listed the targets through the CLI before they listened (about
+	# 75 s on a Hyper-V host). Wait by deadline, not by a short fixed count.
 	local waited=0 limit="${RT_GATEWAY_START_TIMEOUT:-300}"
 	until SAILWRIGHT_GATEWAY_DIR="$GW_AGENT" "$GW" connect --check >/dev/null 2>&1; do
 		sleep 1
