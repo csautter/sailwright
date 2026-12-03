@@ -88,8 +88,12 @@ func printVirtualMachineCombinationsWithSecurity(
 ) error {
 	// All UTM queries of one listing share a budget, so a slow UTM yields
 	// unknown rows instead of exceeding a caller's deadline for the listing.
+	// Hyper-V targets share one `vagrant box list`; the gateway waits for the
+	// slowest listing before it listens.
 	return alchemy_deploy.WithUtmQueryBudget(alchemy_deploy.UtmListingQueryBudget, func() error {
-		return writeVirtualMachineCombinations(writer, title, emptyMessage, vms, headers, rowBuilder, inspectSecurity, existsReporters...)
+		return alchemy_deploy.WithVagrantBoxListCache(func() error {
+			return writeVirtualMachineCombinations(writer, title, emptyMessage, vms, headers, rowBuilder, inspectSecurity, existsReporters...)
+		})
 	})
 }
 
