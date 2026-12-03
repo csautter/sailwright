@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.31.0](https://github.com/csautter/sailwright/compare/v0.30.0...v0.31.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **provision:** a non-root `provision local` run on Linux or macOS without an interactive terminal and without a supplied sudo password (`-- --become-password-file <path>`, `ANSIBLE_BECOME_PASSWORD_FILE`, `ANSIBLE_BECOME_PASS` or `ANSIBLE_SUDO_PASS`) now stops before Ansible starts instead of probing sudo. Pass `--no-ask-become-pass` in CI and other unattended runs where the user has passwordless sudo or no task needs the sudo password.
+
+### Added
+
+* **devcontainer:** install OpenCode v2 ([#392](https://github.com/csautter/sailwright/issues/392)) ([8359e3c](https://github.com/csautter/sailwright/commit/8359e3ccf0fc708ec67baa275420f63128826a1f))
+* **devcontainer:** mount the sailwright-starter sibling repository ([#397](https://github.com/csautter/sailwright/issues/397)) ([2923b21](https://github.com/csautter/sailwright/commit/2923b2149870050e610b9a4a7e80e8ab132f8a51))
+
+
+### Fixed
+
+* **deploy:** verify Hyper-V VM ownership strictly on destroy ([#408](https://github.com/csautter/sailwright/issues/408)) ([73037bc](https://github.com/csautter/sailwright/commit/73037bcb8162033e090c8ec39759cf7499de1f11)), closes [#334](https://github.com/csautter/sailwright/issues/334)
+* **devcontainer:** deny OpenCode providers that are not explicitly allowed ([#395](https://github.com/csautter/sailwright/issues/395)) ([fad8f8c](https://github.com/csautter/sailwright/commit/fad8f8cf7395736f902bceed3eae9cae52b84c06))
+* **gateway:** leave room for the NUL terminator in the Linux socket path limit ([#405](https://github.com/csautter/sailwright/issues/405)) ([942854a](https://github.com/csautter/sailwright/commit/942854a9486f25b610018feee0cccd11efb1a026))
+* **gateway:** report a too-long agent socket path before binding ([#405](https://github.com/csautter/sailwright/issues/405)) ([538444f](https://github.com/csautter/sailwright/commit/538444f66e1c7c353d94876bffb8115a1ec5d494))
+* **provision:** decide the sudo password need up front for every local entry point ([#407](https://github.com/csautter/sailwright/issues/407)) ([bed5359](https://github.com/csautter/sailwright/commit/bed5359c910fad0f1f8656bd851013827cd6deac))
+* **provision:** fail when ansible-playbook matches no host ([#406](https://github.com/csautter/sailwright/issues/406)) ([407e6dc](https://github.com/csautter/sailwright/commit/407e6dcbb4b25ffa87b39ae5a94158c38a745855))
+* **provision:** neutral no-hosts hint and attached short flag values ([#406](https://github.com/csautter/sailwright/issues/406)) ([874f1b9](https://github.com/csautter/sailwright/commit/874f1b976ad42de8d3e4338efb5908b2e97f39b8))
+* **provision:** show a user-facing host OS and proto only on Windows in the local status line ([#404](https://github.com/csautter/sailwright/issues/404)) ([5f13268](https://github.com/csautter/sailwright/commit/5f13268883aa6f3397ad04885922b7ab62dd3962))
+
+
+### Changed
+
+* **provision:** extract and test the ansible run result decision ([#406](https://github.com/csautter/sailwright/issues/406)) ([c66dc3d](https://github.com/csautter/sailwright/commit/c66dc3de5232724fa6220d3d6aea0797019ca67e))
+
+
+### CI
+
+* **terraform:** authenticate tflint plugin download with the workflow token ([#403](https://github.com/csautter/sailwright/issues/403)) ([e133623](https://github.com/csautter/sailwright/commit/e133623187bdcdbf0d0e6a3f68c2afb1cb774646))
+
 ## [0.30.0](https://github.com/csautter/sailwright/compare/v0.29.0...v0.30.0) (2026-11-30)
 
 
