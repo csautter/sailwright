@@ -39,6 +39,7 @@ type TargetCatalog struct {
 	byCommand       map[string][]Target
 	errors          map[string]string
 	lastRefresh     map[string]uint64
+	lastSuccess     map[string]uint64
 	refreshSequence atomic.Uint64
 }
 
@@ -48,6 +49,7 @@ func NewTargetCatalog() *TargetCatalog {
 		byCommand:   map[string][]Target{},
 		errors:      map[string]string{},
 		lastRefresh: map[string]uint64{},
+		lastSuccess: map[string]uint64{},
 	}
 }
 
@@ -60,11 +62,18 @@ func (c *TargetCatalog) Set(command string, targets []Target, listErr error) {
 	c.setRefresh(c.beginRefresh(), command, targets, listErr)
 }
 
-// setRefresh keeps the last successful listing and orders completed results by
-// when their refresh started, independently for each command.
+// setRefresh orders completed results by when their refresh started,
+// independently for each command. The targets come from the newest successful
+// listing and the error from the newest completed one, so a failed listing that
+// started later (an agent's list_targets during the startup refresh) cannot
+// discard a successful listing that finishes after it.
 func (c *TargetCatalog) setRefresh(sequence uint64, command string, targets []Target, listErr error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if listErr == nil && sequence > c.lastSuccess[command] {
+		c.lastSuccess[command] = sequence
+		c.byCommand[command] = targets
+	}
 	if sequence <= c.lastRefresh[command] {
 		return
 	}
@@ -72,7 +81,6 @@ func (c *TargetCatalog) setRefresh(sequence uint64, command string, targets []Ta
 	if listErr != nil {
 		c.errors[command] = listErr.Error()
 	} else {
-		c.byCommand[command] = targets
 		delete(c.errors, command)
 	}
 }

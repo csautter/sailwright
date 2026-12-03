@@ -125,8 +125,9 @@ func main() {
 	}
 	if len(args) >= 2 && args[1] == "list" {
 		// A "list-hold" state file holds every listing until it is removed, like a
-		// slow host (bounded so a failed test cannot hang).
-		for deadline := time.Now().Add(time.Minute); readState("list-hold") != "" && time.Now().Before(deadline); {
+		// slow host (bounded so a failed test cannot hang). Stat, not read: an open
+		// handle would block the removal on Windows.
+		for deadline := time.Now().Add(time.Minute); listingHeld() && time.Now().Before(deadline); {
 			time.Sleep(20 * time.Millisecond)
 		}
 		if args[0] == "destroy" {
@@ -408,6 +409,15 @@ func stateFile(id string) string {
 		return ""
 	}
 	return filepath.Join(dir, id)
+}
+
+func listingHeld() bool {
+	path := stateFile("list-hold")
+	if path == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 func readState(id string) string {

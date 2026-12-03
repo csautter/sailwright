@@ -287,3 +287,67 @@ func TestNamedTunnelOwnershipIsSeparate(t *testing.T) {
 		t.Fatal("tunnel audit lost name")
 	}
 }
+
+// SW-061 review F-03: right after the start, a tunnel waits for the start catalog
+// instead of refusing a valid target as "not listed", and gives up with its request.
+func TestTunnelWaitsForStartupTargets(t *testing.T) {
+	g, endpoint, resolver, auditPath := tunnelFixture(t)
+	resolver.unavailable = true // past target resolution, the stopped VM answers 404
+	pending := make(chan struct{})
+	g.targetsLoad.done = pending
+
+	tunnelRequest := func(ctx context.Context) (*http.Response, error) {
+		req, _ := http.NewRequestWithContext(ctx, "GET", strings.TrimSuffix(endpoint.URL, "/mcp")+"/tunnel?os=ubuntu&port=22", nil)
+		req.Header.Set("Authorization", "Bearer "+endpoint.Token)
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", "sailwright-tunnel")
+		return http.DefaultClient.Do(req)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if response, err := tunnelRequest(ctx); err == nil {
+		response.Body.Close()
+		t.Fatalf("a tunnel must wait while the targets load, got %d", response.StatusCode)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		audit, _ := os.ReadFile(auditPath)
+		if strings.Contains(string(audit), "still loading targets") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected a retryable denial for the abandoned tunnel, audit:\n%s", audit)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	type result struct {
+		status int
+		err    error
+	}
+	answered := make(chan result, 1)
+	go func() {
+		response, err := tunnelRequest(context.Background())
+		if err != nil {
+			answered <- result{err: err}
+			return
+		}
+		response.Body.Close()
+		answered <- result{status: response.StatusCode}
+	}()
+	select {
+	case got := <-answered:
+		t.Fatalf("a tunnel must wait while the targets load, got %+v", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(pending)
+	select {
+	case got := <-answered:
+		if got.err != nil || got.status != http.StatusNotFound {
+			t.Fatalf("expected the loaded target to reach VM resolution (404 for a stopped VM), got %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tunnel still waits after the targets loaded")
+	}
+}

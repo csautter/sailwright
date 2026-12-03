@@ -203,7 +203,7 @@ func Start(t testing.TB, opts Options) *Harness {
 		if err := os.WriteFile(h.listHoldFile(), []byte("held\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(h.ReleaseListings)
+		t.Cleanup(func() { h.ReleaseListings(t) })
 		g.LoadTargetsInBackground()
 	} else {
 		g.RefreshTargets(ctx)
@@ -239,7 +239,23 @@ func durationString(d time.Duration) string {
 func (h *Harness) listHoldFile() string { return filepath.Join(h.FakeStateDir, "list-hold") }
 
 // ReleaseListings lets the fake CLI answer the listings held by HoldListings.
-func (h *Harness) ReleaseListings() { _ = os.Remove(h.listHoldFile()) }
+// On Windows a removal can fail while another process has the file open, so it
+// retries for a few seconds before it fails the test.
+func (h *Harness) ReleaseListings(t testing.TB) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := os.Remove(h.listHoldFile())
+		if err == nil || os.IsNotExist(err) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("release held listings: %v", err)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
 
 // TCPEndpoint returns the TCP endpoint with the harness token.
 func (h *Harness) TCPEndpoint() client.Endpoint {

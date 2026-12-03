@@ -803,10 +803,13 @@ EOF
 		DEV_ALCHEMY_APP_DATA_DIR="$RT_APPDATA" "$GW" --state-dir "$GW_STATE" serve --config "$GW_STATE/gateway.yaml" --binary "$BIN" ${pin[@]+"${pin[@]}"} "$1" >"$2" 2>&1 </dev/null &
 	fi
 	GW_PID=$!
-	# Older gateways listed the targets through the CLI before they listened (about
-	# 75 s on a Hyper-V host). Wait by deadline, not by a short fixed count.
-	local waited=0 limit="${RT_GATEWAY_START_TIMEOUT:-300}"
-	until SAILWRIGHT_GATEWAY_DIR="$GW_AGENT" "$GW" connect --check >/dev/null 2>&1; do
+	# The gateway listens at once and asks agents to retry VM tools until its targets
+	# are loaded; connect --check says "still starting" until then. Older gateways
+	# listed the targets before they listened (about 75 s on a Hyper-V host). Wait
+	# by deadline, not by a short fixed count.
+	local waited=0 limit="${RT_GATEWAY_START_TIMEOUT:-300}" probe
+	until probe="$(SAILWRIGHT_GATEWAY_DIR="$GW_AGENT" "$GW" connect --check 2>/dev/null)" &&
+		! printf '%s' "$probe" | grep -q 'still starting'; do
 		sleep 1
 		waited=$((waited + 1))
 		if [ "$waited" -gt "$limit" ] || ! kill -0 "$GW_PID" 2>/dev/null; then return 1; fi

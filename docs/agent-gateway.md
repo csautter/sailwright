@@ -246,11 +246,20 @@ on its host.
 
 Check the connection inside the container with
 `sailwright-gateway connect --check`. It prints where it found the gateway.
-Right after the start it also says that the gateway is still loading targets:
-the gateway listens at once and asks the pinned binary for the targets in the
-background (more than ten seconds on Hyper-V hosts). VM tools wait until the
-targets are loaded; `gateway_info`, `list_targets`, `command_help` and the job
-tools answer immediately.
+A successful check means the gateway answers; it does not mean its targets are
+loaded. The gateway listens at once and asks the pinned binary for the targets
+in the background (about ten seconds on Hyper-V hosts). Until that first
+listing ends, `connect --check` adds "the gateway is still starting" and
+`gateway_info` reports `targets_loading: true` with an incomplete target list.
+
+- VM tools (and `run_cli`) answer with a retryable error ("the gateway is
+  still loading targets … retry in a few seconds") until that listing ends;
+  they never queue. Tunnels wait for it within their request. Afterwards both
+  run against whatever the listing found. A command whose listing failed stays
+  unavailable; `gateway_info` names it in `target_errors`.
+- `gateway_info`, `command_help` and the job tools answer immediately.
+  `list_targets` does not wait either, but runs its own `<command> list --json`
+  and takes as long as that listing.
 
 `connect` finds the gateway by itself:
 

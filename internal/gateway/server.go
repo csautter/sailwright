@@ -269,8 +269,10 @@ func (g *Gateway) RefreshTargets(ctx context.Context) {
 
 // LoadTargetsInBackground starts the first target refresh without waiting for it,
 // so the gateway can listen at once. The CLI listings take several seconds, on
-// Hyper-V hosts more than ten. Tool calls that resolve targets wait for this
-// refresh (see waitForTargets); gateway_info reports it as targets_loading.
+// Hyper-V hosts more than ten. Until this refresh ends, tool calls that resolve
+// targets get a retryable error (refuseDuringStartupMiddleware), tunnels wait for
+// it with their request (waitForTargets), and gateway_info reports
+// targets_loading.
 func (g *Gateway) LoadTargetsInBackground() {
 	done := make(chan struct{})
 	g.targetsLoad.Lock()
@@ -320,8 +322,10 @@ func (g *Gateway) TargetsLoading() bool {
 	}
 }
 
-// waitForTargets blocks until the startup refresh has ended, so a tool called
+// waitForTargets blocks until the startup refresh has ended, so a tunnel opened
 // right after the gateway started does not reject a target as "not listed".
+// Only for requests whose ctx ends with the HTTP request: they cannot act after
+// the client gave up.
 func (g *Gateway) waitForTargets(ctx context.Context) error {
 	done := g.targetsLoadDone()
 	if done == nil {

@@ -81,6 +81,13 @@ func (g *Gateway) serveTunnel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, refusal.reason, refusal.status)
 	}
 
+	// Target resolution needs the start catalog. Right after the gateway started it
+	// may still be loading; wait with the request instead of refusing a valid target
+	// as "not listed".
+	if err := g.waitForTargets(ctx); err != nil {
+		deny(tunnelRefusal{http.StatusServiceUnavailable, "the gateway is still loading targets; retry in a few seconds"})
+		return
+	}
 	target, port, refusal := g.parseTunnelRequest(r)
 	if refusal != nil {
 		deny(*refusal)

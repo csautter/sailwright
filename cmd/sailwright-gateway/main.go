@@ -174,23 +174,29 @@ func newTokenCommand(stateDir *string) *cobra.Command {
 }
 
 // gatewayStillLoadingTargets asks gateway_info whether the startup refresh still
-// runs. An older gateway without the field, or a failed call, counts as ready:
-// the connection itself was already confirmed.
-func gatewayStillLoadingTargets(ctx context.Context, session *mcp.ClientSession) bool {
+// runs. An older gateway without the field counts as ready. An error means the
+// status is unknown; the connection itself was already confirmed.
+func gatewayStillLoadingTargets(ctx context.Context, session *mcp.ClientSession) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "gateway_info"})
-	if err != nil || result.IsError || result.StructuredContent == nil {
-		return false
+	if err != nil {
+		return false, err
+	}
+	if result.IsError || result.StructuredContent == nil {
+		return false, errors.New("gateway_info returned no status")
 	}
 	data, err := json.Marshal(result.StructuredContent)
 	if err != nil {
-		return false
+		return false, err
 	}
 	var info struct {
 		TargetsLoading bool `json:"targets_loading"`
 	}
-	return json.Unmarshal(data, &info) == nil && info.TargetsLoading
+	if err := json.Unmarshal(data, &info); err != nil {
+		return false, err
+	}
+	return info.TargetsLoading, nil
 }
 
 func newConnectCommand() *cobra.Command {
@@ -224,8 +230,11 @@ to http://127.0.0.1:7391/mcp. SAILWRIGHT_GATEWAY_TOKEN overrides the file token.
 				}
 				defer session.Close()
 				fmt.Fprintf(cmd.OutOrStdout(), "connected to %s (%s)\n", endpoint, endpoint.Source)
-				if gatewayStillLoadingTargets(ctx, session) {
-					fmt.Fprintln(cmd.OutOrStdout(), "the gateway is still starting: it is loading targets from the pinned binary, VM tools wait until that is done")
+				switch loading, err := gatewayStillLoadingTargets(ctx, session); {
+				case err != nil:
+					fmt.Fprintf(cmd.OutOrStdout(), "note: could not read the gateway status, so it may still be loading targets: %v\n", err)
+				case loading:
+					fmt.Fprintln(cmd.OutOrStdout(), "the gateway is still starting: it is loading targets from the pinned binary, VM tools ask to retry until that is done")
 				}
 				return nil
 			}
@@ -394,9 +403,10 @@ func runServe(parent context.Context, flags serveFlags) error {
 	}()
 
 	// The CLI listings take several seconds (more than ten on Hyper-V hosts). Listen
-	// right away; tools that need targets wait for this first refresh. It starts
+	// right away; tools that need targets ask to retry until this first refresh
+	// ends. It starts
 	// before Listen, so no request can see the empty catalog without waiting.
-	fmt.Fprintln(out, "loading targets from the pinned binary; VM tools wait until they are loaded")
+	fmt.Fprintln(out, "loading targets from the pinned binary; VM tools ask to retry until they are loaded")
 	g.LoadTargetsInBackground()
 
 	// Bind before printing the banner so a failed bind is not reported as listening.

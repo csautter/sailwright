@@ -212,8 +212,9 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
 - The Windows SSH tools for `TestVMAccess` need the Windows capability
   `OpenSSH.Client`. With only `OpenSSH.Server`, `System32\OpenSSH` has `scp.exe`
   but no `ssh.exe`.
-- The gateway listens at once and lists the targets in the background; VM tools
-  wait for that listing (about 10 s on a Hyper-V host). Gateways before this
+- The gateway listens at once and lists the targets in the background (about
+  10 s on a Hyper-V host). Until then VM tools return a retryable error and
+  `connect --check` says "still starting"; the kits wait for that to clear. Gateways before this
   change listed first and could take over a minute to listen, so the kit still
   waits up to `RT_GATEWAY_START_TIMEOUT` seconds (default 300).
 - A cancelled Hyper-V build, directly or through the gateway, can leave the build
