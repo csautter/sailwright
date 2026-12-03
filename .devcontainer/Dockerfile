@@ -27,7 +27,7 @@ ENV TFLINT_SHA256_AMD64="cca9d13e2e1d7a2c627af60ff899a3c9b74212899416aeb96ec764d
 ENV TFLINT_SHA256_ARM64="560da89aacf59389d4eb029730dd5b109b7288096c32f2726a0d9e783a5ea8eb"
 
 # renovate: datasource=github-releases depName=hashicorp/terraform versioning=hashicorp
-ENV TERRAFORM_VERSION="1.17.2"
+ENV TERRAFORM_VERSION="1.17.3"
 # renovate: datasource=custom.trivy-linux-amd64 depName=aquasecurity/trivy versioning=semver
 ENV TRIVY_VERSION="0.76.2"
 ENV TRIVY_SHA256_AMD64="bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
