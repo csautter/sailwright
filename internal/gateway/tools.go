@@ -21,7 +21,7 @@ const (
 	maxAgentNoteLength = 2000
 	serverInstructions = `This server drives the sailwright CLI on the host machine through a fixed policy.
 
-- Right after the gateway started it loads the host's targets for a few seconds. Until then gateway_info reports targets_loading: true, and vm_*, artifact_pull and run_cli return a "still loading targets" error: wait a few seconds and call them again.
+- Right after the gateway started it loads the host's targets for a few seconds. Until then gateway_info reports targets_loading: true, and every tool except gateway_info, list_targets, command_help and the job_* tools returns a "still loading targets" error before any approval or workspace check: wait a few seconds and call it again.
 - Safe tools (vm_*, artifact_pull, list_targets, command_help) run immediately. VMs this gateway did not create may belong to the operator: lifecycle tools on them wait for approval, and vm_info asks the operator for access first; call it again after approval.
 - provision_local, install and run_cli calls outside the safe set wait for a human to approve them on the host terminal. You cannot approve them yourself. Explain why you need the call in the "reason" field.
 - Long operations are jobs: poll job_status and read job_output with the returned next_offset. Only one job runs at a time.

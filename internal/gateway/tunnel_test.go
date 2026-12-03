@@ -303,10 +303,10 @@ func TestTunnelWaitsForStartupTargets(t *testing.T) {
 		status int
 		err    error
 	}
-	tunnelRequest := func(ctx context.Context, port int) <-chan result {
+	tunnelRequest := func(ctx context.Context, query string) <-chan result {
 		answered := make(chan result, 1)
 		go func() {
-			req, _ := http.NewRequestWithContext(ctx, "GET", strings.TrimSuffix(endpoint.URL, "/mcp")+"/tunnel?os=ubuntu&port="+strconv.Itoa(port), nil)
+			req, _ := http.NewRequestWithContext(ctx, "GET", strings.TrimSuffix(endpoint.URL, "/mcp")+"/tunnel?"+query, nil)
 			req.Header.Set("Authorization", "Bearer "+endpoint.Token)
 			req.Header.Set("Connection", "Upgrade")
 			req.Header.Set("Upgrade", "sailwright-tunnel")
@@ -329,19 +329,29 @@ func TestTunnelWaitsForStartupTargets(t *testing.T) {
 		}
 	}
 
-	// A request that is invalid without the catalog is refused at once.
-	select {
-	case got := <-tunnelRequest(context.Background(), 80):
-		if got.err != nil || got.status != http.StatusForbidden {
-			t.Fatalf("expected an immediate 403 for a forbidden port, got %+v", got)
+	// Requests that are invalid without the catalog are refused at once.
+	for _, invalid := range []struct {
+		query  string
+		status int
+	}{
+		{"os=ubuntu&port=80", http.StatusForbidden},
+		{"port=22", http.StatusBadRequest},
+		{"os=Ubuntu!&port=22", http.StatusBadRequest},
+		{"os=ubuntu&name=..&port=22", http.StatusBadRequest},
+	} {
+		select {
+		case got := <-tunnelRequest(context.Background(), invalid.query):
+			if got.err != nil || got.status != invalid.status {
+				t.Fatalf("%s: expected an immediate %d, got %+v", invalid.query, invalid.status, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: an invalid tunnel request waited for the targets", invalid.query)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("an invalid tunnel request waited for the targets")
 	}
 
 	// A request that ends while waiting is refused as retryable.
 	ctx, cancel := context.WithCancel(context.Background())
-	abandoned := tunnelRequest(ctx, 22)
+	abandoned := tunnelRequest(ctx, "os=ubuntu&port=22")
 	awaitServerWaiting()
 	cancel()
 	if got := <-abandoned; got.err == nil {
@@ -360,7 +370,7 @@ func TestTunnelWaitsForStartupTargets(t *testing.T) {
 	}
 
 	// A valid request waits, then resolves its target once the targets loaded.
-	answered := tunnelRequest(context.Background(), 22)
+	answered := tunnelRequest(context.Background(), "os=ubuntu&port=22")
 	awaitServerWaiting()
 	select {
 	case got := <-answered:

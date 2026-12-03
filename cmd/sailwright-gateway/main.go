@@ -7,6 +7,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -190,13 +191,25 @@ func gatewayStillLoadingTargets(ctx context.Context, session *mcp.ClientSession)
 	if err != nil {
 		return false, err
 	}
-	var info struct {
-		TargetsLoading bool `json:"targets_loading"`
-	}
+	// Only a recognizable gateway status counts: it names the gateway version, and
+	// targets_loading is either omitted (false) or a real boolean.
+	var info map[string]json.RawMessage
 	if err := json.Unmarshal(data, &info); err != nil {
-		return false, err
+		return false, fmt.Errorf("gateway_info returned an unreadable status: %w", err)
 	}
-	return info.TargetsLoading, nil
+	var gatewayVersion string
+	if raw, ok := info["gateway_version"]; !ok || json.Unmarshal(raw, &gatewayVersion) != nil || gatewayVersion == "" {
+		return false, errors.New("gateway_info returned a status without gateway_version")
+	}
+	raw, ok := info["targets_loading"]
+	if !ok {
+		return false, nil
+	}
+	var loading bool
+	if string(bytes.TrimSpace(raw)) == "null" || json.Unmarshal(raw, &loading) != nil {
+		return false, fmt.Errorf("gateway_info returned an invalid targets_loading %s", raw)
+	}
+	return loading, nil
 }
 
 // errGatewayNotReady is returned by `connect --check --ready` while the gateway

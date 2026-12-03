@@ -140,25 +140,35 @@ type VMTarget struct {
 // Key is the os/type/arch form used for locks, ownership and tunnel targets.
 func (t VMTarget) Key() string { return vmKey(t.OS, t.Type, t.Arch, t.Name) }
 
+// checkVMTargetSyntax is the part of ResolveVMTarget that needs no catalog: the
+// instance name, the identifier syntax and the required os. Tunnels run it before
+// they wait for the startup targets.
+func checkVMTargetSyntax(osName, osType, arch, name string) error {
+	if err := validateInstanceName(name); err != nil {
+		return err
+	}
+	for field, value := range map[string]string{"os": osName, "type": osType, "arch": arch} {
+		if value != "" && !identifierPattern.MatchString(value) {
+			return fmt.Errorf("invalid %s %q", field, value)
+		}
+	}
+	if osName == "" {
+		return errors.New("os is required")
+	}
+	return nil
+}
+
 // ResolveVMTarget validates a target and fills the CLI defaults (arch amd64; type
 // server for OSes that list types, none for the others) against the targets that
 // `sailwright <listCommand> list` reports. Every tool that names a VM goes through
 // it, so jobs, vm_info, tunnels and ownership records agree on the VM's name.
 func (ctx GrammarContext) ResolveVMTarget(listCommand, osName, osType, arch, engine string, names ...string) (VMTarget, error) {
 	name := firstInstanceName(names)
-	if err := validateInstanceName(name); err != nil {
+	if err := checkVMTargetSyntax(osName, osType, arch, name); err != nil {
 		return VMTarget{}, err
 	}
 	if arch == "" {
 		arch = defaultArch
-	}
-	for name, value := range map[string]string{"os": osName, "type": osType, "arch": arch} {
-		if value != "" && !identifierPattern.MatchString(value) {
-			return VMTarget{}, fmt.Errorf("invalid %s %q", name, value)
-		}
-	}
-	if osName == "" {
-		return VMTarget{}, errors.New("os is required")
 	}
 	if osType == "" && ctx.Catalog.HasTypedTargets(listCommand, osName) {
 		osType = defaultOSType

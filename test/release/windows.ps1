@@ -391,20 +391,7 @@ function Start-RtGateway([string]$Mode, [string]$Log) {
     $env:DEV_ALCHEMY_APP_DATA_DIR = $backup
     $env:SAILWRIGHT_GATEWAY_DIR = $agent
     $env:SAILWRIGHT_GATEWAY_URL = "http://127.0.0.1:$GatewayPort/mcp"
-    # The gateway listens at once and asks agents to retry VM tools until its targets
-    # are loaded; `connect --check --ready` fails until then, and also while its
-    # status cannot be read. Older gateways listed the targets before they listened
-    # (about 75 s on a Hyper-V host). One elapsed-time deadline covers the probes too.
-    $timeout = 300
-    if ($env:RT_GATEWAY_START_TIMEOUT -match '^\d+$') { $timeout = [int]$env:RT_GATEWAY_START_TIMEOUT }
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    while ($true) {
-        $remaining = [int][Math]::Floor($timeout - $clock.Elapsed.TotalSeconds)
-        if ($remaining -le 0 -or $script:GwProcess.HasExited) { return $false }
-        $probe = Invoke-RtProcess -File $Gw -Arguments @('connect', '--check', '--ready') -TimeoutSec ([Math]::Min(30, $remaining))
-        if ($probe.ExitCode -eq 0) { return ($clock.Elapsed.TotalSeconds -le $timeout) }
-        Start-Sleep -Seconds 1
-    }
+    Wait-RtGatewayReady -Process $script:GwProcess -Gw $Gw
 }
 function Stop-RtGateway {
     # A console gateway without a window ignores a plain taskkill. Stop the whole

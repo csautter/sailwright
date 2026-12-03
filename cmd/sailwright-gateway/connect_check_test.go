@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -74,6 +75,42 @@ func TestConnectCheckReadyTreatsUnknownStatusAsNotReady(t *testing.T) {
 	}
 	if output, err := runConnect(t, "--check", "--ready"); !errors.Is(err, errGatewayNotReady) {
 		t.Fatalf("--ready must fail when the status is unknown, got %v:\n%s", err, output)
+	}
+}
+
+// SW-061 review F-21: --ready accepts only a recognizable gateway status.
+func TestConnectCheckReadyRequiresWellFormedStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status map[string]any
+		ready  bool
+	}{
+		{"flag omitted", map[string]any{"gateway_version": "1.0.0"}, true},
+		{"flag false", map[string]any{"gateway_version": "1.0.0", "targets_loading": false}, true},
+		{"flag true", map[string]any{"gateway_version": "1.0.0", "targets_loading": true}, false},
+		{"empty object", map[string]any{}, false},
+		{"null flag", map[string]any{"gateway_version": "1.0.0", "targets_loading": nil}, false},
+		{"string flag", map[string]any{"gateway_version": "1.0.0", "targets_loading": "no"}, false},
+		{"empty version", map[string]any{"gateway_version": ""}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := mcp.NewServer(&mcp.Implementation{Name: "fake", Version: "test"}, nil)
+			server.AddTool(&mcp.Tool{Name: "gateway_info", InputSchema: map[string]any{"type": "object"}},
+				func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					return &mcp.CallToolResult{StructuredContent: tc.status, Content: []mcp.Content{&mcp.TextContent{Text: "status"}}}, nil
+				})
+			endpoint := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
+			t.Cleanup(endpoint.Close)
+			t.Setenv(client.EnvURL, endpoint.URL)
+			t.Setenv(client.EnvToken, "test-token")
+			output, err := runConnect(t, "--check", "--ready")
+			if tc.ready && err != nil {
+				t.Fatalf("expected ready, got %v:\n%s", err, output)
+			}
+			if !tc.ready && !errors.Is(err, errGatewayNotReady) {
+				t.Fatalf("expected not ready, got %v:\n%s", err, output)
+			}
+		})
 	}
 }
 

@@ -87,6 +87,10 @@ func (g *Gateway) serveTunnel(w http.ResponseWriter, r *http.Request) {
 		deny(*refusal)
 		return
 	}
+	if err := checkVMTargetSyntax(query.Get("os"), query.Get("type"), query.Get("arch"), query.Get("name")); err != nil {
+		deny(tunnelRefusal{http.StatusBadRequest, err.Error()})
+		return
+	}
 	// Target resolution needs the start catalog. Right after the gateway started it
 	// may still be loading; wait with the request instead of refusing a valid target
 	// as "not listed". Requests that are invalid anyway were refused above.

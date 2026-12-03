@@ -64,8 +64,8 @@ function ConvertTo-RtArgString([string[]]$Arguments) {
 }
 
 # Invoke-RtProcess runs File with Arguments and Env (hashtable), stdin closed.
-# Returns @{ ExitCode; Stdout; Stderr; TimedOut }.
-function Invoke-RtProcess([string]$File, [string[]]$Arguments = @(), [hashtable]$Env = @{}, [int]$TimeoutSec = 900) {
+# TimeoutSec may be fractional. Returns @{ ExitCode; Stdout; Stderr; TimedOut }.
+function Invoke-RtProcess([string]$File, [string[]]$Arguments = @(), [hashtable]$Env = @{}, [double]$TimeoutSec = 900) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $File
     $psi.Arguments = ConvertTo-RtArgString $Arguments
@@ -80,13 +80,35 @@ function Invoke-RtProcess([string]$File, [string[]]$Arguments = @(), [hashtable]
     $process.StandardInput.Close()
     $stdout = $process.StandardOutput.ReadToEndAsync()
     $stderr = $process.StandardError.ReadToEndAsync()
-    $timedOut = -not $process.WaitForExit($TimeoutSec * 1000)
+    $timedOut = -not $process.WaitForExit([int][Math]::Ceiling($TimeoutSec * 1000))
     if ($timedOut) {
         & taskkill.exe /T /F /PID $process.Id 2>$null | Out-Null
         $process.WaitForExit(30000) | Out-Null
     }
     $process.WaitForExit()
     @{ ExitCode = if ($timedOut) { 124 } else { $process.ExitCode }; Stdout = $stdout.Result; Stderr = $stderr.Result; TimedOut = $timedOut }
+}
+
+# Wait-RtGatewayReady returns whether the gateway Process serves VM tools. The
+# gateway listens at once and asks agents to retry VM tools until its targets are
+# loaded; `Gw connect --check --ready` fails until then, and also while its status
+# cannot be read. Older gateways listed the targets before they listened (about
+# 75 s on a Hyper-V host), so the default limit is long. RT_GATEWAY_START_TIMEOUT
+# (whole seconds, default 300) is one deadline, to the millisecond, for the whole
+# wait including the probes; a probe that times out is killed, which can delay the
+# failure by the cleanup wait of Invoke-RtProcess.
+function Wait-RtGatewayReady([System.Diagnostics.Process]$Process, [string]$Gw) {
+    $timeout = 300
+    if ($env:RT_GATEWAY_START_TIMEOUT -match '^\d+$') { $timeout = [int]$env:RT_GATEWAY_START_TIMEOUT }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $remaining = $timeout - $clock.Elapsed.TotalSeconds
+        if ($remaining -le 0 -or $Process.HasExited) { return $false }
+        $probe = Invoke-RtProcess -File $Gw -Arguments @('connect', '--check', '--ready') -TimeoutSec ([Math]::Min(30.0, $remaining))
+        if ($probe.ExitCode -eq 0) { return ($clock.Elapsed.TotalSeconds -lt $timeout) }
+        $remaining = $timeout - $clock.Elapsed.TotalSeconds
+        if ($remaining -gt 0) { Start-Sleep -Milliseconds ([int][Math]::Ceiling([Math]::Min(1000, $remaining * 1000))) }
+    }
 }
 
 # Invoke-RtCheck writes nothing to the pipeline; $script:RtLastPassed tells
