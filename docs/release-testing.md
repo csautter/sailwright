@@ -214,9 +214,10 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
   but no `ssh.exe`.
 - The gateway listens at once and lists the targets in the background (about
   10 s on a Hyper-V host). Until then VM tools return a retryable error and
-  `connect --check` says "still starting"; the kits wait for that to clear. Gateways before this
-  change listed first and could take over a minute to listen, so the kit still
-  waits up to `RT_GATEWAY_START_TIMEOUT` seconds (default 300).
+  `connect --check` says "still starting". The kits poll
+  `connect --check --ready` until it succeeds, within one deadline of
+  `RT_GATEWAY_START_TIMEOUT` seconds (default 300, kept because gateways before
+  this change listed first and could take over a minute to listen).
 - A cancelled Hyper-V build, directly or through the gateway, can leave the build
   VM, its disk under `%TEMP%\hyperv*` and Packer processes behind. The kit does not
   remove them. Check `Get-VM` before the next phase and remove only what the run

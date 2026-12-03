@@ -62,11 +62,12 @@ func (c *TargetCatalog) Set(command string, targets []Target, listErr error) {
 	c.setRefresh(c.beginRefresh(), command, targets, listErr)
 }
 
-// setRefresh orders completed results by when their refresh started,
-// independently for each command. The targets come from the newest successful
-// listing and the error from the newest completed one, so a failed listing that
-// started later (an agent's list_targets during the startup refresh) cannot
-// discard a successful listing that finishes after it.
+// setRefresh orders completed results by when their refresh started (their
+// sequence), independently for each command; completion order does not matter.
+// The targets come from the successful listing that started last, the error from
+// the completed listing that started last. So a failed listing that started later
+// (an agent's list_targets during the startup refresh) cannot discard a
+// successful listing that finishes after it.
 func (c *TargetCatalog) setRefresh(sequence uint64, command string, targets []Target, listErr error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

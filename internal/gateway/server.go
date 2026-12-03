@@ -80,6 +80,9 @@ type Gateway struct {
 		sync.Mutex
 		done chan struct{}
 	}
+	// tunnelStartupWait, when set (tests), runs when a tunnel starts waiting for
+	// the startup refresh.
+	tunnelStartupWait func()
 
 	playbooksMu sync.RWMutex
 	playbooks   []string
@@ -333,6 +336,11 @@ func (g *Gateway) waitForTargets(ctx context.Context) error {
 	}
 	select {
 	case <-done:
+		// Both may be ready at once; select picks either, so a request that
+		// already ended must not go on.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("the gateway is still loading targets from the pinned sailwright binary; retry in a few seconds: %w", ctx.Err())

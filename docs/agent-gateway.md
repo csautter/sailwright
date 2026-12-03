@@ -251,12 +251,17 @@ loaded. The gateway listens at once and asks the pinned binary for the targets
 in the background (about ten seconds on Hyper-V hosts). Until that first
 listing ends, `connect --check` adds "the gateway is still starting" and
 `gateway_info` reports `targets_loading: true` with an incomplete target list.
+Scripts that need a usable gateway run `connect --check --ready`: it also
+fails while the targets load or the status cannot be read.
 
 - VM tools (and `run_cli`) answer with a retryable error ("the gateway is
   still loading targets … retry in a few seconds") until that listing ends;
   they never queue. Tunnels wait for it within their request. Afterwards both
-  run against whatever the listing found. A command whose listing failed stays
-  unavailable; `gateway_info` names it in `target_errors`.
+  resolve targets from the last successful listing of each command.
+  `target_errors` in `gateway_info` reports the latest failed listing per
+  command as a diagnostic: targets from an earlier successful listing stay
+  usable, and a command without any successful listing has no targets until a
+  later `list_targets` call succeeds.
 - `gateway_info`, `command_help` and the job tools answer immediately.
   `list_targets` does not wait either, but runs its own `<command> list --json`
   and takes as long as that listing.

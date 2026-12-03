@@ -199,8 +199,12 @@ func gatewayStillLoadingTargets(ctx context.Context, session *mcp.ClientSession)
 	return info.TargetsLoading, nil
 }
 
+// errGatewayNotReady is returned by `connect --check --ready` while the gateway
+// cannot serve VM tools yet; the reason is printed before it.
+var errGatewayNotReady = errors.New("the gateway is not ready yet")
+
 func newConnectCommand() *cobra.Command {
-	var check bool
+	var check, ready bool
 	command := &cobra.Command{
 		Use:   "connect",
 		Short: "Bridge MCP over stdio to a gateway on this machine or a container host",
@@ -215,6 +219,9 @@ The selected directory supplies the socket and token. Container directories fall
 back to http://host.docker.internal:7391/mcp; the local user directory falls back
 to http://127.0.0.1:7391/mcp. SAILWRIGHT_GATEWAY_TOKEN overrides the file token.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if ready && !check {
+				return errors.New("--ready only works together with --check")
+			}
 			endpoint, err := client.Discover(os.Getenv)
 			if err != nil {
 				return err
@@ -233,8 +240,14 @@ to http://127.0.0.1:7391/mcp. SAILWRIGHT_GATEWAY_TOKEN overrides the file token.
 				switch loading, err := gatewayStillLoadingTargets(ctx, session); {
 				case err != nil:
 					fmt.Fprintf(cmd.OutOrStdout(), "note: could not read the gateway status, so it may still be loading targets: %v\n", err)
+					if ready {
+						return errGatewayNotReady
+					}
 				case loading:
 					fmt.Fprintln(cmd.OutOrStdout(), "the gateway is still starting: it is loading targets from the pinned binary, VM tools ask to retry until that is done")
+					if ready {
+						return errGatewayNotReady
+					}
 				}
 				return nil
 			}
@@ -243,6 +256,7 @@ to http://127.0.0.1:7391/mcp. SAILWRIGHT_GATEWAY_TOKEN overrides the file token.
 		},
 	}
 	command.Flags().BoolVar(&check, "check", false, "Only test the connection and print where the gateway was found")
+	command.Flags().BoolVar(&ready, "ready", false, "With --check, also fail while the gateway is still loading its targets or its status cannot be read (for scripts that wait for a usable gateway)")
 	return command
 }
 
@@ -402,10 +416,11 @@ func runServe(parent context.Context, flags serveFlags) error {
 		}
 	}()
 
-	// The CLI listings take several seconds (more than ten on Hyper-V hosts). Listen
-	// right away; tools that need targets ask to retry until this first refresh
-	// ends. It starts
-	// before Listen, so no request can see the empty catalog without waiting.
+	// The CLI listings take several seconds (about ten on Hyper-V hosts), so the
+	// gateway listens right away. The refresh is marked pending before Listen, so
+	// every early request sees the startup state: target tools return a retryable
+	// error, tunnels wait, and gateway_info reports targets_loading with a partial
+	// catalog.
 	fmt.Fprintln(out, "loading targets from the pinned binary; VM tools ask to retry until they are loaded")
 	g.LoadTargetsInBackground()
 

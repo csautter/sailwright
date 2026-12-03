@@ -2,8 +2,11 @@ package deploy
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"testing"
+
+	alchemy_build "github.com/csautter/dev-alchemy/pkg/build"
 )
 
 const testBoxList = "win11-packer (hyperv, 0)\nlinux-ubuntu-server-packer (hyperv, 0)\n"
@@ -103,4 +106,53 @@ func TestVagrantBoxListCacheSharesFailure(t *testing.T) {
 	if got := (*calls)["/project"]; got != 1 {
 		t.Fatalf("expected a failed vagrant box list to run once per listing, got %d", got)
 	}
+}
+
+// SW-061 review F-06: the real destroy inspection of several Hyper-V targets
+// runs one `vagrant box list` inside a listing scope, and one per target outside.
+func TestDestroyTargetExistsSharesVagrantBoxListForHypervTargets(t *testing.T) {
+	restore := stubHypervStopDependencies(t)
+	defer restore()
+	setHypervTestVagrantRoot(t)
+	hypervVagrantMachineExistsChecker = func(string, []string) (bool, error) { return false, nil }
+	calls := stubVagrantBoxList(t, "linux-ubuntu-server-packer (hyperv, 0)\n", nil)
+
+	targets := []alchemy_build.VirtualMachineConfig{
+		{OS: "windows11", Arch: "amd64", HostOs: alchemy_build.HostOsWindows, VirtualizationEngine: alchemy_build.VirtualizationEngineHyperv},
+		{OS: "ubuntu", UbuntuType: "server", Arch: "amd64", HostOs: alchemy_build.HostOsWindows, VirtualizationEngine: alchemy_build.VirtualizationEngineHyperv},
+		{OS: "ubuntu", UbuntuType: "desktop", Arch: "amd64", HostOs: alchemy_build.HostOsWindows, VirtualizationEngine: alchemy_build.VirtualizationEngineHyperv},
+	}
+	inspectAll := func() []bool {
+		var exists []bool
+		for _, vm := range targets {
+			found, err := DestroyTargetExists(vm)
+			if err != nil {
+				t.Fatalf("inspect %s: %v", vm.OS, err)
+			}
+			exists = append(exists, found)
+		}
+		return exists
+	}
+
+	var inScope []bool
+	_ = WithVagrantBoxListCache(func() error { inScope = inspectAll(); return nil })
+	if total := sumCalls(*calls); total != 1 {
+		t.Fatalf("expected one vagrant box list for %d Hyper-V targets in a listing, got %d", len(targets), total)
+	}
+	if want := []bool{false, true, false}; !slices.Equal(inScope, want) {
+		t.Fatalf("expected only the installed server box to exist, got %v", inScope)
+	}
+
+	inspectAll()
+	if total := sumCalls(*calls); total != 1+len(targets) {
+		t.Fatalf("expected a fresh vagrant box list per target outside a listing, got %d calls in total", total)
+	}
+}
+
+func sumCalls(calls map[string]int) int {
+	total := 0
+	for _, n := range calls {
+		total += n
+	}
+	return total
 }

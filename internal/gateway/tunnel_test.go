@@ -288,27 +288,64 @@ func TestNamedTunnelOwnershipIsSeparate(t *testing.T) {
 	}
 }
 
-// SW-061 review F-03: right after the start, a tunnel waits for the start catalog
-// instead of refusing a valid target as "not listed", and gives up with its request.
+// SW-061 review F-03/F-14/F-17: right after the start, a valid tunnel waits for
+// the start catalog instead of refusing its target as "not listed"; it gives up
+// with its request; an invalid request is refused without waiting.
 func TestTunnelWaitsForStartupTargets(t *testing.T) {
 	g, endpoint, resolver, auditPath := tunnelFixture(t)
 	resolver.unavailable = true // past target resolution, the stopped VM answers 404
 	pending := make(chan struct{})
 	g.targetsLoad.done = pending
+	waiting := make(chan struct{}, 4)
+	g.tunnelStartupWait = func() { waiting <- struct{}{} }
 
-	tunnelRequest := func(ctx context.Context) (*http.Response, error) {
-		req, _ := http.NewRequestWithContext(ctx, "GET", strings.TrimSuffix(endpoint.URL, "/mcp")+"/tunnel?os=ubuntu&port=22", nil)
-		req.Header.Set("Authorization", "Bearer "+endpoint.Token)
-		req.Header.Set("Connection", "Upgrade")
-		req.Header.Set("Upgrade", "sailwright-tunnel")
-		return http.DefaultClient.Do(req)
+	type result struct {
+		status int
+		err    error
+	}
+	tunnelRequest := func(ctx context.Context, port int) <-chan result {
+		answered := make(chan result, 1)
+		go func() {
+			req, _ := http.NewRequestWithContext(ctx, "GET", strings.TrimSuffix(endpoint.URL, "/mcp")+"/tunnel?os=ubuntu&port="+strconv.Itoa(port), nil)
+			req.Header.Set("Authorization", "Bearer "+endpoint.Token)
+			req.Header.Set("Connection", "Upgrade")
+			req.Header.Set("Upgrade", "sailwright-tunnel")
+			response, err := http.DefaultClient.Do(req)
+			if err != nil {
+				answered <- result{err: err}
+				return
+			}
+			response.Body.Close()
+			answered <- result{status: response.StatusCode}
+		}()
+		return answered
+	}
+	awaitServerWaiting := func() {
+		t.Helper()
+		select {
+		case <-waiting:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the tunnel request did not start waiting for the targets")
+		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	if response, err := tunnelRequest(ctx); err == nil {
-		response.Body.Close()
-		t.Fatalf("a tunnel must wait while the targets load, got %d", response.StatusCode)
+	// A request that is invalid without the catalog is refused at once.
+	select {
+	case got := <-tunnelRequest(context.Background(), 80):
+		if got.err != nil || got.status != http.StatusForbidden {
+			t.Fatalf("expected an immediate 403 for a forbidden port, got %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("an invalid tunnel request waited for the targets")
+	}
+
+	// A request that ends while waiting is refused as retryable.
+	ctx, cancel := context.WithCancel(context.Background())
+	abandoned := tunnelRequest(ctx, 22)
+	awaitServerWaiting()
+	cancel()
+	if got := <-abandoned; got.err == nil {
+		t.Fatalf("a cancelled tunnel request must not get an answer, got %+v", got)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -322,24 +359,13 @@ func TestTunnelWaitsForStartupTargets(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	type result struct {
-		status int
-		err    error
-	}
-	answered := make(chan result, 1)
-	go func() {
-		response, err := tunnelRequest(context.Background())
-		if err != nil {
-			answered <- result{err: err}
-			return
-		}
-		response.Body.Close()
-		answered <- result{status: response.StatusCode}
-	}()
+	// A valid request waits, then resolves its target once the targets loaded.
+	answered := tunnelRequest(context.Background(), 22)
+	awaitServerWaiting()
 	select {
 	case got := <-answered:
 		t.Fatalf("a tunnel must wait while the targets load, got %+v", got)
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(100 * time.Millisecond):
 	}
 	close(pending)
 	select {
@@ -349,5 +375,24 @@ func TestTunnelWaitsForStartupTargets(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the tunnel still waits after the targets loaded")
+	}
+}
+
+// SW-061 review F-13: when the targets finish loading and the request ends at the
+// same moment, the request must not go on.
+func TestWaitForTargetsRefusesEndedRequestWhenLoadingFinished(t *testing.T) {
+	g := &Gateway{}
+	done := make(chan struct{})
+	close(done)
+	g.targetsLoad.done = done
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 200 {
+		if err := g.waitForTargets(ctx); err == nil {
+			t.Fatal("an ended request passed the startup wait")
+		}
+	}
+	if err := g.waitForTargets(context.Background()); err != nil {
+		t.Fatalf("a live request after loading: %v", err)
 	}
 }

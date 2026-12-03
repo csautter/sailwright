@@ -803,16 +803,26 @@ EOF
 		DEV_ALCHEMY_APP_DATA_DIR="$RT_APPDATA" "$GW" --state-dir "$GW_STATE" serve --config "$GW_STATE/gateway.yaml" --binary "$BIN" ${pin[@]+"${pin[@]}"} "$1" >"$2" 2>&1 </dev/null &
 	fi
 	GW_PID=$!
-	# The gateway listens at once and asks agents to retry VM tools until its targets
-	# are loaded; connect --check says "still starting" until then. Older gateways
-	# listed the targets before they listened (about 75 s on a Hyper-V host). Wait
-	# by deadline, not by a short fixed count.
-	local waited=0 limit="${RT_GATEWAY_START_TIMEOUT:-300}" probe
-	until probe="$(SAILWRIGHT_GATEWAY_DIR="$GW_AGENT" "$GW" connect --check 2>/dev/null)" &&
-		! printf '%s' "$probe" | grep -q 'still starting'; do
+	gateway_wait_ready
+}
+
+# gateway_wait_ready: wait until the gateway $GW_PID serves VM tools.
+# The gateway listens at once and asks agents to retry VM tools until its targets
+# are loaded; `connect --check --ready` fails until then, and also while its
+# status cannot be read. Older gateways listed the targets before they listened
+# (about 75 s on a Hyper-V host). One elapsed-time deadline covers the probes too.
+gateway_wait_ready() {
+	local limit="${RT_GATEWAY_START_TIMEOUT:-300}" deadline remaining
+	deadline=$((SECONDS + limit))
+	while :; do
+		remaining=$((deadline - SECONDS))
+		if [ "$remaining" -le 0 ] || ! kill -0 "$GW_PID" 2>/dev/null; then return 1; fi
+		if [ "$remaining" -gt 30 ]; then remaining=30; fi
+		if rt__run_timeout "$remaining" env SAILWRIGHT_GATEWAY_DIR="$GW_AGENT" "$GW" connect --check --ready >/dev/null 2>&1; then
+			[ "$SECONDS" -le "$deadline" ] && return 0
+			return 1
+		fi
 		sleep 1
-		waited=$((waited + 1))
-		if [ "$waited" -gt "$limit" ] || ! kill -0 "$GW_PID" 2>/dev/null; then return 1; fi
 	done
 }
 

@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -181,6 +182,69 @@ exit "$status"
 printf '{"pid":%s,"program":"sailwright","operation":"stop"}' "$$" >"$1/t.lock"
 ''')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class GatewayWaitReadyTests(unittest.TestCase):
+    """gateway_wait_ready polls `connect --check --ready` by one deadline (SW-061)."""
+
+    # Extract the function so the test does not start a real gateway.
+    SCRIPT = r'''
+. "$1"
+eval "$(awk '/^gateway_wait_ready\(\) \{/,/^}/' "$2")"
+GW="$3" GW_AGENT="$4"
+sleep 60 & GW_PID=$!
+[ "${GW_DEAD:-}" = 1 ] && { kill "$GW_PID"; wait "$GW_PID" 2>/dev/null; }
+trap 'kill "$GW_PID" 2>/dev/null' EXIT
+gateway_wait_ready
+'''
+
+    def wait_ready(self, fake_gateway, timeout_s, dead=False):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            gateway = root / "gw"
+            gateway.write_text(fake_gateway)
+            gateway.chmod(0o755)
+            env = {**os.environ, "RT_GATEWAY_START_TIMEOUT": str(timeout_s), "COUNT": str(root / "count")}
+            if dead:
+                env["GW_DEAD"] = "1"
+            result = subprocess.run(
+                ["bash", "-c", self.SCRIPT, "test", str(KIT / "lib/rt.sh"), str(KIT / "unix.sh"),
+                 str(gateway), str(root / "agent")],
+                env=env, capture_output=True, text=True, timeout=60,
+            )
+            calls = int((root / "count").read_text()) if (root / "count").exists() else 0
+            return result.returncode, calls
+
+    # Fails twice like a gateway that is still loading targets, then is ready.
+    LOADING_THEN_READY = (
+        '#!/bin/sh\n'
+        '[ "$*" = "connect --check --ready" ] || exit 9\n'
+        'n=$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$COUNT"\n'
+        '[ "$n" -ge 3 ]\n'
+    )
+
+    def test_waits_until_ready(self):
+        rc, calls = self.wait_ready(self.LOADING_THEN_READY, 30)
+        self.assertEqual((rc, calls), (0, 3))
+
+    def test_not_ready_fails_at_the_deadline(self):
+        never = '#!/bin/sh\nn=$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$COUNT"\nexit 1\n'
+        started = time.monotonic()
+        rc, calls = self.wait_ready(never, 3)
+        self.assertEqual(rc, 1)
+        self.assertGreaterEqual(calls, 1)
+        self.assertLess(time.monotonic() - started, 15)
+
+    def test_hanging_probe_is_bounded_by_the_deadline(self):
+        hanging = '#!/bin/sh\necho 1 >"$COUNT"\nexec sleep 60\n'
+        started = time.monotonic()
+        rc, _ = self.wait_ready(hanging, 2)
+        self.assertEqual(rc, 1)
+        self.assertLess(time.monotonic() - started, 20)
+
+    def test_exited_gateway_fails_without_probing(self):
+        rc, calls = self.wait_ready(self.LOADING_THEN_READY, 30, dead=True)
+        self.assertEqual((rc, calls), (1, 0))
 
 
 if __name__ == "__main__":
