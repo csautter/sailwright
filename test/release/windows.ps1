@@ -422,7 +422,21 @@ function Invoke-PhaseBuild {
     if ((Get-TargetField build build) -eq 'exists') { Add-RtPass BLD-06 'artifact still complete after the skipped build' } else { Add-RtFail BLD-06 'artifact still complete after the skipped build' }
     $cancel = Get-Setting RT_CANCEL_TARGET 'ubuntu/desktop/amd64/hyperv'
     $envs = Get-AppDataEnv; $envs['SAILWRIGHT_E2E_BIN'] = $Bin; $envs['SAILWRIGHT_E2E_TARGET'] = $cancel
+    # Console screenshots of the build VM show where the cancelled installer was
+    # (for example a language screen that autoinstall should have skipped).
+    $screens = Join-Path $script:RtPhaseDir 'logs\BLD-07.screens'
+    $screenJob = $null
+    if (Test-Elevated) {
+        try { $screenJob = Start-RtConsoleSampler $screens @(Get-VM -ErrorAction Stop | ForEach-Object { $_.Id.Guid }) } catch { Write-RtNote "no console screenshots: $($_.Exception.Message)" }
+    }
     Invoke-RtE2E BLD-07 "E2E build-cancel on $cancel (direct executor)" 'TestScenarios/build-cancel$' $envs
+    if ($screenJob) {
+        Stop-Job $screenJob; Remove-Job $screenJob
+        $shots = @(Get-ChildItem -LiteralPath $screens -Filter '*.png' -ErrorAction SilentlyContinue)
+        $errors = Join-Path $screens 'errors.log'
+        if ($shots.Count) { Add-RtManual BLD-07s 'console screenshots of the cancelled build: check which installer screen it stopped at' "$($shots.Count) images in $screens" }
+        else { Add-RtFail BLD-07s 'console screenshots of the cancelled build' "none saved; $(if (Test-Path -LiteralPath $errors) { (Get-Content -LiteralPath $errors | Select-Object -Last 1) } else { 'no running VM seen' })" }
+    } else { Add-RtSkip BLD-07s 'console screenshots of the cancelled build' 'needs an elevated shell for Hyper-V' }
     Invoke-RtScript BLD-08 'processes left by the cancelled build (known Windows limitation: no Job Object)' 'Get-Process packer*, vagrant, ruby -ErrorAction SilentlyContinue | Format-Table ProcessName,Id,StartTime' -AnyExit
     if ($env:RT_WITH_WINDOWS -eq '1') {
         Sw BLD-10 'windows11 Hyper-V build reaches WinRM within the 4 h window (OOBE, DVD key press)' @('build', 'windows11', '--arch', 'amd64', '--engine', 'hyperv', '--headless') -TimeoutSec 21600

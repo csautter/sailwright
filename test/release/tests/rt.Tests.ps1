@@ -217,3 +217,21 @@ Describe 'quoting' {
         ConvertTo-RtYamlString "C:\x 'y': #z" | Should -Be "'C:\x ''y'': #z'"
     }
 }
+
+Describe 'ConvertFrom-RtRgb565' {
+    It 'turns RGB565 rows into a bitmap' {
+        # red, blue (little endian), then a second row: green, white
+        [byte[]]$data = 0x00, 0xF8, 0x1F, 0x00, 0xE0, 0x07, 0xFF, 0xFF
+        $bmp = ConvertFrom-RtRgb565 $data 2 2
+        try {
+            $red = $bmp.GetPixel(0, 0); $blue = $bmp.GetPixel(1, 0); $green = $bmp.GetPixel(0, 1); $white = $bmp.GetPixel(1, 1)
+            ($red.R -gt 240 -and $red.G -lt 10 -and $red.B -lt 10) | Should -BeTrue
+            ($blue.B -gt 240 -and $blue.R -lt 10) | Should -BeTrue
+            ($green.G -gt 240 -and $green.R -lt 10) | Should -BeTrue
+            ($white.R -gt 240 -and $white.G -gt 240 -and $white.B -gt 240) | Should -BeTrue
+        } finally { $bmp.Dispose() }
+    }
+    It 'refuses too little data' {
+        { ConvertFrom-RtRgb565 ([byte[]](0, 0)) 2 2 } | Should -Throw '*expected 8*'
+    }
+}

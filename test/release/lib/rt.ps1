@@ -297,6 +297,63 @@ function Select-RtRunVMs($VMs, [string[]]$Roots, [datetime]$Since, $Before) {
     }
 }
 
+# ConvertFrom-RtRgb565 turns a Hyper-V console thumbnail (16-bit RGB565 pixels,
+# row by row) into a System.Drawing.Bitmap.
+function ConvertFrom-RtRgb565([byte[]]$Data, [int]$Width, [int]$Height) {
+    Add-Type -AssemblyName System.Drawing
+    if ($Data.Length -lt $Width * $Height * 2) { throw "thumbnail has $($Data.Length) bytes, expected $($Width * $Height * 2)" }
+    $bmp = New-Object System.Drawing.Bitmap $Width, $Height, ([System.Drawing.Imaging.PixelFormat]::Format16bppRgb565)
+    $bits = $bmp.LockBits((New-Object System.Drawing.Rectangle 0, 0, $Width, $Height), [System.Drawing.Imaging.ImageLockMode]::WriteOnly, $bmp.PixelFormat)
+    try {
+        for ($y = 0; $y -lt $Height; $y++) {
+            [Runtime.InteropServices.Marshal]::Copy($Data, $y * $Width * 2, [IntPtr]($bits.Scan0.ToInt64() + $y * $bits.Stride), $Width * 2)
+        }
+    } finally { $bmp.UnlockBits($bits) }
+    $bmp
+}
+
+# Get-RtHyperVThumbnail returns the console of a running Hyper-V VM (by id) as
+# RGB565 bytes. Needs an elevated shell or the Hyper-V Administrators group.
+function Get-RtHyperVThumbnail([string]$VmId, [int]$Width, [int]$Height) {
+    $ns = 'root\virtualization\v2'
+    $svc = Get-CimInstance -Namespace $ns -ClassName Msvm_VirtualSystemManagementService -ErrorAction Stop
+    $settings = @(Get-CimInstance -Namespace $ns -ClassName Msvm_VirtualSystemSettingData -Filter "VirtualSystemIdentifier = '$VmId' AND VirtualSystemType = 'Microsoft:Hyper-V:System:Realized'" -ErrorAction Stop)
+    if ($settings.Count -ne 1) { throw "no realized settings for VM $VmId" }
+    $result = Invoke-CimMethod -InputObject $svc -MethodName GetVirtualSystemThumbnailImage -Arguments @{ TargetSystem = $settings[0]; WidthPixels = [uint16]$Width; HeightPixels = [uint16]$Height } -ErrorAction Stop
+    if ($result.ReturnValue -ne 0) { throw "GetVirtualSystemThumbnailImage returned $($result.ReturnValue)" }
+    [byte[]]$result.ImageData
+}
+
+# Start-RtConsoleSampler starts a job that saves, until it is stopped, a PNG of the console of
+# every running VM not in KnownIds whenever it changes (at most Max images), into
+# Dir. Errors go to Dir\errors.log. Runs inside a job, so it dot-sources Lib.
+function Start-RtConsoleSampler([string]$Dir, [string[]]$KnownIds, [int]$IntervalSec = 10, [int]$Max = 300) {
+    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    $lib = Join-Path $PSScriptRoot 'rt.ps1'
+    $known = @($KnownIds)
+    Start-Job -ScriptBlock {
+        $lib = $using:lib; $dir = $using:Dir; $known = $using:known; $interval = $using:IntervalSec; $max = $using:Max
+        . $lib
+        $last = @{}
+        $saved = 0
+        $sha = [Security.Cryptography.SHA1]::Create()
+        while ($saved -lt $max) {
+            foreach ($vm in @(Get-VM -ErrorAction SilentlyContinue | Where-Object { $_.State -eq 'Running' -and $known -notcontains $_.Id.Guid })) {
+                try {
+                    $data = Get-RtHyperVThumbnail $vm.Id.Guid 1024 768
+                    $hash = [Convert]::ToBase64String($sha.ComputeHash($data))
+                    if ($last[$vm.Id.Guid] -eq $hash) { continue }
+                    $last[$vm.Id.Guid] = $hash
+                    $bmp = ConvertFrom-RtRgb565 $data 1024 768
+                    try { $bmp.Save((Join-Path $dir ('{0}-{1}.png' -f ($vm.Name -replace '[^\w.-]', '_'), (Get-Date -Format HHmmss))), [System.Drawing.Imaging.ImageFormat]::Png) } finally { $bmp.Dispose() }
+                    $saved++
+                } catch { Add-Content -LiteralPath (Join-Path $dir 'errors.log') -Value "$(Get-Date -Format HH:mm:ss) $($vm.Name): $($_.Exception.Message)" }
+            }
+            Start-Sleep -Seconds $interval
+        }
+    }
+}
+
 # ConvertFrom-RtVmInventory reads the VM inventory a run recorded before it created
 # VMs: the ids, or $null unless the JSON has an "ids" list of GUIDs (an empty list
 # is valid). $null means no proof, so no VM is selected.
