@@ -483,6 +483,9 @@ func (g *Gateway) toolWorkspaceRegister(_ context.Context, _ *mcp.CallToolReques
 		return nil, WorkspaceRegisterOutput{}, err
 	}
 	if !g.approver.Enabled() {
+		if !pasteable(runtime.GOOS == "windows", resolved.Agent, resolved.Host) {
+			return nil, WorkspaceRegisterOutput{}, fmt.Errorf("registering workspace %s needs host approval, but the gateway has no approval console; ask the operator to add it to agent_workspaces in gateway.yaml", resolved.Agent)
+		}
 		return nil, WorkspaceRegisterOutput{}, fmt.Errorf("registering workspace %s needs host approval, but the gateway has no approval console; ask the operator to run `%s` in %s or to add it to agent_workspaces in gateway.yaml", resolved.Agent, operatorCommand("workspace", "add", resolved.Agent, resolved.Host), operatorShell())
 	}
 	id, err := newJobID()
@@ -544,6 +547,22 @@ func operatorCommand(args ...string) string {
 		parts = append(parts, quoteShellArg(arg, runtime.GOOS == "windows"))
 	}
 	return strings.Join(parts, " ")
+}
+
+// pasteable reports whether operatorCommand renders args so that the shell passes
+// them unchanged to sailwright-gateway. Windows PowerShell 5.1 drops or splits at
+// a double quote inside a native argument, so such arguments are not offered as
+// a command to paste.
+func pasteable(windows bool, args ...string) bool {
+	if !windows {
+		return true
+	}
+	for _, arg := range args {
+		if strings.ContainsAny(arg, "\"“”„‟") {
+			return false
+		}
+	}
+	return true
 }
 
 // operatorShell names the shell that operatorCommand quotes for.

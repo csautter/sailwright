@@ -438,3 +438,14 @@ func TestQuoteShellArg(t *testing.T) {
 		}
 	}
 }
+
+func TestPasteableOperatorCommand(t *testing.T) {
+	if !pasteable(true, `/workspaces/roles`, `C:\work\roles`) || !pasteable(false, `/work/a"b`) {
+		t.Fatal("plain arguments must be pasteable")
+	}
+	for _, arg := range []string{`/workspaces/a"b`, "/workspaces/a\u201cb"} {
+		if pasteable(true, `C:\work`, arg) {
+			t.Errorf("%q must not be offered as a Windows command", arg)
+		}
+	}
+}
