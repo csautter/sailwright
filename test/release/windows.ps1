@@ -720,17 +720,17 @@ function Invoke-RunLeftovers {
 
     # Processes count only when the run recorded them as its own descendants
     # (Start-RunRecorder); a command line or start time alone proves nothing.
-    $filter = "Name LIKE 'packer%' OR Name = 'vagrant.exe' OR Name = 'ruby.exe'"
+    $filter = "Name LIKE 'packer%' OR Name = 'vagrant.exe' OR Name = 'ruby.exe' OR Name = 'vmconnect.exe'"
     $recordFile = Join-Path $source 'processes-started.tsv'
     $records = @(Get-Content -LiteralPath $recordFile -ErrorAction SilentlyContinue)
     try {
         $candidates = @(Get-CimInstance Win32_Process -Filter $filter -ErrorAction Stop)
-        $procs = @(Select-RtRecordedProcesses $candidates $records @('packer*', 'vagrant.exe', 'ruby.exe'))
+        $procs = @(Select-RtRecordedProcesses $candidates $records @('packer*', 'vagrant.exe', 'ruby.exe', 'vmconnect.exe'))
         $unproven = @($candidates | Where-Object { $_.CreationDate -ge $since -and $procs.ProcessId -notcontains $_.ProcessId })
         if ($unproven.Count) { Write-RtNote "not recorded as the run's, left alone: $(($unproven | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', ')" }
         $list = ($procs | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', '
-        if (-not $procs.Count) { Add-RtPass CL-04 'no Packer, Vagrant or Ruby process of the run left' }
-        elseif (-not $apply) { Add-RtFail CL-04 'no Packer, Vagrant or Ruby process of the run left' "$list; rerun cleanup with RT_CLEANUP_APPLY=1 to stop them" }
+        if (-not $procs.Count) { Add-RtPass CL-04 'no Packer, Vagrant, Ruby or VM console process of the run left' }
+        elseif (-not $apply) { Add-RtFail CL-04 'no Packer, Vagrant, Ruby or VM console process of the run left' "$list; rerun cleanup with RT_CLEANUP_APPLY=1 to stop them" }
         else {
             $failed = @()
             foreach ($p in $procs) {
@@ -750,7 +750,7 @@ function Invoke-RunLeftovers {
             if ($left.Count) { $failed += "still running: $(($left | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', ')" }
             if ($failed.Count) { Add-RtFail CL-04 'processes of the run stopped' ($failed -join '; ') } else { Add-RtPass CL-04 'processes of the run stopped' $list }
         }
-    } catch { Add-RtFail CL-04 'no Packer, Vagrant or Ruby process of the run left' "process query failed: $($_.Exception.Message)" }
+    } catch { Add-RtFail CL-04 'no Packer, Vagrant, Ruby or VM console process of the run left' "process query failed: $($_.Exception.Message)" }
 
     # VMs first: the run's TEMP may hold their disks, so it is deleted only once a
     # fresh inventory shows that no VM uses it.

@@ -156,9 +156,9 @@ Each phase writes `test/release/out/<host>-<date>/<phase>/`:
   `build`, `vm` and `gateway` record every process the kit starts, with its start
   time (`processes-started.tsv`), and in an elevated shell the Hyper-V VMs that
   exist before the run creates any (`vm-inventory-before.json`). `cleanup` runs
-  first in its phase and reports what the run left: recorded Packer, Vagrant and
-  Ruby processes that still run, for example Packer after a cancelled build
-  (CL-04), Hyper-V VMs created later and missing from the inventory whose files
+  first in its phase and reports what the run left: recorded Packer, Vagrant,
+  Ruby and `vmconnect` processes that still run, for example Packer and its
+  console window after a cancelled build (CL-04), Hyper-V VMs created later and missing from the inventory whose files
   all lie in the run directory (CL-05, elevated shell), and VM disks in the run's
   `tmp` (CL-06). With `RT_CLEANUP_APPLY=1` (elevated, as the build ran) it stops
   those processes, turns off and removes those VMs by id, and deletes `tmp` once
