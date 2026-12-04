@@ -483,6 +483,7 @@ func stubHypervStopDependencies(t *testing.T) func() {
 	originalMachineExists := hypervVagrantMachineExistsChecker
 	originalBoxInstalled := hypervVagrantBoxInstalledChecker
 	originalFilePaths := hypervVMFilePathsLookup
+	originalListingFilePaths := hypervListingVMFilePathsLookup
 	originalDestroyProbe := hypervDestroyVMIDsProbe
 	originalStateStat := hypervDestroyStateStat
 	originalTimeout := hypervVagrantStopSettleTimeout
@@ -501,6 +502,7 @@ func stubHypervStopDependencies(t *testing.T) func() {
 		hypervVagrantMachineExistsChecker = originalMachineExists
 		hypervVagrantBoxInstalledChecker = originalBoxInstalled
 		hypervVMFilePathsLookup = originalFilePaths
+		hypervListingVMFilePathsLookup = originalListingFilePaths
 		hypervDestroyVMIDsProbe = originalDestroyProbe
 		hypervDestroyStateStat = originalStateStat
 		hypervVagrantStopSettleTimeout = originalTimeout

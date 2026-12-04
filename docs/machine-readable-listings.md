@@ -51,7 +51,7 @@ or, for a VM that exists but that `destroy` would refuse, one of:
 
 | Value | Meaning |
 |---|---|
-| `owned elsewhere` | A default Hyper-V VM that has no Vagrant machine in this app data dir; it belongs to another app data dir or Vagrant state dir, which a note on stderr names when Hyper-V reveals it |
+| `owned elsewhere` | A default Hyper-V VM that has no Vagrant machine in the selected Vagrant state; it belongs to another app data dir or Vagrant state dir, or its owner could not be determined. A note on stderr names the owner and the command to run there when Hyper-V reveals it, otherwise it shows how to inspect the VM's files |
 | `manual removal needed` | A default Hyper-V VM whose files are in this app data dir's Vagrant state, which has no machine id for it |
 
 Treat values you do not know as not ready to destroy.

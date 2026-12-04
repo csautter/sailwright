@@ -43,11 +43,14 @@ var (
 	hypervVagrantMachineExistsChecker  = hypervVagrantMachineExists
 	hypervVagrantBoxInstalledChecker   = hypervVagrantBoxInstalled
 	hypervVMFilePathsLookup            = hypervVMFilePaths
-	hypervDestroyVMIDsProbe            = hypervVMIDsForDestroy
-	hypervDestroyStateStat             = os.Stat
-	hypervVagrantStopSettleTimeout     = 15 * time.Second
-	hypervVagrantStopPollInterval      = 500 * time.Millisecond
-	hypervBoxLockTimeout               = 45 * time.Minute
+	hypervListingVMFilePathsLookup     = func(workingDir string, vmName string) ([]string, error) {
+		return hypervVMFilePathsWithin(workingDir, vmName, hypervListingOwnerLookupTimeout)
+	}
+	hypervDestroyVMIDsProbe        = hypervVMIDsForDestroy
+	hypervDestroyStateStat         = os.Stat
+	hypervVagrantStopSettleTimeout = 15 * time.Second
+	hypervVagrantStopPollInterval  = 500 * time.Millisecond
+	hypervBoxLockTimeout           = 45 * time.Minute
 )
 
 type hypervVagrantDeploySettings struct {
@@ -498,10 +501,10 @@ type hypervVMOwner struct {
 	lookupErr           error
 }
 
-// lookupHypervVMOwner reads the VM's file paths from Hyper-V. A failed lookup
-// is logged and leaves the owner unknown.
-func lookupHypervVMOwner(settings hypervVagrantDeploySettings, vmName string, expectedDotfile string) hypervVMOwner {
-	paths, err := hypervVMFilePathsLookup(settings.VagrantDir, vmName)
+// lookupHypervVMOwner reads the VM's file paths from Hyper-V with lookup. A
+// failed lookup is logged and leaves the owner unknown.
+func lookupHypervVMOwner(lookup func(string, string) ([]string, error), settings hypervVagrantDeploySettings, vmName string, expectedDotfile string) hypervVMOwner {
+	paths, err := lookup(settings.VagrantDir, vmName)
 	if err != nil {
 		log.Printf("could not look up the files of Hyper-V VM %q to find the app data dir that owns it: %v", vmName, err)
 		return hypervVMOwner{lookupErr: err}
@@ -554,38 +557,73 @@ func inspectHypervDestroyTarget(config alchemy_build.VirtualMachineConfig) (Dest
 		return state, nil
 	}
 
+	state.Blocked, state.Note = hypervDestroyListingNote(config, settings, dotfile)
+	return state, nil
+}
+
+// hypervDestroyListingNote explains why destroy refuses a default VM without a
+// local machine id. Unlike the destroy error it runs while listing, so it only
+// suggests read-only inspection or commands for the identified owner: the VM
+// may change before the operator acts, and several VMs can share its name.
+func hypervDestroyListingNote(config alchemy_build.VirtualMachineConfig, settings hypervVagrantDeploySettings, dotfile string) (string, string) {
+	vmName := alchemy_build.InstanceName(config)
+	quotedVMName := powershellSingleQuote(vmName)
 	args := startCommandArguments(config)
 	appDataDir := alchemy_build.GetDirectoriesInstance().AppDataDir
-	owner := lookupHypervVMOwner(settings, vmName, dotfile)
-	state.Blocked = DestroyBlockedOwnedElsewhere
+	owner := lookupHypervVMOwner(hypervListingVMFilePathsLookup, settings, vmName, dotfile)
 	switch {
+	case owner.appDataDir != "" && strings.EqualFold(filepath.Clean(owner.appDataDir), filepath.Clean(appDataDir)):
+		return DestroyBlockedOwnedElsewhere, fmt.Sprintf(
+			"Hyper-V VM %q has its Vagrant files in %s, the default Vagrant state dir of this app data dir, but %s selects %s instead; "+
+				"destroy it with the default Vagrant state dir: in PowerShell run `%s; sailwright destroy %s`",
+			vmName, owner.dotfile, hypervVagrantDirEnvVar, dotfile, appDataDirEnvAssignment(owner.appDataDir), args,
+		)
 	case owner.appDataDir != "":
-		state.Note = fmt.Sprintf(
+		return DestroyBlockedOwnedElsewhere, fmt.Sprintf(
 			"Hyper-V VM %q belongs to app data dir %s, not to this one (%s); destroy it there: in PowerShell run `%s; sailwright destroy %s`%s",
 			vmName, owner.appDataDir, appDataDir, appDataDirEnvAssignment(owner.appDataDir), args, overrideNote(),
 		)
 	case owner.dotfile != "":
 		vagrantRoot := pathPrefixThrough(owner.dotfile, max(strings.LastIndexAny(owner.dotfile, `\/`), 0))
-		state.Note = fmt.Sprintf(
-			"Hyper-V VM %q has its Vagrant files in %s, under the Vagrant state dir %s, which this app data dir (%s) does not use; "+
-				"destroy it with that Vagrant state dir: in PowerShell run `%s; sailwright destroy %s`",
-			vmName, owner.dotfile, vagrantRoot, appDataDir, vagrantDirEnvAssignment(vagrantRoot), args,
+		return DestroyBlockedOwnedElsewhere, fmt.Sprintf(
+			"Hyper-V VM %q has its Vagrant files in %s, under the Vagrant state dir %s, which this run does not use; destroy it with that Vagrant state dir: %s",
+			vmName, owner.dotfile, vagrantRoot, customVagrantRootRetry(vagrantRoot, args, appDataDir),
 		)
 	case owner.here:
-		state.Blocked = DestroyBlockedManualRemoval
-		state.Note = fmt.Sprintf(
-			"Hyper-V VM %q has its files under %s, but Vagrant has no machine id for it (for example after an interrupted `vagrant up`); "+
-				"remove it in Hyper-V (`Remove-VM -Name %s -Force`, then delete its files)",
-			vmName, dotfile, powershellSingleQuote(vmName),
+		return DestroyBlockedManualRemoval, fmt.Sprintf(
+			"Hyper-V VM %q has its files under %s, but Vagrant has no machine id for it (for example after an interrupted `vagrant up`), so sailwright cannot destroy it. "+
+				"Several VMs can share the name: in PowerShell run `Get-VM -Name %s | Format-List Id, ConfigurationLocation`, "+
+				"then remove only the VM whose files are under %s with `Remove-VM -VM (Get-VM -Id <id>) -Force` and delete its files",
+			vmName, dotfile, quotedVMName, dotfile,
 		)
 	default:
-		state.Note = fmt.Sprintf(
-			"Hyper-V VM %q exists, but this app data dir (%s) has no Vagrant machine for it; it may belong to another app data dir, "+
-				"for example the sailwright-gateway one. `sailwright destroy %s` explains how to find its owner and changes nothing",
-			vmName, appDataDir, args,
+		reason := "its files are not in a Vagrant state dir layout sailwright recognizes"
+		if owner.lookupErr != nil {
+			reason = fmt.Sprintf("looking up its files failed: %v", owner.lookupErr)
+		}
+		return DestroyBlockedOwnedElsewhere, fmt.Sprintf(
+			"Hyper-V VM %q exists, but this app data dir (%s) has no Vagrant machine for it, and sailwright could not tell which app data dir owns it (%s); "+
+				"it may be the sailwright-gateway one. Inspect its files without changing anything: in PowerShell run %s. "+
+				"Files under <app data dir>\\.vagrant\\%s belong to that app data dir, files under <Vagrant state dir>\\%s to that custom %s root",
+			vmName, appDataDir, reason, hypervVMInspectCommands(quotedVMName), vmName, vmName, hypervVagrantDirEnvVar,
 		)
 	}
-	return state, nil
+}
+
+// hypervVMInspectCommands are read-only PowerShell commands that show where a
+// VM's files are.
+func hypervVMInspectCommands(quotedVMName string) string {
+	return fmt.Sprintf("`Get-VMHardDiskDrive -VMName %s` and `(Get-VM -Name %s).ConfigurationLocation`", quotedVMName, quotedVMName)
+}
+
+// customVagrantRootRetry is the destroy command for a VM whose Vagrant state
+// is in another Vagrant state root. The per-target lock lives in the app data
+// dir, so the operator also selects the app data dir that created the VM.
+func customVagrantRootRetry(vagrantRoot string, args string, appDataDir string) string {
+	return fmt.Sprintf(
+		"in PowerShell run `%s; sailwright destroy %s` (also set %s to the app data dir that created it, if that differs from %s)",
+		vagrantDirEnvAssignment(vagrantRoot), args, hypervAppDataDirEnvVar, appDataDir,
+	)
 }
 
 // expectedDotfile is the absolute Vagrant dotfile directory this run uses.
@@ -607,9 +645,9 @@ func hypervVMOwnershipError(config alchemy_build.VirtualMachineConfig, settings 
 		)
 	}
 
-	owner := lookupHypervVMOwner(settings, vmName, expectedDotfile)
+	owner := lookupHypervVMOwner(hypervVMFilePathsLookup, settings, vmName, expectedDotfile)
 	ownerDotfile, ownerAppData, ownedHere, lookupErr := owner.dotfile, owner.appDataDir, owner.here, owner.lookupErr
-	inspect := fmt.Sprintf("`Get-VMHardDiskDrive -VMName %s` and `(Get-VM -Name %s).ConfigurationLocation`", quotedVMName, quotedVMName)
+	inspect := hypervVMInspectCommands(quotedVMName)
 
 	switch {
 	case ownerAppData != "":
@@ -621,9 +659,8 @@ func hypervVMOwnershipError(config alchemy_build.VirtualMachineConfig, settings 
 		vagrantRoot := pathPrefixThrough(ownerDotfile, max(strings.LastIndexAny(ownerDotfile, `\/`), 0))
 		msg += fmt.Sprintf(
 			"Its Vagrant files are in %s, under the Vagrant state dir %s, which this run does not use. "+
-				"Destroy it with that Vagrant state dir: in PowerShell run `%s; sailwright destroy %s` "+
-				"(also set %s to the app data dir that created it, if that differs from %s)",
-			ownerDotfile, vagrantRoot, vagrantDirEnvAssignment(vagrantRoot), args, hypervAppDataDirEnvVar, dirs.AppDataDir,
+				"Destroy it with that Vagrant state dir: %s",
+			ownerDotfile, vagrantRoot, customVagrantRootRetry(vagrantRoot, args, dirs.AppDataDir),
 		)
 	case ownedHere && survivedDestroy:
 		msg += fmt.Sprintf(
@@ -670,9 +707,18 @@ foreach ($p in $paths) { if ($p) { [Convert]::ToBase64String([Text.Encoding]::UT
 // hypervVMFilePaths lists the configuration location and hard disk paths of a
 // Hyper-V VM, decoded from one Base64 line each.
 func hypervVMFilePaths(workingDir string, vmName string) ([]string, error) {
+	return hypervVMFilePathsWithin(workingDir, vmName, time.Minute)
+}
+
+// hypervListingOwnerLookupTimeout bounds the owner lookup of one listing row.
+// A listing runs its rows one after another within the gateway's deadline, and
+// the row is already known to be blocked, so a timeout only drops the owner.
+const hypervListingOwnerLookupTimeout = 15 * time.Second
+
+func hypervVMFilePathsWithin(workingDir string, vmName string, timeout time.Duration) ([]string, error) {
 	output, err := runHypervCommandWithCombinedOutput(
 		workingDir,
-		time.Minute,
+		timeout,
 		"powershell",
 		[]string{"-NoProfile", "-NonInteractive", "-Command", fmt.Sprintf(hypervVMFilePathsScript, powershellSingleQuote(vmName))},
 	)

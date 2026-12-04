@@ -377,3 +377,56 @@ func TestNamedTartDestroyAbsenceUsesExactIdentity(t *testing.T) {
 		})
 	}
 }
+
+// SW-127 review F-05: a Hyper-V default row that destroy would refuse
+// (`owned elsewhere`, `manual removal needed`) still proves that an unlisted
+// named instance is absent, while a listed named VM keeps needing approval.
+// Neither case runs a destroy command.
+func TestNamedHypervDestroyWithBlockedDefaultRow(t *testing.T) {
+	h := gatewaytest.Start(t, gatewaytest.Options{Approvals: true, GateForeignVMs: true})
+	session := h.Connect(t)
+	args := map[string]any{"os": "ubuntu", "type": "server", "arch": "amd64", "name": "work"}
+	row := func(name, state, destroy string) string {
+		return `{"os":"ubuntu","type":"server","arch":"amd64","engine":"hyperv","name":"` + name +
+			`","fields":{"state":"` + state + `","destroy":"` + destroy + `"}}`
+	}
+	const note = "note: Hyper-V VM \"linux-ubuntu-server-packer\" belongs to app data dir C:\\gw\\app, not to this one\n"
+	for _, blocked := range []string{"owned elsewhere", "manual removal needed"} {
+		for _, tc := range []struct {
+			name    string
+			rows    []string
+			present bool
+		}{
+			{"named VM absent", []string{row("", "exists", blocked)}, false},
+			{"named VM present", []string{row("", "exists", blocked), row("work", "exists", "ready to destroy")}, true},
+		} {
+			t.Run(blocked+"/"+tc.name, func(t *testing.T) {
+				override := filepath.Join(h.FakeStateDir, "destroy-list-output")
+				listing := note + `{"schema_version":2,"targets":[` + strings.Join(tc.rows, ",") + `]}`
+				if err := os.WriteFile(override, []byte(listing), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Remove(override) })
+				before := len(h.Invocations(t))
+				var view gateway.JobView
+				mustCall(t, session, "vm_destroy", args, &view)
+				if tc.present {
+					if view.State != gateway.JobPendingApproval || len(view.Risk) != 1 || view.Risk[0] != "VM_NOT_CREATED_BY_GATEWAY" {
+						t.Fatalf("expected foreign-VM approval: %+v", view)
+					}
+					h.Deny(t, view.ID)
+					if got := waitJob(t, session, view.ID); got.State != gateway.JobDenied {
+						t.Fatalf("denied destroy: %+v", got)
+					}
+				} else if view.State != gateway.JobSucceeded || view.Tier != "safe" {
+					t.Fatalf("expected a safe no-op: %+v", view)
+				}
+				for _, inv := range h.Invocations(t)[before:] {
+					if len(inv.Argv) >= 2 && inv.Argv[0] == "destroy" && inv.Argv[1] != "list" {
+						t.Fatalf("ran a destroy command: %v", inv.Argv)
+					}
+				}
+			})
+		}
+	}
+}
