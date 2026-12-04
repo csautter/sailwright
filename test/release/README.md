@@ -39,8 +39,8 @@ protocol, where each kind of check must run, and known pitfalls.
 | `build` | run dir | hypervisor; full headless build, markers, interrupted OCI pull |
 | `vm` | VMs it creates | hypervisor; E2E scenarios, identity, lock contention, network mode |
 | `gateway` | VMs it creates | hypervisor, `sshpass` (macOS/Linux); a private gateway on port `RT_GATEWAY_PORT` |
-| `cleanup` | nothing | verifies that no VM or process of the run is left |
-| `report` | run dir | combines the phase summaries into `report.md` |
+| `cleanup` | nothing, unless `RT_CLEANUP_APPLY=1` | verifies that no VM or process of the run is left; on Windows removes [leftovers of the run](#windows-reruns-leftovers-and-reports) on request |
+| `report` | run dir | combines the phase summaries into `report.md`, on Windows also [across run directories](#windows-reruns-leftovers-and-reports) |
 
 By default the build, VM and gateway phases use an isolated app-data directory
 under the run directory (`DEV_ALCHEMY_APP_DATA_DIR`), so cached images and VM
@@ -115,7 +115,8 @@ On Windows the `cli` phase checks that `provision local --no-ask-become-pass` an
 
 ### Windows host prerequisites
 
-Install these before `kit`; preflight does not check all of them:
+Install these before `kit`. Preflight checks the OpenSSH client (PRE-13) and a stale
+`vendor/` (PRE-14), but not the rest:
 
 - PowerShell 7 (`pwsh`) on `PATH`: the self-update fixture tests (KIT-06) start it.
 - Pester 5 or later for KIT-07 (`Install-Module Pester -MinimumVersion 5.0 -Scope CurrentUser`).
@@ -141,6 +142,35 @@ Each phase writes `test/release/out/<host>-<date>/<phase>/`:
 - `logs/<ID>.log`: command, exit status and redacted output of each check;
 - `manual.txt`: steps that only a human can perform or judge;
 - `e2e-<ID>/`: reports of E2E scenarios run by the phase.
+
+### Windows: reruns, leftovers and reports
+
+- `RT_RUN_DIR` and `RT_APPDATA` must be absolute paths; the kit stops before
+  writing anything otherwise.
+- `vm` and `gateway` first check that the app data holds the build of `RT_TARGET`
+  (VM-00, GW-00) and name the run directories that have one. `RT_APPDATA=reuse`
+  takes the app data of the newest other run directory next to `RT_RUN_DIR` that
+  built the target, so a rerun in a fresh run directory needs no copied path.
+- The kit points `TEMP` and `TMP` of the CLI, the E2E runner and the gateway into
+  `<run dir>\tmp`, where Packer and Vagrant put Hyper-V scratch VMs and disks.
+  `cleanup` reports Packer, Vagrant and Ruby processes whose command line names
+  the run's directories (CL-04), Hyper-V VMs whose files all lie in them (CL-05,
+  elevated shell) and VM disks in the run's `tmp` (CL-06). With
+  `RT_CLEANUP_APPLY=1` it stops those processes, turns off and removes those VMs
+  by id, and deletes `tmp` once no VM of the run is left. It never touches VMs,
+  processes or files outside the run's directories; with `RT_APPDATA=reuse` the
+  reused app data counts as the run's.
+- PRE-11b reports a registered Hyper-V Vagrant box without its VM apart from
+  PRE-11 (elevated shell).
+- `report` with `RT_REPORT_RUNS=run-c;run-d` (`;`-separated, oldest first, names
+  next to `RT_RUN_DIR` or absolute paths) writes one `report.md` into `RT_RUN_DIR`:
+  the last run of each phase counts, earlier runs are listed as superseded, and
+  the current run comes last.
+- For the manual approval checks (GW-30), `gateway-manual.ps1` starts a gateway
+  from `dist\` in the foreground with a new state directory outside the checkout,
+  pins the binary, warns about another `sailwright-gateway` on `PATH` and prints
+  the client settings. `-Legacy` prepares a legacy isolated state directory.
+  The helper functions have offline Pester tests in `tests/rt.Tests.ps1`.
 
 Guest passwords are redacted before anything is written, and checks refuse
 commands with `--show-password`. Check IDs match the release test plans.

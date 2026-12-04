@@ -198,20 +198,18 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
 ### Windows and Hyper-V
 
 - A fresh `RT_RUN_DIR` has an empty isolated app-data directory, so the built box
-  from `build` is missing. Rerunning `vm` or `gateway` in a new run directory then
-  fails with `Couldn't open file ...\appdata\cache\ubuntu\hyperv-ubuntu-server-amd64.box`.
-  Point `RT_APPDATA` at the `appdata` of the run that did the build.
-- Give `RT_RUN_DIR` as an absolute path. A relative path creates the run
-  directory in the repository root, and PRE-08f then reports uncommitted product
-  changes.
-- A registered Vagrant box without a VM makes PRE-11 fail, because `destroy list`
-  reports the target as `exists`. Confirm that `Get-VM` is empty, then remove the
-  stale boxes with `vagrant box remove`.
+  from `build` is missing; `vm` and `gateway` stop at VM-00 or GW-00. Rerun them
+  with `RT_APPDATA=reuse` (or the `appdata` path of the run that did the build).
+- `RT_RUN_DIR` and `RT_APPDATA` must be absolute paths; the Windows kit refuses
+  relative ones before it writes anything.
+- A registered Vagrant box without a VM makes `destroy list` report the target as
+  `exists`; PRE-11b names such boxes. Confirm that `Get-VM` is empty, then remove
+  the stale boxes with `vagrant box remove`.
 - An ignored `vendor/` directory left by an older `go mod vendor` breaks every
-  `go` call with "inconsistent vendoring". Move it away before `kit`.
+  `go` call with "inconsistent vendoring" (PRE-14). Move it away before `kit`.
 - The Windows SSH tools for `TestVMAccess` need the Windows capability
-  `OpenSSH.Client`. With only `OpenSSH.Server`, `System32\OpenSSH` has `scp.exe`
-  but no `ssh.exe`.
+  `OpenSSH.Client` (PRE-13). With only `OpenSSH.Server`, `System32\OpenSSH` has
+  `scp.exe` but no `ssh.exe`.
 - The gateway listens at once and lists the targets in the background (about
   10 s on a Hyper-V host). Until then VM tools return a retryable error and
   `connect --check` says "still starting". The kits poll
@@ -219,14 +217,17 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
   `RT_GATEWAY_START_TIMEOUT` seconds (default 300, kept because gateways before
   this change listed first and could take over a minute to listen).
 - A cancelled Hyper-V build, directly or through the gateway, can leave the build
-  VM, its disk under `%TEMP%\hyperv*` and Packer processes behind. The kit does not
-  remove them. Check `Get-VM` before the next phase and remove only what the run
-  created.
-- To use the MCP tools against a gateway that you start by hand, run the gateway
-  from `dist\`, not from an older `go install` copy on `PATH`, and set
-  `SAILWRIGHT_GATEWAY_DIR` to its agent directory. Without a `gateway.yaml` the
-  token is in the state directory itself. A legacy `isolated` gateway needs
-  `<data dir>\app` to exist before it starts.
+  VM, its disk and Packer processes behind. The Windows kit points `TEMP` into the
+  run directory, so these leftovers belong to the run: `cleanup` reports them
+  (CL-04 to CL-06), and `RT_CLEANUP_APPLY=1` removes them and nothing else.
+- To use the MCP tools against a gateway that you start by hand, use
+  `test\release\gateway-manual.ps1`: it runs the gateway from `dist\`, warns about
+  an older `go install` copy on `PATH` and prints `SAILWRIGHT_GATEWAY_DIR` and the
+  URL. Without a `gateway.yaml` the token is in the state directory itself. A
+  legacy `isolated` gateway needs `<data dir>\app` to exist before it starts
+  (`-Legacy`).
+- `report` with `RT_REPORT_RUNS` combines the phases of several run directories,
+  for example after a gateway rerun.
 - `workspace_register` accepts only POSIX-style agent paths (`/workspaces/x`), so
   a Windows agent cannot register a `C:\` path.
 - Check for elevation with `[Security.Principal.WindowsBuiltInRole]::Administrator`,
@@ -251,6 +252,7 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
   start if the target already exists.
 - Add a regression test for every product fix found by a release run, and a
   unit test for every kit helper change that can be exercised offline
-  (`python3 -I -m unittest discover -s test/release/tests -v`).
+  (`python3 -I -m unittest discover -s test/release/tests -v`; Windows helpers:
+  `Invoke-Pester test/release/tests/rt.Tests.ps1`).
 - Keep secrets out of logs. Guest passwords are redacted by the kit; do not add
   commands that print them.
