@@ -2,8 +2,6 @@ package main
 
 import (
 	"fmt"
-	"path"
-	"strings"
 	"text/tabwriter"
 
 	"github.com/csautter/dev-alchemy/internal/gateway"
@@ -83,10 +81,10 @@ changes up without a restart.`,
 			if err != nil {
 				return err
 			}
-			agentPath := path.Clean(strings.TrimSpace(args[0]))
+			agentPath := gateway.CleanAgentPath(args[0])
 			if !removed {
 				for _, mapping := range cfg.AgentWorkspaces {
-					if mapping.Agent == agentPath {
+					if gateway.SameAgentPath(mapping.Agent, agentPath) {
 						return fmt.Errorf("%s is configured in gateway.yaml; remove it there", agentPath)
 					}
 				}

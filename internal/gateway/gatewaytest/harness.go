@@ -76,6 +76,9 @@ type Options struct {
 	AutoApprovals bool
 	// NoWorkspace leaves agent_workspaces in gateway.yaml empty, as on a fresh host.
 	NoWorkspace bool
+	// AgentWorkspace replaces the agent-side path of the test workspace, for
+	// example with a drive path of a native Windows agent.
+	AgentWorkspace string
 	// HoldListings starts the gateway like `serve` does, with the target listings
 	// loading in the background, and holds every `list` of the fake CLI until
 	// ReleaseListings is called.
@@ -123,13 +126,17 @@ func Start(t testing.TB, opts Options) *Harness {
 	if jobTimeout == "" {
 		jobTimeout = "2m"
 	}
+	agentWorkspace := AgentWorkspace
+	if opts.AgentWorkspace != "" {
+		agentWorkspace = opts.AgentWorkspace
+	}
 	cfg := gateway.Config{
 		StateIsolation:  "isolated",
 		StateDir:        h.StateDir,
 		Listen:          "127.0.0.1:0",
 		EnvPassthrough:  []string{"FAKE_CLI_RECORD", "FAKE_CLI_STATE", "FAKE_VM_PASSWORD"},
 		PullAllowlist:   opts.PullAllowlist,
-		AgentWorkspaces: []gateway.WorkspaceMapping{{Agent: AgentWorkspace, Host: h.WorkspaceHost}},
+		AgentWorkspaces: []gateway.WorkspaceMapping{{Agent: agentWorkspace, Host: h.WorkspaceHost}},
 		JobTimeout:      jobTimeout,
 		ApprovalTTL:     durationString(opts.ApprovalTTL),
 		MinFreeDiskGB:   -1,

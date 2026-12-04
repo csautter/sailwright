@@ -322,6 +322,14 @@ and is not a secret.
 `agent_workspaces`. With `serve --bypass-approvals`, `workspace_register` is
 approved automatically after the probe check.
 
+On a Windows host, an agent that runs natively (not in a container) sees the
+host directories themselves. There the agent path can be a drive path such as
+`C:\Users\me\Projects\my-roles`, usually the same as the host path. The gateway
+accepts `\` and `/`, compares drive paths case-insensitively and stores them
+with `\` and an upper-case drive letter; `bundle_root` and paths in `run_cli`
+arguments are matched the same way. Gateways on Linux and macOS accept only
+slash paths.
+
 To let the agent find the host path without asking you, pass it into the
 container in `devcontainer.json`:
 

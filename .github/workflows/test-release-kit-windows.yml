@@ -1,0 +1,99 @@
+name: Test Windows Release Kit
+
+permissions:
+  contents: read
+
+# The release test kit only changes how a release candidate is checked. It has
+# its own workflow so a kit change does not start the host setup jobs of
+# test-windows-powershell.yml.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "test/release/*.ps1"
+      - "test/release/lib/*.ps1"
+      - "test/release/tests/*.ps1"
+      - ".github/workflows/test-release-kit-windows.yml"
+
+jobs:
+  release-kit:
+    name: Parser, analyzer, and Pester (${{ matrix.shell }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The kit runs under Windows PowerShell 5.1 and PowerShell 7.
+        shell:
+          - pwsh
+          - powershell
+    # A step's shell cannot use the matrix context; the job default can.
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install PowerShell test modules
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          # Only Windows PowerShell 5.1 needs TLS 1.2 and the NuGet provider set up
+          # for the gallery; PowerShell 7 has both and fails to reinstall NuGet.
+          if ($PSVersionTable.PSEdition -eq "Desktop") {
+              [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+              Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
+          }
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck
+          Install-Module -Name Pester -MinimumVersion 5.5.0 -Scope CurrentUser -Force -SkipPublisherCheck
+
+      - name: Parse and analyze the release kit
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $scripts = @(Get-ChildItem -Path "test/release", "test/release/lib", "test/release/tests" -Filter "*.ps1" | Sort-Object FullName)
+          foreach ($script in $scripts) {
+              $tokens = $null
+              $errors = $null
+              [System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref] $tokens, [ref] $errors) | Out-Null
+              if ($errors.Count -gt 0) {
+                  $errors | Format-List | Out-String | Write-Error
+                  throw "PowerShell parser errors found in $($script.FullName)."
+              }
+          }
+
+          Import-Module PSScriptAnalyzer
+          $excludedRules = @(
+              "PSAvoidUsingConvertToSecureStringWithPlainText",
+              "PSAvoidUsingInvokeExpression",
+              "PSAvoidUsingWriteHost",
+              "PSUseApprovedVerbs",
+              "PSUseShouldProcessForStateChangingFunctions",
+              "PSUseSingularNouns"
+          )
+          $issues = @(
+              foreach ($script in $scripts) {
+                  Invoke-ScriptAnalyzer -Path $script.FullName -Severity Warning,Error -ExcludeRule $excludedRules
+              }
+          )
+          if ($issues.Count -gt 0) {
+              $issues | Format-List | Out-String | Write-Error
+              throw "PowerShell analyzer issues found."
+          }
+
+      - name: Run Pester tests
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          Import-Module Pester -MinimumVersion 5.5.0
+          $config = New-PesterConfiguration
+          $config.Run.Path = @("test/release/tests")
+          $config.Run.PassThru = $true
+          $config.Output.Verbosity = "Detailed"
+
+          $result = Invoke-Pester -Configuration $config
+          if ($result.Result -ne "Passed" -or $result.FailedCount -gt 0) {
+              throw "Pester result $($result.Result): $($result.FailedCount) failed test(s), $($result.FailedBlocksCount) failed block(s), $($result.FailedContainersCount) failed container(s)."
+          }

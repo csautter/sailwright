@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -52,44 +51,63 @@ type Snapshot struct {
 // skippedSnapshotDirs are never copied; they are not needed to run Ansible content.
 var skippedSnapshotDirs = map[string]bool{".git": true, "node_modules": true, ".venv": true}
 
-// TranslateAgentPath maps a path inside the agent container to the host path that
-// backs it. Only configured agent workspaces are accepted.
-func TranslateAgentPath(agentPath string, workspaces []WorkspaceMapping) (string, WorkspaceMapping, error) {
-	if !strings.HasPrefix(agentPath, "/") {
-		return "", WorkspaceMapping{}, fmt.Errorf("bundle_root %q must be an absolute path inside the agent workspace", agentPath)
+// bundleTranslation is a vetted bundle_root: the cleaned agent path, the workspace
+// that holds it, its slash-separated path below that workspace ("." for the
+// workspace itself) and the resolved host directory.
+type bundleTranslation struct {
+	AgentRoot string
+	Mapping   WorkspaceMapping
+	Rel       string
+	HostRoot  string
+}
+
+// translateBundleRoot maps a path the agent sees (inside its container, or a drive
+// path of a native agent on a Windows host) to the host path that backs it. Only
+// configured agent workspaces are accepted; the deepest one that holds the path
+// wins.
+func translateBundleRoot(agentPath string, workspaces []WorkspaceMapping) (bundleTranslation, error) {
+	cleaned, ok := parseAgentPath(agentPath)
+	if !ok {
+		return bundleTranslation{}, fmt.Errorf("bundle_root %q must be an absolute path inside the agent workspace", agentPath)
 	}
-	cleaned := path.Clean(agentPath)
+	// Depth counts components: equivalent drive spellings (ß, SS) differ in bytes.
 	var best WorkspaceMapping
+	bestDepth := -1
+	rel := ""
 	for _, mapping := range workspaces {
-		if (cleaned == mapping.Agent || strings.HasPrefix(cleaned, mapping.Agent+"/")) && len(mapping.Agent) > len(best.Agent) {
-			best = mapping
+		if r, inside := agentPathRel(cleaned, mapping.Agent); inside {
+			if components, _ := agentComponents(mapping.Agent); len(components) > bestDepth {
+				best, bestDepth, rel = mapping, len(components), r
+			}
 		}
 	}
 	if best.Agent == "" {
-		return "", WorkspaceMapping{}, fmt.Errorf("bundle_root %q is not inside a configured agent workspace; register the workspace with workspace_register", agentPath)
+		return bundleTranslation{}, fmt.Errorf("bundle_root %q is not inside a configured agent workspace; register the workspace with workspace_register", agentPath)
 	}
-	rel := strings.TrimPrefix(strings.TrimPrefix(cleaned, best.Agent), "/")
 	if rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", WorkspaceMapping{}, fmt.Errorf("bundle_root %q escapes the agent workspace", agentPath)
+		return bundleTranslation{}, fmt.Errorf("bundle_root %q escapes the agent workspace", agentPath)
 	}
 	hostRoot := filepath.Join(best.Host, filepath.FromSlash(rel))
 	// The agent controls symlinks below the workspace, and os.Root only confines paths
 	// below its root, so resolve the root itself and require it to stay in the workspace.
 	base, err := filepath.EvalSymlinks(best.Host)
 	if err != nil {
-		return "", WorkspaceMapping{}, fmt.Errorf("resolve agent workspace %q: %w", best.Agent, err)
+		return bundleTranslation{}, fmt.Errorf("resolve agent workspace %q: %w", best.Agent, err)
 	}
 	if best.Registered && !samePathString(base, best.Host) {
-		return "", WorkspaceMapping{}, pinnedWorkspaceError(best, base)
+		return bundleTranslation{}, pinnedWorkspaceError(best, base)
 	}
 	resolved, err := filepath.EvalSymlinks(hostRoot)
 	if err != nil {
-		return "", WorkspaceMapping{}, fmt.Errorf("resolve bundle_root %q: %w", agentPath, err)
+		return bundleTranslation{}, fmt.Errorf("resolve bundle_root %q: %w", agentPath, err)
 	}
 	if !isWithin(base, resolved) {
-		return "", WorkspaceMapping{}, fmt.Errorf("bundle_root %q resolves outside the agent workspace", agentPath)
+		return bundleTranslation{}, fmt.Errorf("bundle_root %q resolves outside the agent workspace", agentPath)
 	}
-	return resolved, best, nil
+	if rel == "" {
+		rel = "."
+	}
+	return bundleTranslation{AgentRoot: cleaned, Mapping: best, Rel: rel, HostRoot: resolved}, nil
 }
 
 // CreateSnapshot copies hostRoot into a new directory below stagingRoot. Files are
@@ -403,13 +421,13 @@ func rewriteBundleArg(arg string, snapshot Snapshot) string {
 		prefix += "@"
 		value = value[1:]
 	}
-	if !strings.HasPrefix(value, "/") {
+	cleaned, ok := parseAgentPath(value)
+	if !ok {
 		return arg
 	}
-	cleaned := path.Clean(value)
-	if cleaned != snapshot.AgentRoot && !strings.HasPrefix(cleaned, snapshot.AgentRoot+"/") {
+	rel, inside := agentPathRel(cleaned, snapshot.AgentRoot)
+	if !inside {
 		return arg
 	}
-	rel := strings.TrimPrefix(strings.TrimPrefix(cleaned, snapshot.AgentRoot), "/")
 	return prefix + filepath.Join(snapshot.Dir, filepath.FromSlash(rel))
 }

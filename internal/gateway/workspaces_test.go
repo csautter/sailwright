@@ -257,7 +257,7 @@ func TestRegisteredWorkspaceIsPinnedAgainstSymlinkSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 	registered := WorkspaceMapping{Agent: "/workspaces/sub", Host: sub, Registered: true}
-	if _, _, err := TranslateAgentPath("/workspaces/sub", []WorkspaceMapping{registered}); err != nil {
+	if _, _, err := translateAgentPath("/workspaces/sub", []WorkspaceMapping{registered}); err != nil {
 		t.Fatalf("real directory: %v", err)
 	}
 	realSnapshot, err := CreateConfinedSnapshot("/workspaces/sub", registered, ".", sub, filepath.Join(t.TempDir(), "stage"), defaultLimits())
@@ -267,7 +267,7 @@ func TestRegisteredWorkspaceIsPinnedAgainstSymlinkSwap(t *testing.T) {
 	t.Cleanup(func() { _ = RemoveSnapshot(realSnapshot.Dir) })
 
 	swapForSymlink(t, sub, secret)
-	if _, _, err := TranslateAgentPath("/workspaces/sub", []WorkspaceMapping{registered}); err == nil || !strings.Contains(err.Error(), "must stay a real directory") {
+	if _, _, err := translateAgentPath("/workspaces/sub", []WorkspaceMapping{registered}); err == nil || !strings.Contains(err.Error(), "must stay a real directory") {
 		t.Fatalf("translate after swap: %v", err)
 	}
 	if _, err := CreateConfinedSnapshot("/workspaces/sub", registered, ".", sub, filepath.Join(t.TempDir(), "stage"), defaultLimits()); err == nil || !strings.Contains(err.Error(), "must stay a real directory") {
@@ -415,11 +415,37 @@ func TestQuoteShellArg(t *testing.T) {
 		{"/home/me/it's", false, `'/home/me/it'\''s'`},
 		{"", false, "''"},
 		{`C:\Users\me\roles`, true, `C:\Users\me\roles`},
-		{`C:\Users\John Doe\roles`, true, `"C:\Users\John Doe\roles"`},
+		{`C:\Users\John Doe\roles`, true, `'C:\Users\John Doe\roles'`},
+		{`C:\Users\me\$(calc)`, true, `'C:\Users\me\$(calc)'`},
+		{"C:\\Users\\me\\a`b", true, "'C:\\Users\\me\\a`b'"},
+		{`C:\Users\me\it's`, true, `'C:\Users\me\it''s'`},
+		{"C:\\Users\\me\\it\u2019s", true, "'C:\\Users\\me\\it\u2019\u2019s'"},
+		{`C:\Users\me\@roles`, true, `'C:\Users\me\@roles'`},
+		{"", true, "''"},
+		// Typographic double quotes, non-ASCII spaces and dashes are PowerShell syntax.
+		{"C:\\Users\\me\\a\u201cb", true, "'C:\\Users\\me\\a\u201cb'"},
+		{"C:\\Users\\me\\a\u00a0b", true, "'C:\\Users\\me\\a\u00a0b'"},
+		{"C:\\Users\\me\\a\u3000b", true, "'C:\\Users\\me\\a\u3000b'"},
+		{"\u2013x", true, "'\u2013x'"},
+		{"-x", true, "'-x'"},
+		{`C:\Users\Rôles`, true, `'C:\Users\Rôles'`},
+		{`C:\work\my_roles-1.2`, true, `'C:\work\my_roles-1.2'`},
+		{`C:\work\roles_1.2`, true, `C:\work\roles_1.2`},
 	}
 	for _, c := range cases {
 		if got := quoteShellArg(c.arg, c.windows); got != c.want {
 			t.Errorf("quoteShellArg(%q, %v) = %s, want %s", c.arg, c.windows, got, c.want)
+		}
+	}
+}
+
+func TestPasteableOperatorCommand(t *testing.T) {
+	if !pasteable(true, `/workspaces/roles`, `C:\work\roles`) || !pasteable(false, `/work/a"b`) {
+		t.Fatal("plain arguments must be pasteable")
+	}
+	for _, arg := range []string{`/workspaces/a"b`, "/workspaces/a\u201cb"} {
+		if pasteable(true, `C:\work`, arg) {
+			t.Errorf("%q must not be offered as a Windows command", arg)
 		}
 	}
 }

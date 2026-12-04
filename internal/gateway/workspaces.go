@@ -161,6 +161,9 @@ func cleanAgentPath(agentPath string) string {
 	if agentPath == "" {
 		return ""
 	}
+	if cleaned, ok := parseAgentPath(agentPath); ok {
+		return cleaned
+	}
 	return path.Clean(agentPath)
 }
 
@@ -219,7 +222,7 @@ func RemoveRegisteredWorkspace(cfg Config, agentPath string) (bool, error) {
 	kept := registered[:0]
 	removed := false
 	for _, workspace := range registered {
-		if workspace.Agent == agentPath {
+		if sameAgentPath(workspace.Agent, agentPath) {
 			removed = true
 			continue
 		}
@@ -308,12 +311,12 @@ func VerifyWorkspaceProbe(hostDir string, token string) error {
 
 func findWorkspace(agentPath string, static []WorkspaceMapping, registered []RegisteredWorkspace) (WorkspaceMapping, string, bool) {
 	for _, mapping := range static {
-		if mapping.Agent == agentPath {
+		if sameAgentPath(mapping.Agent, agentPath) {
 			return mapping, workspaceSourceYAML, true
 		}
 	}
 	for _, workspace := range registered {
-		if workspace.Agent == agentPath {
+		if sameAgentPath(workspace.Agent, agentPath) {
 			return WorkspaceMapping{Agent: workspace.Agent, Host: workspace.Host, Registered: true}, workspaceSourceFile, true
 		}
 	}
@@ -426,23 +429,23 @@ func (r *workspaceRegistry) add(mapping WorkspaceMapping, approvalID string, app
 func (r *workspaceRegistry) beginRequest(agentPath, id string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if existing, ok := r.pending[agentPath]; ok {
+	if existing, ok := r.pending[agentPathKey(agentPath)]; ok {
 		return existing, false
 	}
-	r.pending[agentPath] = id
+	r.pending[agentPathKey(agentPath)] = id
 	return id, true
 }
 
 func (r *workspaceRegistry) endRequest(agentPath string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.pending, agentPath)
+	delete(r.pending, agentPathKey(agentPath))
 }
 
 // ---- MCP tool ----
 
 type workspaceRegisterInput struct {
-	AgentPath  string `json:"agent_path" jsonschema:"absolute directory as you see it, e.g. /workspaces/my-roles (usually your bind-mounted workspace)"`
+	AgentPath  string `json:"agent_path" jsonschema:"absolute directory as you see it, e.g. /workspaces/my-roles (usually your bind-mounted workspace); an agent running natively on a Windows host uses its drive path, e.g. C:\\Users\\me\\Projects\\my-roles"`
 	HostPath   string `json:"host_path" jsonschema:"absolute host directory backing agent_path, e.g. C:\\Users\\me\\Projects\\my-roles; ask the user if you do not know it"`
 	ProbeToken string `json:"probe_token" jsonschema:"32+ random lowercase hex characters you wrote into <agent_path>/.sailwright-gateway-probe before the call"`
 	Reason     string `json:"reason,omitempty" jsonschema:"why this is needed; shown to the human approver"`
@@ -480,7 +483,10 @@ func (g *Gateway) toolWorkspaceRegister(_ context.Context, _ *mcp.CallToolReques
 		return nil, WorkspaceRegisterOutput{}, err
 	}
 	if !g.approver.Enabled() {
-		return nil, WorkspaceRegisterOutput{}, fmt.Errorf("registering workspace %s needs host approval, but the gateway has no approval console; ask the operator to run `%s` or to add it to agent_workspaces in gateway.yaml", resolved.Agent, operatorCommand("workspace", "add", resolved.Agent, resolved.Host))
+		if !pasteable(runtime.GOOS == "windows", resolved.Agent, resolved.Host) {
+			return nil, WorkspaceRegisterOutput{}, fmt.Errorf("registering workspace %s needs host approval, but the gateway has no approval console; ask the operator to add it to agent_workspaces in gateway.yaml", resolved.Agent)
+		}
+		return nil, WorkspaceRegisterOutput{}, fmt.Errorf("registering workspace %s needs host approval, but the gateway has no approval console; ask the operator to run `%s` in %s or to add it to agent_workspaces in gateway.yaml", resolved.Agent, operatorCommand("workspace", "add", resolved.Agent, resolved.Host), operatorShell())
 	}
 	id, err := newJobID()
 	if err != nil {
@@ -533,9 +539,8 @@ func (g *Gateway) toolWorkspaceRegister(_ context.Context, _ *mcp.CallToolReques
 }
 
 // operatorCommand renders a sailwright-gateway command line the operator can paste
-// into a shell. Arguments with spaces or shell metacharacters are quoted: double
-// quotes on Windows (cmd and PowerShell; Windows paths cannot contain them), single
-// quotes elsewhere.
+// into a shell: PowerShell on Windows, a POSIX shell elsewhere (see operatorShell).
+// Arguments that are not plain are quoted literally.
 func operatorCommand(args ...string) string {
 	parts := []string{"sailwright-gateway"}
 	for _, arg := range args {
@@ -544,16 +549,60 @@ func operatorCommand(args ...string) string {
 	return strings.Join(parts, " ")
 }
 
-func quoteShellArg(arg string, windows bool) string {
-	special := " \t\"'$`;&|<>()*?[]{}!#~"
+// pasteable reports whether operatorCommand renders args so that the shell passes
+// them unchanged to sailwright-gateway. Windows PowerShell 5.1 drops or splits at
+// a double quote inside a native argument, so such arguments are not offered as
+// a command to paste.
+func pasteable(windows bool, args ...string) bool {
 	if !windows {
-		special += "\\"
+		return true
 	}
-	if arg != "" && !strings.ContainsAny(arg, special) {
-		return arg
+	for _, arg := range args {
+		if strings.ContainsAny(arg, "\"“”„‟") {
+			return false
+		}
 	}
+	return true
+}
+
+// operatorShell names the shell that operatorCommand quotes for.
+func operatorShell() string {
+	if runtime.GOOS == "windows" {
+		return "PowerShell"
+	}
+	return "a shell"
+}
+
+// plainWindowsArg reports whether PowerShell reads arg unquoted as itself: ASCII
+// letters, digits and a few path characters, not starting with a dash. Anything
+// else, including Unicode quotes, dashes and spaces that PowerShell treats as
+// syntax, is quoted.
+func plainWindowsArg(arg string) bool {
+	if arg == "" || strings.HasPrefix(arg, "-") {
+		return false
+	}
+	for _, r := range arg {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(`\/:._+=`, r)) {
+			return false
+		}
+	}
+	return true
+}
+
+func quoteShellArg(arg string, windows bool) string {
 	if windows {
-		return `"` + strings.ReplaceAll(arg, `"`, `\"`) + `"`
+		if plainWindowsArg(arg) {
+			return arg
+		}
+		// PowerShell single quotes are literal: no $ or backtick expansion; each
+		// single-quote character inside, ASCII or typographic, is doubled.
+		for _, quote := range []string{"'", "‘", "’", "‚", "‛"} {
+			arg = strings.ReplaceAll(arg, quote, quote+quote)
+		}
+		return "'" + arg + "'"
+	}
+	if arg != "" && !strings.ContainsAny(arg, " \t\"'$`;&|<>()*?[]{}!#~\\") {
+		return arg
 	}
 	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 }

@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"path"
 	"sort"
 	"strings"
 )
@@ -118,8 +117,12 @@ func insideAgentRoot(arg string, root string) bool {
 	if eq := strings.Index(value, "="); eq >= 0 && strings.HasPrefix(value, "-") {
 		value = value[eq+1:]
 	}
-	value = path.Clean(strings.TrimPrefix(value, "@"))
-	return value == root || strings.HasPrefix(value, root+"/")
+	cleaned, ok := parseAgentPath(strings.TrimPrefix(value, "@"))
+	if !ok {
+		return false
+	}
+	_, inside := agentPathRel(cleaned, root)
+	return inside
 }
 
 func looksLikeAbsolutePath(arg string) bool {

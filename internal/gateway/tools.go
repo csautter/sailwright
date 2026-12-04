@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
 	"runtime"
 	"strings"
 	"time"
@@ -424,19 +423,16 @@ func (g *Gateway) toolRunCLI(ctx context.Context, req *mcp.CallToolRequest, in r
 	var snapshot *Snapshot
 	bundleRoot := ""
 	if in.BundleRoot != "" {
-		hostRoot, mapping, err := TranslateAgentPath(in.BundleRoot, g.workspaces.All())
+		translated, err := translateBundleRoot(in.BundleRoot, g.workspaces.All())
 		if err != nil {
 			return nil, JobView{}, err
 		}
-		// Canonicalize once so snapshot, path rewrite and risk assessment agree.
-		bundleRoot = path.Clean(in.BundleRoot)
-		// TranslateAgentPath vetted the path for the approval prompt; the snapshot
-		// re-opens it through the workspace root so a later swap cannot escape.
-		rel := strings.TrimPrefix(strings.TrimPrefix(bundleRoot, mapping.Agent), "/")
-		if rel == "" {
-			rel = "."
-		}
-		created, err := CreateConfinedSnapshot(bundleRoot, mapping, rel, hostRoot, g.dirs.Staging, SnapshotLimits{MaxBytes: g.cfg.SnapshotMaxBytes, MaxFiles: g.cfg.SnapshotMaxFiles})
+		// The cleaned root is used once, so snapshot, path rewrite and risk
+		// assessment agree. The translation vetted the path for the approval prompt;
+		// the snapshot re-opens it through the workspace root so a later swap cannot
+		// escape.
+		bundleRoot = translated.AgentRoot
+		created, err := CreateConfinedSnapshot(bundleRoot, translated.Mapping, translated.Rel, translated.HostRoot, g.dirs.Staging, SnapshotLimits{MaxBytes: g.cfg.SnapshotMaxBytes, MaxFiles: g.cfg.SnapshotMaxFiles})
 		if err != nil {
 			return nil, JobView{}, fmt.Errorf("snapshot bundle_root: %w", err)
 		}
