@@ -89,36 +89,69 @@ Describe 'run ownership' {
         Test-RtCommandLineNames 'packer.exe build C:\rt\run1b\tmp' @('C:\rt\run1') | Should -BeFalse
         Test-RtCommandLineNames $null @('C:\rt\run1') | Should -BeFalse
     }
-    It 'selects only VMs whose files all lie in the run directories' {
+    It 'selects only new VMs whose files all lie in the run directory' {
+        $start = [datetime]'2026-12-04T10:00:00'
         $vms = @(
-            [pscustomobject]@{ Id = 1; Name = 'ours'; Paths = @('C:\rt\run1\tmp\hyperv1', 'C:\appdata\disk.vhdx') }
-            [pscustomobject]@{ Id = 2; Name = 'mixed'; Paths = @('C:\rt\run1\tmp\hyperv2', 'D:\vms\disk.vhdx') }
-            [pscustomobject]@{ Id = 3; Name = 'operator'; Paths = @('C:\ProgramData\Microsoft\Windows\Hyper-V') }
-            [pscustomobject]@{ Id = 4; Name = 'nopaths'; Paths = @($null, '') }
+            [pscustomobject]@{ Id = 'A1'; Name = 'ours'; CreationTime = $start.AddHours(1); Paths = @('C:\rt\run1\tmp\hyperv1', 'C:\rt\run1\tmp\disk.vhdx') }
+            [pscustomobject]@{ Id = 'A2'; Name = 'mixed'; CreationTime = $start.AddHours(1); Paths = @('C:\rt\run1\tmp\hyperv2', 'D:\vms\disk.vhdx') }
+            [pscustomobject]@{ Id = 'A3'; Name = 'operator'; CreationTime = $start.AddHours(1); Paths = @('C:\ProgramData\Microsoft\Windows\Hyper-V') }
+            [pscustomobject]@{ Id = 'A4'; Name = 'nopaths'; CreationTime = $start.AddHours(1); Paths = @($null, '') }
+            [pscustomobject]@{ Id = 'A5'; Name = 'older'; CreationTime = $start.AddHours(-1); Paths = @('C:\rt\run1\tmp\hyperv5') }
+            [pscustomobject]@{ Id = 'A6'; Name = 'before'; CreationTime = $start.AddHours(1); Paths = @('C:\rt\run1\tmp\hyperv6') }
         )
-        $picked = @(Select-RtRunVMs $vms @('C:\rt\run1', 'C:\appdata'))
-        $picked.Count | Should -Be 1
-        $picked[0].Name | Should -Be 'ours'
+        $picked = @(Select-RtRunVMs $vms @('C:\rt\run1') $start @('a6'))
+        ($picked | ForEach-Object Name) -join ',' | Should -Be 'ours'
+    }
+    It 'selects no VM without an inventory from before the run' {
+        $vm = [pscustomobject]@{ Id = 'A1'; Name = 'ours'; CreationTime = [datetime]'2026-12-05'; Paths = @('C:\rt\run1\tmp\hyperv1') }
+        @(Select-RtRunVMs @($vm) @('C:\rt\run1') ([datetime]'2026-12-04') $null).Count | Should -Be 0
+    }
+    It 'selects only processes started after the run that name it' {
+        $start = [datetime]'2026-12-04T10:00:00'
+        $procs = @(
+            [pscustomobject]@{ ProcessId = 1; Name = 'packer.exe'; CommandLine = 'packer build C:\rt\run1\x'; CreationDate = $start.AddMinutes(5) }
+            [pscustomobject]@{ ProcessId = 2; Name = 'packer.exe'; CommandLine = 'packer build C:\rt\run1\x'; CreationDate = $start.AddMinutes(-5) }
+            [pscustomobject]@{ ProcessId = 3; Name = 'ruby.exe'; CommandLine = 'ruby vagrant up'; CreationDate = $start.AddMinutes(5) }
+            [pscustomobject]@{ ProcessId = 4; Name = 'vagrant.exe'; CommandLine = 'vagrant up C:\rt\run1'; CreationDate = $null }
+        )
+        (@(Select-RtRunProcesses $procs @('C:\rt\run1') $start) | ForEach-Object ProcessId) -join ',' | Should -Be '1'
+    }
+    It 'names the VMs that still use the run TEMP' {
+        $vms = @(
+            [pscustomobject]@{ Name = 'uses'; Paths = @('D:\vms\a.vmcx', 'C:\rt\run1\tmp\d.vhdx') }
+            [pscustomobject]@{ Name = 'free'; Paths = @('D:\vms\b.vmcx') }
+        )
+        (@(Get-RtTempReferences $vms 'C:\rt\run1\tmp') | ForEach-Object Name) -join ',' | Should -Be 'uses'
     }
 }
 
 Describe 'Select-RtPhaseSummaries' {
     BeforeAll {
-        function New-Summary([string]$Run, [string]$Phase) {
+        function New-Summary([string]$Run, [string]$Phase, [string]$Provenance = 'product p1, target t') {
             New-Item -ItemType Directory -Force -Path "$TestDrive\$Run\$Phase" | Out-Null
-            Set-Content -Path "$TestDrive\$Run\$Phase\summary.md" -Value "# Phase $Phase"
+            $lines = @("# Phase $Phase", '')
+            if ($Provenance) { $lines += "- provenance: $Provenance" }
+            Set-Content -Path "$TestDrive\$Run\$Phase\summary.md" -Value $lines
         }
         New-Summary a preflight; New-Summary a kit; New-Summary a gateway
         New-Summary b gateway
         New-Item -ItemType Directory -Force -Path "$TestDrive\b\appdata" | Out-Null
         New-Summary c gateway; New-Summary c cleanup
+        New-Summary d gateway 'product p2, target t'
+        New-Summary e kit ''
     }
-    It 'keeps the last run of each phase and marks earlier ones as superseded' {
-        $entries = @(Select-RtPhaseSummaries @("$TestDrive\a", "$TestDrive\b", "$TestDrive\c"))
-        $current = @($entries | Where-Object { -not $_.Superseded })
+    It 'keeps the last matching run of each phase and marks earlier ones as superseded' {
+        $entries = @(Select-RtPhaseSummaries @("$TestDrive\a", "$TestDrive\b", "$TestDrive\c", "$TestDrive\d", "$TestDrive\e") 'product p1, target t')
+        $current = @($entries | Where-Object { $_.Counted -and -not $_.Superseded })
         ($current | ForEach-Object { "$($_.Phase)@$(Split-Path -Leaf $_.RunDir)" } | Sort-Object) -join ',' |
             Should -Be 'cleanup@c,gateway@c,kit@a,preflight@a'
         @($entries | Where-Object { $_.Superseded -and $_.Phase -eq 'gateway' }).Count | Should -Be 2
         @($entries | Where-Object Phase -eq 'appdata').Count | Should -Be 0
+    }
+    It 'does not count summaries of another product or without provenance' {
+        $entries = @(Select-RtPhaseSummaries @("$TestDrive\c", "$TestDrive\d", "$TestDrive\e") 'product p1, target t')
+        (@($entries | Where-Object { -not $_.Counted }) | ForEach-Object { "$($_.Phase)@$(Split-Path -Leaf $_.RunDir)=$($_.Provenance)" } | Sort-Object) -join ',' |
+            Should -Be 'gateway@d=product p2, target t,kit@e='
+        @($entries | Where-Object { $_.Phase -eq 'gateway' -and $_.Superseded }).Count | Should -Be 0
     }
 }

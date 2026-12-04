@@ -153,24 +153,33 @@ Each phase writes `test/release/out/<host>-<date>/<phase>/`:
   built the target, so a rerun in a fresh run directory needs no copied path.
 - The kit points `TEMP` and `TMP` of the CLI, the E2E runner and the gateway into
   `<run dir>\tmp`, where Packer and Vagrant put Hyper-V scratch VMs and disks.
-  `cleanup` reports Packer, Vagrant and Ruby processes whose command line names
-  the run's directories (CL-04), Hyper-V VMs whose files all lie in them (CL-05,
-  elevated shell) and VM disks in the run's `tmp` (CL-06). With
-  `RT_CLEANUP_APPLY=1` it stops those processes, turns off and removes those VMs
-  by id, and deletes `tmp` once no VM of the run is left. It never touches VMs,
-  processes or files outside the run's directories; with `RT_APPDATA=reuse` the
-  reused app data counts as the run's.
+  In an elevated shell, `build`, `vm` and `gateway` record the Hyper-V VMs that
+  exist before the run creates any (`vm-inventory-before.json`). `cleanup` runs
+  first in its phase and reports what the run left: Packer, Vagrant and Ruby
+  processes started after the run directory was created whose command line names
+  it (CL-04), Hyper-V VMs created later and missing from the inventory whose files
+  all lie in the run directory (CL-05, elevated shell), and VM disks in the run's
+  `tmp` (CL-06). With `RT_CLEANUP_APPLY=1` it stops those processes, turns off and
+  removes those VMs by id, and deletes `tmp` once a complete Hyper-V inventory
+  shows that no VM uses it. A VM in the run directory without a recorded inventory
+  is reported for removal by hand. The default app data and an app data outside the
+  run directory (also with `RT_APPDATA=reuse`) are shared and never cleaned.
+  `RT_CLEANUP_SOURCE=<run dir>` cleans the leftovers of an earlier run directory
+  and writes the results into the current one.
 - PRE-11b reports a registered Hyper-V Vagrant box without its VM apart from
   PRE-11 (elevated shell).
 - `report` with `RT_REPORT_RUNS=run-c;run-d` (`;`-separated, oldest first, names
   next to `RT_RUN_DIR` or absolute paths) writes one `report.md` into `RT_RUN_DIR`:
   the last run of each phase counts, earlier runs are listed as superseded, and
-  the current run comes last.
+  the current run comes last. Every summary records its provenance (product tree
+  of the checkout, without `test/` and `docs/`, and `RT_TARGET`); summaries of
+  another provenance, or from an older kit, are listed as not counted.
 - For the manual approval checks (GW-30), `gateway-manual.ps1` starts a gateway
   from `dist\` in the foreground with a new state directory outside the checkout,
   pins the binary, warns about another `sailwright-gateway` on `PATH` and prints
   the client settings. `-Legacy` prepares a legacy isolated state directory.
-  The helper functions have offline Pester tests in `tests/rt.Tests.ps1`.
+  The helper functions have offline Pester tests in `tests/rt.Tests.ps1`, run by
+  the `Test Windows Release Kit` workflow under PowerShell 5.1 and 7.
 
 Guest passwords are redacted before anything is written, and checks refuse
 commands with `--show-password`. Check IDs match the release test plans.

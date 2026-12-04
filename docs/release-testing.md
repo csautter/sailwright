@@ -219,7 +219,9 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
 - A cancelled Hyper-V build, directly or through the gateway, can leave the build
   VM, its disk and Packer processes behind. The Windows kit points `TEMP` into the
   run directory, so these leftovers belong to the run: `cleanup` reports them
-  (CL-04 to CL-06), and `RT_CLEANUP_APPLY=1` removes them and nothing else.
+  (CL-04 to CL-06), and `RT_CLEANUP_APPLY=1` removes them and nothing else. VMs
+  count only when the run recorded the VMs that existed before it (elevated
+  `build`, `vm` or `gateway`); `RT_CLEANUP_SOURCE` cleans an earlier run directory.
 - To use the MCP tools against a gateway that you start by hand, use
   `test\release\gateway-manual.ps1`: it runs the gateway from `dist\`, warns about
   an older `go install` copy on `PATH` and prints `SAILWRIGHT_GATEWAY_DIR` and the
@@ -227,7 +229,8 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
   legacy `isolated` gateway needs `<data dir>\app` to exist before it starts
   (`-Legacy`).
 - `report` with `RT_REPORT_RUNS` combines the phases of several run directories,
-  for example after a gateway rerun.
+  for example after a gateway rerun. Only summaries of the same product tree and
+  target count.
 - On a Windows host, `workspace_register` also takes a drive path (`C:\work\x`) as
   agent path, for agents that run natively; check both forms in GW-W1.
 - Check for elevation with `[Security.Principal.WindowsBuiltInRole]::Administrator`,

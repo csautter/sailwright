@@ -38,9 +38,11 @@ $State = Join-Path $StateDir 'state'
 if (Test-Path -LiteralPath $State) { Write-Host "note: reusing $State; earlier ownership records and grants still apply" }
 New-Item -ItemType Directory -Force -Path $State, $Agent | Out-Null
 $config = Join-Path $State 'gateway.yaml'
-$yaml = "agent_dir: $($Agent -replace '\\', '/')`nlisten: 127.0.0.1:$Port"
+# Quoted YAML scalars in UTF-8 without BOM keep any directory name intact.
+$quote = { param([string]$v) "'" + $v.Replace("'", "''") + "'" }
+$yaml = "agent_dir: $(& $quote $Agent)`nlisten: $(& $quote "127.0.0.1:$Port")`n"
 if ($Legacy) { New-Item -ItemType Directory -Force -Path (Join-Path $State 'data\app') | Out-Null } else { $yaml = "state_isolation: shared`n$yaml" }
-Set-Content -LiteralPath $config -Encoding ASCII -Value $yaml
+[IO.File]::WriteAllText($config, $yaml, (New-Object Text.UTF8Encoding $false))
 
 # An older `go install` copy earlier on PATH answers the ProxyCommand of the
 # tunnel and may lack `vm tunnel`; the kit's own binaries go first.

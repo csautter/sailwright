@@ -280,30 +280,65 @@ function Test-RtCommandLineNames([string]$CommandLine, [string[]]$Roots) {
     $false
 }
 
-# Select-RtRunVMs returns the VMs whose configuration, checkpoint or disk paths
-# all lie inside Roots, so only VMs that a run created in its own directories are
-# picked. VMs are objects with Id, Name, Paths (string[]).
-function Select-RtRunVMs($VMs, [string[]]$Roots) {
+# Select-RtRunVMs returns the VMs that a run demonstrably created: every
+# configuration, checkpoint and disk path lies inside Roots, the VM was created
+# after the run started (Since), and its id is not in the inventory the run
+# recorded before it created VMs (Before). Without such an inventory nothing is
+# selected. VMs are objects with Id, Name, CreationTime, Paths (string[]).
+function Select-RtRunVMs($VMs, [string[]]$Roots, [datetime]$Since, $Before) {
+    if ($null -eq $Before) { return }
+    $known = @($Before | ForEach-Object { ([string]$_).ToLowerInvariant() })
     foreach ($vm in @($VMs)) {
         $paths = @($vm.Paths | Where-Object { $_ })
-        if (-not $paths.Count) { continue }
+        if (-not $paths.Count -or $vm.CreationTime -lt $Since) { continue }
+        if ($known -contains ([string]$vm.Id).ToLowerInvariant()) { continue }
         if (@($paths | Where-Object { -not (Test-RtPathUnder $_ $Roots) }).Count -eq 0) { $vm }
     }
 }
 
+# Select-RtRunProcesses returns the processes that a run started: the command line
+# names one of Roots and the process started after the run (Since). Processes are
+# objects with ProcessId, Name, CommandLine, CreationDate.
+function Select-RtRunProcesses($Processes, [string[]]$Roots, [datetime]$Since) {
+    foreach ($p in @($Processes)) {
+        if ($p.CreationDate -and $p.CreationDate -ge $Since -and (Test-RtCommandLineNames $p.CommandLine $Roots)) { $p }
+    }
+}
+
+# Get-RtTempReferences returns the VMs that still use a file below Dir, so the
+# directory must stay.
+function Get-RtTempReferences($VMs, [string]$Dir) {
+    foreach ($vm in @($VMs)) {
+        if (@($vm.Paths | Where-Object { Test-RtPathUnder $_ @($Dir) }).Count) { $vm }
+    }
+}
+
+# Get-RtSummaryProvenance reads the provenance line of a phase summary ('' when the
+# summary predates it).
+function Get-RtSummaryProvenance([string]$Summary) {
+    $line = @(Get-Content -LiteralPath $Summary -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -like '- provenance: *' }) | Select-Object -First 1
+    if ($line) { $line.Substring('- provenance: '.Length).Trim() } else { '' }
+}
+
 # Select-RtPhaseSummaries picks, for each phase, the summary of the last run
-# directory in RunDirs that has one. Earlier summaries of the same phase are
-# returned with Superseded = true, so a report can name them.
-function Select-RtPhaseSummaries([string[]]$RunDirs) {
+# directory in RunDirs that has one with the expected Provenance (product tree
+# and target). Earlier matching summaries of the phase are returned with
+# Superseded = true; summaries of another product or target, or without
+# provenance, are returned with Counted = false and never supersede.
+function Select-RtPhaseSummaries([string[]]$RunDirs, [string]$Provenance) {
     $latest = [ordered]@{}
     $all = New-Object System.Collections.Generic.List[object]
     foreach ($run in $RunDirs) {
         foreach ($dir in @(Get-ChildItem -Directory -LiteralPath $run -ErrorAction SilentlyContinue | Sort-Object Name)) {
             $summary = Join-Path $dir.FullName 'summary.md'
             if (-not (Test-Path -LiteralPath $summary)) { continue }
-            $entry = [pscustomobject]@{ Phase = $dir.Name; RunDir = $run; Summary = $summary; Results = (Join-Path $dir.FullName 'results.tsv'); Superseded = $false }
-            if ($latest.Contains($dir.Name)) { $latest[$dir.Name].Superseded = $true }
-            $latest[$dir.Name] = $entry
+            $found = Get-RtSummaryProvenance $summary
+            $entry = [pscustomobject]@{ Phase = $dir.Name; RunDir = $run; Summary = $summary; Results = (Join-Path $dir.FullName 'results.tsv')
+                Provenance = $found; Counted = ($found -and $found -eq $Provenance); Superseded = $false }
+            if ($entry.Counted) {
+                if ($latest.Contains($dir.Name)) { $latest[$dir.Name].Superseded = $true }
+                $latest[$dir.Name] = $entry
+            }
             $all.Add($entry)
         }
     }
@@ -316,7 +351,8 @@ function Complete-RtPhase {
     $pass = & $count PASS; $fail = & $count FAIL; $skip = & $count SKIP; $manual = & $count MANUAL
     $lines = @("# Phase $script:RtPhase on $(Get-RtHost)", '',
         "- finished: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'), duration $([int]((Get-Date) - $script:RtStarted).TotalSeconds)s",
-        "- result: $pass passed, $fail failed, $skip skipped, $manual manual", '',
+        "- result: $pass passed, $fail failed, $skip skipped, $manual manual",
+        "- provenance: $(if ($script:RtProvenance) { & $script:RtProvenance } else { 'unknown' })", '',
         '| ID | Status | s | Check | Detail |', '| --- | --- | --- | --- | --- |')
     foreach ($row in $rows) { $lines += ('| ' + (($row | ForEach-Object { $_ -replace '\|', '\|' }) -join ' | ') + ' |') }
     $manualFile = Join-Path $script:RtPhaseDir 'manual.txt'

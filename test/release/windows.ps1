@@ -55,12 +55,31 @@ function Get-AppDataEnv {
     if ($AppData -ne 'default') { $envs['DEV_ALCHEMY_APP_DATA_DIR'] = $AppData }
     $envs
 }
-function Get-AppDataRoot { if ($AppData -eq 'default') { Join-Path $env:LOCALAPPDATA 'dev-alchemy' } else { $AppData } }
+# Get-AppDataRoot is the app data directory the CLI uses in the phases. With
+# RT_APPDATA=default the CLI keeps an inherited DEV_ALCHEMY_APP_DATA_DIR.
+function Get-AppDataRoot {
+    if ($AppData -ne 'default') { return $AppData }
+    if ($env:DEV_ALCHEMY_APP_DATA_DIR) { return $env:DEV_ALCHEMY_APP_DATA_DIR }
+    Join-Path $env:LOCALAPPDATA 'dev-alchemy'
+}
+
+# The provenance of every phase summary: the product tree of the checkout (all of
+# HEAD except test/ and docs/, which may differ from the candidate) and the target.
+# The report combines only summaries with the same provenance.
+$ProductTree = ''
+$tree = @(& git -C $Repo ls-tree HEAD 2>$null | Where-Object { $_ -notmatch "`t(test|docs)$" })
+if ($tree.Count) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $ProductTree = (-join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($tree -join "`n")) | ForEach-Object { $_.ToString('x2') })).Substring(0, 16)
+}
+$script:RtProvenance = { "product $ProductTree, target $Target" }
 
 # Test-TargetBuilt tells whether the app data dir AppDir holds a usable build
-# artifact of the target (complete, or unverified from an older version).
+# artifact of the target (complete, or unverified from an older version). 'default'
+# probes with the phases' own environment.
 function Test-TargetBuilt([string]$AppDir) {
-    $result = Invoke-RtProcess -File $Bin -Arguments @('build', 'list', '--json') -Env @{ DEV_ALCHEMY_APP_DATA_DIR = $AppDir } -TimeoutSec 600
+    $envs = if ($AppDir -eq 'default') { @{} } else { @{ DEV_ALCHEMY_APP_DATA_DIR = $AppDir } }
+    $result = Invoke-RtProcess -File $Bin -Arguments @('build', 'list', '--json') -Env $envs -TimeoutSec 600
     try {
         foreach ($t in ($result.Stdout | ConvertFrom-Json).targets) {
             if ($t.os -eq $TOs -and ([string]$t.type) -eq $TType -and $t.arch -eq $TArch) { return ([string]$t.fields.build -in @('exists', 'unverified')) }
@@ -95,7 +114,7 @@ if ($AppData -eq 'reuse') {
 # have one.
 function Assert-TargetBuilt([string]$Id) {
     $appDir = Get-AppDataRoot
-    if (Test-TargetBuilt $appDir) { Add-RtPass $Id "build artifact of $Target in the app data" $appDir; return $true }
+    if (Test-TargetBuilt $(if ($AppData -eq 'default') { 'default' } else { $appDir })) { Add-RtPass $Id "build artifact of $Target in the app data" $appDir; return $true }
     $found = @(Find-BuiltAppData)
     $hint = if ($found.Count) { "set RT_APPDATA=reuse or RT_APPDATA=$($found[0])" } else { 'run the build phase first' }
     Add-RtFail $Id "build artifact of $Target in the app data" "none in $appDir; $hint"
@@ -141,6 +160,21 @@ function Test-Elevated {
     ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+# Save-VmInventory records, once per run directory, which Hyper-V VMs existed
+# before the first phase that creates VMs. cleanup removes only VMs created later.
+function Save-VmInventory {
+    $file = Join-Path $RunDir 'vm-inventory-before.json'
+    if (Test-Path -LiteralPath $file) { return }
+    if (-not (Test-Elevated)) { Write-RtNote 'not elevated: no VM inventory recorded, cleanup will not remove VMs of this run'; return }
+    try {
+        $ids = @(Get-VM -ErrorAction Stop | ForEach-Object { $_.Id.Guid })
+        ConvertTo-Json -InputObject @{ recorded = (Get-Date).ToString('o'); ids = $ids } | Set-Content -LiteralPath $file -Encoding UTF8
+    } catch { Write-RtNote "Get-VM failed, no VM inventory recorded: $($_.Exception.Message)" }
+}
+
+# ConvertTo-YamlString quotes a value as a single-quoted YAML scalar.
+function ConvertTo-YamlString([string]$Value) { "'" + $Value.Replace("'", "''") + "'" }
+
 # ---------------------------------------------------------------- preflight
 function Invoke-PhasePreflight {
     Initialize-RtPhase preflight
@@ -185,7 +219,7 @@ function Invoke-PhasePreflight {
                     $boxOnly = @(Get-RtBoxOnlyTargets $d $script:BoxList $script:VmNames)
                     $script:BoxOnly += $boxOnly
                     $skip = @($boxOnly | ForEach-Object Target)
-                    -not ($d.targets | Where-Object { $_.fields.state -ne 'missing' -and $skip -notcontains ('{0}/{1}/{2}' -f $_.os, $_.type, $_.arch) })
+                    -not ($d.targets | Where-Object { $_.fields.state -ne 'missing' -and -not ($_.engine -eq 'hyperv' -and -not $_.name -and $skip -contains ('{0}/{1}/{2}' -f $_.os, $_.type, $_.arch)) })
                 }
         }
         $boxes = @($script:BoxOnly | Sort-Object Box -Unique)
@@ -374,6 +408,7 @@ function Invoke-PhaseProvisionLocal {
 function Invoke-PhaseBuild {
     Assert-Bin
     Initialize-RtPhase build
+    Save-VmInventory
     $sampler = Join-Path $script:RtPhaseDir 'logs\BLD-02.samples.log'
     $job = Start-Job -ScriptBlock { while ($true) { Get-Process vmconnect, VirtualBox, packer, vagrant -ErrorAction SilentlyContinue | ForEach-Object { "$(Get-Date -Format HH:mm:ss) $($_.ProcessName) $($_.Id)" } | Add-Content $using:sampler; Start-Sleep 10 } }
     Sw BLD-01 "full headless Hyper-V build of $Target" (@('build') + $TargetArgs + @('--engine', 'hyperv', '--headless')) -TimeoutSec 21600
@@ -399,6 +434,7 @@ function Invoke-PhaseBuild {
 function Invoke-PhaseVm {
     Assert-Bin
     Initialize-RtPhase vm
+    Save-VmInventory
     if (-not (Assert-TargetBuilt VM-00)) { Complete-RtPhase; return }
     Invoke-RtE2E VM-01 'E2E vm-access-cli: identity, info, two create/destroy cycles' 'TestScenarios/vm-access-cli$' (Get-E2EEnv)
     Invoke-RtE2E VM-02 'E2E vm-lifecycle and destroy-idempotent' 'TestScenarios/(vm-lifecycle|destroy-idempotent)$' (Get-E2EEnv)
@@ -473,7 +509,8 @@ function Start-RtGateway([string]$Mode, [string]$Log) {
     $state = Get-RtGatewayState
     $agent = Get-RtGatewayAgent
     New-Item -ItemType Directory -Force -Path $state, $agent | Out-Null
-    Set-Content -Path "$state\gateway.yaml" -Encoding ASCII -Value "state_isolation: shared`nagent_dir: $($agent -replace '\\','/')`nlisten: 127.0.0.1:$GatewayPort"
+    # Quoted YAML scalars in UTF-8 without BOM keep any directory name intact.
+    [IO.File]::WriteAllText("$state\gateway.yaml", "state_isolation: shared`nagent_dir: $(ConvertTo-YamlString $agent)`nlisten: $(ConvertTo-YamlString "127.0.0.1:$GatewayPort")`n", (New-Object Text.UTF8Encoding $false))
     $gwArgs = @('--state-dir', "`"$state`"", 'serve', '--config', "`"$state\gateway.yaml`"", '--binary', "`"$Bin`"")
     # Without a terminal the binary cannot be confirmed interactively, so pin its hash.
     if ($Mode -ne '--bypass-approvals') { $gwArgs += @('--binary-sha256', (Get-FileHash -Algorithm SHA256 -LiteralPath $Bin).Hash.ToLowerInvariant()) }
@@ -523,6 +560,7 @@ function Complete-RtGateway {
 function Invoke-PhaseGateway {
     Assert-Bin
     Initialize-RtPhase gateway
+    Save-VmInventory
     if (-not (Assert-TargetBuilt GW-00)) { Complete-RtPhase; return }
     $state = Get-RtGatewayState
     Remove-Item -Recurse -Force (Get-RtGatewayRoot) -ErrorAction SilentlyContinue
@@ -565,7 +603,8 @@ if (`$opened -lt 1 -or `$opened -ne `$closed.Count -or `$moved -lt 1) { throw 't
             Sw GW-24 'cleanup CLI VM' (@('destroy') + $TargetArgs)
             Stop-RtGateway
         } else { Add-RtFail GW-20 'gateway starts with --no-approvals' "see $log" }
-        $appArg = if ($AppData -ne 'default') { " -AppData '$AppData'" } else { '' }
+        $q = { param($v) "'" + $v.Replace("'", "''") + "'" }
+        $appArg = " -BinDir $(& $q $BinDir) -Port $(& $q $GatewayPort)" + $(if ($AppData -ne 'default') { " -AppData $(& $q $AppData)" } else { '' })
         Add-RtManual GW-30 'approval console: CLI-created VM via MCP vm_info' "In an elevated terminal run 'test\release\gateway-manual.ps1$appArg' (new empty state dir, no bypass, binaries from $BinDir) and set the printed variables in a second terminal. Create the VM with the CLI. Ask the agent to call vm_info for ${Target}: the console shows vm_access_decision with VM_NOT_CREATED_BY_GATEWAY ('was not created by this gateway'); type approve <id>; tunnels work. Destroy/recreate with the CLI (once with list_targets between, once without): the tunnel answers 'VM was recreated outside this gateway' until vm_info is approved again. -Legacy repeats it with a legacy isolated state dir."
     } finally {
         Complete-RtGateway
@@ -578,6 +617,9 @@ if (`$opened -lt 1 -or `$opened -ne `$closed.Count -or `$moved -lt 1) { throw 't
 function Invoke-PhaseCleanup {
     Assert-Bin
     Initialize-RtPhase cleanup
+    # Leftovers first: a stuck Packer or Vagrant process would otherwise hold the VMs
+    # that CL-01 lists.
+    Invoke-RunLeftovers
     foreach ($mode in 'default', 'isolated') {
         $envs = if ($mode -eq 'isolated') { Get-AppDataEnv } else { @{} }
         Invoke-RtCheck -Id "CL-01-$mode" -Desc "no managed VM left ($mode app data)" -File $Bin -Arguments @('destroy', 'list', '--json') -Env $envs `
@@ -585,83 +627,119 @@ function Invoke-PhaseCleanup {
     }
     Invoke-RtScript CL-02 'no kit gateway left' "Get-CimInstance Win32_Process | Where-Object { `$_.CommandLine -like '*$($RunDir -replace "'", "''")*' } | Select-Object ProcessId,CommandLine" -NoMatch @('sailwright-gateway')
     Invoke-RtScript CL-03 'run directory size (delete appdata after reporting)' "'{0:N1} GB' -f ((Get-ChildItem -Recurse -File '$RunDir' -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1GB)" -AnyExit
-    Invoke-RunLeftovers
     Complete-RtPhase
 }
 
-# Get-RunRoots are the directories that only this run writes to: the run directory
-# (with its TEMP) and an app data dir outside it. The default app data is shared
-# with the operator and never counts.
-function Get-RunRoots {
-    $roots = @($RunDir)
-    if ($AppData -ne 'default' -and -not (Test-RtPathUnder $AppData @($RunDir))) { $roots += $AppData }
-    $roots
+# Resolve-CleanupSource is the run directory whose leftovers cleanup looks for:
+# RT_CLEANUP_SOURCE (absolute, or a name next to this run) or this run. The
+# evidence of cleanup is always written to this run.
+function Resolve-CleanupSource {
+    $source = Get-Setting RT_CLEANUP_SOURCE
+    if (-not $source) { return $RunDir }
+    $path = if (Get-RtAbsolutePathProblem RT_CLEANUP_SOURCE $source) { Join-Path (Split-Path -Parent $RunDir) $source } else { $source }
+    if (-not (Test-Path -LiteralPath $path -PathType Container)) { throw "RT_CLEANUP_SOURCE: no run directory $path" }
+    (Resolve-Path -LiteralPath $path).Path
 }
 
-# Invoke-RunLeftovers finds what an aborted build or VM check of this run left:
-# Hyper-V VMs whose files all lie in the run's directories, and Packer, Vagrant or
-# Ruby processes whose command line names them, and VM disks in the run's TEMP. It
-# only reports (CL-04 to CL-06) unless RT_CLEANUP_APPLY=1; then it stops those
-# processes, turns off and removes those VMs by id and, once no VM of the run is
-# left, deletes the run's TEMP. Nothing outside the run's directories is touched;
-# with RT_APPDATA=reuse the reused app data counts as the run's.
-function Invoke-RunLeftovers {
-    $roots = @(Get-RunRoots)
-    $apply = (Get-Setting RT_CLEANUP_APPLY) -eq '1'
-    $procs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'packer%' OR Name = 'vagrant.exe' OR Name = 'ruby.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { Test-RtCommandLineNames $_.CommandLine $roots })
-    if ($procs.Count) {
-        $list = ($procs | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', '
-        if ($apply) {
-            foreach ($p in $procs) { & taskkill.exe /PID $p.ProcessId /T /F 2>$null | Out-Null }
-            Add-RtPass CL-04 'processes of the run stopped' $list
-        } else { Add-RtFail CL-04 'no Packer, Vagrant or Ruby process of the run left' "$list; rerun cleanup with RT_CLEANUP_APPLY=1 to stop them" }
-    } else { Add-RtPass CL-04 'no Packer, Vagrant or Ruby process of the run left' }
+# Get-HyperVInventory lists all Hyper-V VMs with the paths of their files. It
+# throws when the inventory is incomplete.
+function Get-HyperVInventory {
+    @(Get-VM -ErrorAction Stop | ForEach-Object {
+            [pscustomobject]@{ Id = $_.Id.Guid; Name = $_.Name; CreationTime = $_.CreationTime
+                Paths = @($_.ConfigurationLocation, $_.CheckpointFileLocation, $_.SmartPagingFilePath) + @(Get-VMHardDiskDrive -VM $_ -ErrorAction Stop | ForEach-Object Path) }
+        })
+}
 
-    # VMs first: the run's TEMP may hold their disks, so it is deleted only once no VM
-    # of the run is left.
-    $vmsGone = $false
-    $vms = $null
-    if (Test-Elevated) {
-        try {
-            $vms = @(Get-VM -ErrorAction Stop | ForEach-Object {
-                    [pscustomobject]@{ Id = $_.Id; Name = $_.Name
-                        Paths = @($_.ConfigurationLocation, $_.CheckpointFileLocation, $_.SmartPagingFilePath) + @(Get-VMHardDiskDrive -VM $_ -ErrorAction Stop | ForEach-Object Path) }
-                })
-        } catch { Add-RtFail CL-05 'no Hyper-V VM of the run left' "Get-VM failed: $($_.Exception.Message)" }
-    } else { Add-RtSkip CL-05 'no Hyper-V VM of the run left' 'needs an elevated shell for Get-VM' }
-    if ($null -ne $vms) {
-        $ours = @(Select-RtRunVMs $vms $roots)
-        $names = ($ours | ForEach-Object { "$($_.Name) ($($_.Id))" }) -join ', '
-        if (-not $ours.Count) { Add-RtPass CL-05 'no Hyper-V VM of the run left'; $vmsGone = $true }
-        elseif (-not $apply) { Add-RtFail CL-05 'no Hyper-V VM of the run left' "$names; rerun cleanup with RT_CLEANUP_APPLY=1 to remove them" }
+# Invoke-RunLeftovers finds what an aborted build or VM check of the source run
+# (Resolve-CleanupSource) left, and only that. A resource belongs to the run when
+# it is tied to the run directory and is younger than it:
+# - Packer, Vagrant or Ruby processes whose command line names the run directory
+#   and that started after it was created (CL-04);
+# - Hyper-V VMs whose files all lie in the run directory, created after it and
+#   missing from the inventory the run recorded before its first VM phase (CL-05);
+# - VM disks and Hyper-V scratch dirs in the run's TEMP (CL-06).
+# The default or an outside app data is shared and never counts. It only reports
+# unless RT_CLEANUP_APPLY=1; then it stops those processes, turns off and removes
+# those VMs by id and, once no VM at all uses the run's TEMP, deletes it.
+function Invoke-RunLeftovers {
+    $source = Resolve-CleanupSource
+    $roots = @($source)
+    $since = (Get-Item -LiteralPath $source).CreationTime
+    $sourceTemp = Join-Path $source 'tmp'
+    $apply = (Get-Setting RT_CLEANUP_APPLY) -eq '1'
+    if ($source -ne $RunDir) { Write-RtNote "cleanup looks for leftovers of $source (created $since)" }
+
+    $filter = "Name LIKE 'packer%' OR Name = 'vagrant.exe' OR Name = 'ruby.exe'"
+    try {
+        $procs = @(Select-RtRunProcesses @(Get-CimInstance Win32_Process -Filter $filter -ErrorAction Stop) $roots $since)
+        $list = ($procs | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', '
+        if (-not $procs.Count) { Add-RtPass CL-04 'no Packer, Vagrant or Ruby process of the run left' }
+        elseif (-not $apply) { Add-RtFail CL-04 'no Packer, Vagrant or Ruby process of the run left' "$list; rerun cleanup with RT_CLEANUP_APPLY=1 to stop them" }
         else {
             $failed = @()
-            foreach ($vm in $ours) {
-                try {
-                    $live = Get-VM -Id $vm.Id -ErrorAction Stop
-                    if ($live.State -ne 'Off') { Stop-VM -VM $live -TurnOff -Force -ErrorAction Stop }
-                    Remove-VM -VM $live -Force -ErrorAction Stop
-                } catch { $failed += "$($vm.Name) ($($vm.Id)): $($_.Exception.Message)" }
+            foreach ($p in $procs) {
+                $out = & taskkill.exe /PID $p.ProcessId /T /F 2>&1
+                # 128: the process ended on its own in the meantime.
+                if ($LASTEXITCODE -notin 0, 128) { $failed += "$($p.Name) $($p.ProcessId): $out" }
             }
-            if ($failed.Count) { Add-RtFail CL-05 'Hyper-V VMs of the run removed' ($failed -join '; ') }
-            else { Add-RtPass CL-05 'Hyper-V VMs of the run removed' $names; $vmsGone = $true }
+            # A process id is reused; only the same id with the same start time is ours.
+            $left = @(foreach ($p in $procs) {
+                    $now = @(Get-CimInstance Win32_Process -Filter "ProcessId = $($p.ProcessId)" -ErrorAction Stop)
+                    if (@($now | Where-Object { $_.CreationDate -eq $p.CreationDate }).Count) { $p }
+                })
+            if ($left.Count) { $failed += "still running: $(($left | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', ')" }
+            if ($failed.Count) { Add-RtFail CL-04 'processes of the run stopped' ($failed -join '; ') } else { Add-RtPass CL-04 'processes of the run stopped' $list }
         }
+    } catch { Add-RtFail CL-04 'no Packer, Vagrant or Ruby process of the run left' "process query failed: $($_.Exception.Message)" }
+
+    # VMs first: the run's TEMP may hold their disks, so it is deleted only once a
+    # fresh inventory shows that no VM uses it.
+    $tempFree = $false
+    $inventoryFile = Join-Path $source 'vm-inventory-before.json'
+    $before = $null
+    if (Test-Path -LiteralPath $inventoryFile) {
+        try { $before = @((Get-Content -Raw -LiteralPath $inventoryFile | ConvertFrom-Json).ids) } catch { $before = $null }
+    }
+    if (-not (Test-Elevated)) { Add-RtSkip CL-05 'no Hyper-V VM of the run left' 'needs an elevated shell for Get-VM' }
+    else {
+        try {
+            $vms = Get-HyperVInventory
+            $ours = @(Select-RtRunVMs $vms $roots $since $before)
+            $names = ($ours | ForEach-Object { "$($_.Name) ($($_.Id))" }) -join ', '
+            $candidates = @($vms | Where-Object { @($_.Paths | Where-Object { $_ }).Count -and @($_.Paths | Where-Object { $_ -and -not (Test-RtPathUnder $_ $roots) }).Count -eq 0 })
+            if ($null -eq $before -and $candidates.Count) {
+                Add-RtFail CL-05 'no Hyper-V VM of the run left' "$(($candidates | ForEach-Object { "$($_.Name) ($($_.Id))" }) -join ', ') use files in $source, but the run recorded no VM inventory ($inventoryFile), so the kit cannot prove it created them; remove them by hand"
+            } elseif (-not $ours.Count) { Add-RtPass CL-05 'no Hyper-V VM of the run left' }
+            elseif (-not $apply) { Add-RtFail CL-05 'no Hyper-V VM of the run left' "$names; rerun cleanup with RT_CLEANUP_APPLY=1 to remove them" }
+            else {
+                $failed = @()
+                foreach ($vm in $ours) {
+                    try {
+                        $live = Get-VM -Id $vm.Id -ErrorAction Stop
+                        if ($live.State -ne 'Off') { Stop-VM -VM $live -TurnOff -Force -ErrorAction Stop }
+                        Remove-VM -VM $live -Force -ErrorAction Stop
+                    } catch { $failed += "$($vm.Name) ($($vm.Id)): $($_.Exception.Message)" }
+                }
+                if ($failed.Count) { Add-RtFail CL-05 'Hyper-V VMs of the run removed' ($failed -join '; ') } else { Add-RtPass CL-05 'Hyper-V VMs of the run removed' $names }
+            }
+            $users = @(Get-RtTempReferences (Get-HyperVInventory) $sourceTemp)
+            if ($users.Count) { Write-RtNote "VMs still using $($sourceTemp): $(($users | ForEach-Object Name) -join ', ')" } else { $tempFree = $true }
+        } catch { Add-RtFail CL-05 'no Hyper-V VM of the run left' "Hyper-V inventory failed: $($_.Exception.Message)" }
     }
 
     # Disks and Hyper-V scratch directories in the run's TEMP mean an aborted build;
     # other files there (installer logs, Go build files) are harmless.
-    $items = @(Get-ChildItem -Force -LiteralPath $RunTemp -ErrorAction SilentlyContinue)
-    $heavy = @(Get-ChildItem -Recurse -Force -LiteralPath $RunTemp -Include '*.vhd', '*.vhdx', '*.avhdx', '*.vmcx', '*.vmgs' -ErrorAction SilentlyContinue) + @($items | Where-Object { $_.PSIsContainer -and $_.Name -like 'hyperv*' })
+    $items = @(Get-ChildItem -Force -LiteralPath $sourceTemp -ErrorAction SilentlyContinue)
+    $heavy = @(Get-ChildItem -Recurse -Force -LiteralPath $sourceTemp -Include '*.vhd', '*.vhdx', '*.avhdx', '*.vmcx', '*.vmgs' -ErrorAction SilentlyContinue) + @($items | Where-Object { $_.PSIsContainer -and $_.Name -like 'hyperv*' })
     if (-not $items.Count) { Add-RtPass CL-06 'run TEMP has no build leftovers' }
     elseif (-not $apply) {
-        if ($heavy.Count) { Add-RtFail CL-06 'run TEMP has no build leftovers' "$($heavy.Count) VM disks or scratch dirs in $RunTemp; rerun cleanup with RT_CLEANUP_APPLY=1 to delete them" }
-        else { Add-RtPass CL-06 'run TEMP has no build leftovers' "$($items.Count) other entries in $RunTemp" }
-    } elseif (-not $vmsGone) {
-        Add-RtSkip CL-06 'run TEMP removed' "kept $RunTemp until CL-05 confirms that no VM of the run is left"
+        if ($heavy.Count) { Add-RtFail CL-06 'run TEMP has no build leftovers' "$($heavy.Count) VM disks or scratch dirs in $sourceTemp; rerun cleanup with RT_CLEANUP_APPLY=1 to delete them" }
+        else { Add-RtPass CL-06 'run TEMP has no build leftovers' "$($items.Count) other entries in $sourceTemp" }
+    } elseif (-not $tempFree) {
+        Add-RtSkip CL-06 'run TEMP removed' "kept ${sourceTemp}: only a complete elevated Hyper-V inventory without a VM using it allows deleting it"
     } else {
-        Remove-Item -Recurse -Force -LiteralPath $RunTemp -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $RunTemp) { Add-RtFail CL-06 'run TEMP removed' "$RunTemp still exists (a file is in use?)" } else { Add-RtPass CL-06 'run TEMP removed' $RunTemp }
+        Remove-Item -Recurse -Force -LiteralPath $sourceTemp -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $sourceTemp) { Add-RtFail CL-06 'run TEMP removed' "$sourceTemp still exists (a file is in use?)" } else { Add-RtPass CL-06 'run TEMP removed' $sourceTemp }
     }
 }
 
@@ -686,15 +764,24 @@ function Resolve-ReportRuns {
 function Invoke-PhaseReport {
     $report = Join-Path $RunDir 'report.md'
     $runs = @(Resolve-ReportRuns)
-    $entries = @(Select-RtPhaseSummaries $runs)
-    $current = @($entries | Where-Object { -not $_.Superseded } | Sort-Object { $i = [array]::IndexOf($PhaseOrder, $_.Phase); if ($i -lt 0) { 99 } else { $i } })
-    $lines = @("# Release test report: $(Get-Setting RT_PLAN 'unspecified') on $(Get-RtHost)", '', "- commit: $(& git -C $Repo rev-parse HEAD)", "- binary version: $Version", "- target: $Target", "- app data: $AppData", '')
+    $provenance = & $script:RtProvenance
+    $entries = @(Select-RtPhaseSummaries $runs $provenance)
+    $current = @($entries | Where-Object { $_.Counted -and -not $_.Superseded } | Sort-Object { $i = [array]::IndexOf($PhaseOrder, $_.Phase); if ($i -lt 0) { 99 } else { $i } })
+    $lines = @("# Release test report: $(Get-Setting RT_PLAN 'unspecified') on $(Get-RtHost)", '', "- commit: $(& git -C $Repo rev-parse HEAD)", "- binary version: $Version", "- target: $Target", "- provenance: $(& $script:RtProvenance)", "- app data: $AppData", '')
     if ($runs.Count -gt 1) {
         $lines += @('## Runs', '', 'The last run of a phase counts; earlier runs of it are listed as superseded.', '', '| Phase | Run | Superseded runs |', '| --- | --- | --- |')
         foreach ($e in $current) {
             $older = @($entries | Where-Object { $_.Superseded -and $_.Phase -eq $e.Phase } | ForEach-Object { Split-Path -Leaf $_.RunDir })
             $lines += "| $($e.Phase) | $(Split-Path -Leaf $e.RunDir) | $($older -join ', ') |"
         }
+        $lines += ''
+    }
+    # Summaries of another product tree or target (or from an older kit) would mix
+    # candidates in one report.
+    $other = @($entries | Where-Object { -not $_.Counted })
+    if ($other.Count) {
+        $lines += @('## Not counted', '', "Only summaries with provenance ``$provenance`` count.", '', '| Phase | Run | Provenance |', '| --- | --- | --- |')
+        foreach ($e in $other) { $lines += "| $($e.Phase) | $(Split-Path -Leaf $e.RunDir) | $(if ($e.Provenance) { $e.Provenance } else { 'none' }) |" }
         $lines += ''
     }
     foreach ($e in $current) {
