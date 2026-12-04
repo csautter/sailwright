@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
 	"runtime"
 	"strings"
 	"time"
@@ -429,10 +428,10 @@ func (g *Gateway) toolRunCLI(ctx context.Context, req *mcp.CallToolRequest, in r
 			return nil, JobView{}, err
 		}
 		// Canonicalize once so snapshot, path rewrite and risk assessment agree.
-		bundleRoot = path.Clean(in.BundleRoot)
+		bundleRoot, _ = parseAgentPath(in.BundleRoot)
 		// TranslateAgentPath vetted the path for the approval prompt; the snapshot
 		// re-opens it through the workspace root so a later swap cannot escape.
-		rel := strings.TrimPrefix(strings.TrimPrefix(bundleRoot, mapping.Agent), "/")
+		rel, _ := agentPathRel(bundleRoot, mapping.Agent)
 		if rel == "" {
 			rel = "."
 		}

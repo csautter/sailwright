@@ -1,0 +1,146 @@
+package gateway
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func withWindowsAgentPaths(t *testing.T, enabled bool) {
+	t.Helper()
+	previous := windowsAgentPaths
+	windowsAgentPaths = enabled
+	t.Cleanup(func() { windowsAgentPaths = previous })
+}
+
+func TestParseAgentPath(t *testing.T) {
+	withWindowsAgentPaths(t, true)
+	for raw, want := range map[string]string{
+		"/workspaces/x/":          "/workspaces/x",
+		"/workspaces//x/../y":     "/workspaces/y",
+		`c:\work\roles\`:          `C:\work\roles`,
+		`C:/work/roles`:           `C:\work\roles`,
+		`D:\work\.\a\..\b`:        `D:\work\b`,
+		`C:\..\..\x`:              `C:\x`,
+		`C:\`:                     `C:\`,
+		`C:\Users\me\Ünïcode dir`: `C:\Users\me\Ünïcode dir`,
+	} {
+		got, ok := parseAgentPath(raw)
+		if !ok || got != want {
+			t.Errorf("parseAgentPath(%q) = %q, %v; want %q", raw, got, ok, want)
+		}
+	}
+	for _, raw := range []string{"", "relative", `C:relative`, `\\server\share`, `1:\x`} {
+		if got, ok := parseAgentPath(raw); ok {
+			t.Errorf("parseAgentPath(%q) = %q, want refusal", raw, got)
+		}
+	}
+
+	withWindowsAgentPaths(t, false)
+	if got, ok := parseAgentPath(`C:\work`); ok {
+		t.Errorf("drive path accepted on a non-Windows gateway: %q", got)
+	}
+}
+
+func TestAgentPathRel(t *testing.T) {
+	for _, tc := range []struct {
+		path, root, rel string
+		inside          bool
+	}{
+		{"/workspaces/repo", "/workspaces/repo", "", true},
+		{"/workspaces/repo/a/b", "/workspaces/repo", "a/b", true},
+		{"/workspaces/repository", "/workspaces/repo", "", false},
+		{"/Workspaces/repo/a", "/workspaces/repo", "", false},
+		{`C:\Work\Roles\site.yml`, `c:\work\roles`, "site.yml", true},
+		{`C:\work\roles`, `C:\WORK\ROLES`, "", true},
+		{`C:\work\roles2`, `C:\work\roles`, "", false},
+		{`D:\work\roles\x`, `C:\work\roles`, "", false},
+		{"/work/roles/x", `C:\work\roles`, "", false},
+	} {
+		rel, inside := agentPathRel(tc.path, tc.root)
+		if rel != tc.rel || inside != tc.inside {
+			t.Errorf("agentPathRel(%q, %q) = %q, %v; want %q, %v", tc.path, tc.root, rel, inside, tc.rel, tc.inside)
+		}
+	}
+	if agentPathKey(`C:\Work\Roles`) != agentPathKey(`c:\work\roles`) || agentPathKey("/A") == agentPathKey("/a") {
+		t.Fatal("agentPathKey must fold drive paths only")
+	}
+}
+
+func TestNormalizeWorkspaceMappingWindowsAgentPaths(t *testing.T) {
+	host := t.TempDir()
+	withWindowsAgentPaths(t, true)
+	for raw, want := range map[string]string{`C:\work\roles`: `C:\work\roles`, `c:/work/roles`: `C:\work\roles`, "/workspaces/roles": "/workspaces/roles"} {
+		got, err := normalizeWorkspaceMapping(WorkspaceMapping{Agent: raw, Host: host})
+		if err != nil || got.Agent != want {
+			t.Errorf("normalizeWorkspaceMapping(%q) = %q, %v; want %q", raw, got.Agent, err, want)
+		}
+	}
+	for _, raw := range []string{`C:\`, `C:\work\..\roles`, `C:\work\roles\`, `C:work`, "/", "/workspaces/roles/"} {
+		if got, err := normalizeWorkspaceMapping(WorkspaceMapping{Agent: raw, Host: host}); err == nil {
+			t.Errorf("normalizeWorkspaceMapping(%q) accepted as %q", raw, got.Agent)
+		} else if !strings.Contains(err.Error(), `C:\work\roles`) {
+			t.Errorf("error for %q should show a drive path example: %v", raw, err)
+		}
+	}
+
+	withWindowsAgentPaths(t, false)
+	if _, err := normalizeWorkspaceMapping(WorkspaceMapping{Agent: `C:\work\roles`, Host: host}); err == nil {
+		t.Fatal("drive agent path accepted on a non-Windows gateway")
+	}
+}
+
+func TestWindowsAgentPathsThroughSnapshotAndRisk(t *testing.T) {
+	withWindowsAgentPaths(t, true)
+	host, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(host, "ansible"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	workspaces := []WorkspaceMapping{{Agent: `C:\work\roles`, Host: host}}
+
+	got, mapping, err := TranslateAgentPath(`c:/WORK/roles/ansible/`, workspaces)
+	if err != nil || got != filepath.Join(host, "ansible") || mapping.Agent != `C:\work\roles` {
+		t.Fatalf("got %q (%q), %v", got, mapping.Agent, err)
+	}
+	for _, bad := range []string{`C:\work\roles\..\..\Windows`, `C:\work\roles2`, `D:\work\roles`, `work\roles`} {
+		if got, _, err := TranslateAgentPath(bad, workspaces); err == nil {
+			t.Errorf("expected %q to be rejected, got %q", bad, got)
+		}
+	}
+
+	snapshot := Snapshot{AgentRoot: `C:\work\roles\ansible`, Dir: filepath.Join(host, "snap")}
+	args := RewriteBundlePaths([]string{"provision", `--playbook=c:\work\roles\ansible\site.yml`, `@C:/work/roles/ansible/vars.yml`, `C:\work\other\x.yml`}, snapshot)
+	if args[1] != "--playbook="+filepath.Join(snapshot.Dir, "site.yml") || args[2] != "@"+filepath.Join(snapshot.Dir, "vars.yml") || args[3] != `C:\work\other\x.yml` {
+		t.Fatalf("rewritten args: %q", args)
+	}
+
+	if risks := AssessRisk([]string{"provision", "ubuntu", `--playbook=C:\work\roles\ansible\site.yml`}, `C:\work\roles\ansible`); containsString(risks, RiskExternalPaths) {
+		t.Fatalf("path inside the bundle counted as external: %v", risks)
+	}
+	if risks := AssessRisk([]string{"provision", "ubuntu", `--playbook=C:\Windows\site.yml`}, `C:\work\roles\ansible`); !containsString(risks, RiskExternalPaths) {
+		t.Fatalf("path outside the bundle not counted as external: %v", risks)
+	}
+}
+
+func TestFindWorkspaceMatchesDrivePathsCaseInsensitively(t *testing.T) {
+	withWindowsAgentPaths(t, true)
+	static := []WorkspaceMapping{{Agent: `C:\work\roles`, Host: `C:\host\roles`}}
+	if _, source, ok := findWorkspace(`c:\WORK\roles`, static, nil); !ok || source != workspaceSourceYAML {
+		t.Fatalf("drive path lookup failed: %q %v", source, ok)
+	}
+	registry := &workspaceRegistry{pending: map[string]string{}}
+	if _, ok := registry.beginRequest(`C:\work\roles`, "a"); !ok {
+		t.Fatal("first request refused")
+	}
+	if pending, ok := registry.beginRequest(`c:\Work\Roles`, "b"); ok || pending != "a" {
+		t.Fatalf("second request for the same directory got %q, %v", pending, ok)
+	}
+	registry.endRequest(`c:\work\roles`)
+	if _, ok := registry.beginRequest(`C:\work\roles`, "c"); !ok {
+		t.Fatal("request still pending after endRequest")
+	}
+}

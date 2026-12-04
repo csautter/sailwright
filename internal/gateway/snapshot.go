@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -52,23 +51,24 @@ type Snapshot struct {
 // skippedSnapshotDirs are never copied; they are not needed to run Ansible content.
 var skippedSnapshotDirs = map[string]bool{".git": true, "node_modules": true, ".venv": true}
 
-// TranslateAgentPath maps a path inside the agent container to the host path that
-// backs it. Only configured agent workspaces are accepted.
+// TranslateAgentPath maps a path the agent sees (inside its container, or a drive
+// path of a native agent on a Windows host) to the host path that backs it. Only
+// configured agent workspaces are accepted.
 func TranslateAgentPath(agentPath string, workspaces []WorkspaceMapping) (string, WorkspaceMapping, error) {
-	if !strings.HasPrefix(agentPath, "/") {
+	cleaned, ok := parseAgentPath(agentPath)
+	if !ok {
 		return "", WorkspaceMapping{}, fmt.Errorf("bundle_root %q must be an absolute path inside the agent workspace", agentPath)
 	}
-	cleaned := path.Clean(agentPath)
 	var best WorkspaceMapping
+	rel := ""
 	for _, mapping := range workspaces {
-		if (cleaned == mapping.Agent || strings.HasPrefix(cleaned, mapping.Agent+"/")) && len(mapping.Agent) > len(best.Agent) {
-			best = mapping
+		if r, inside := agentPathRel(cleaned, mapping.Agent); inside && len(mapping.Agent) > len(best.Agent) {
+			best, rel = mapping, r
 		}
 	}
 	if best.Agent == "" {
 		return "", WorkspaceMapping{}, fmt.Errorf("bundle_root %q is not inside a configured agent workspace; register the workspace with workspace_register", agentPath)
 	}
-	rel := strings.TrimPrefix(strings.TrimPrefix(cleaned, best.Agent), "/")
 	if rel == ".." || strings.HasPrefix(rel, "../") {
 		return "", WorkspaceMapping{}, fmt.Errorf("bundle_root %q escapes the agent workspace", agentPath)
 	}
@@ -403,13 +403,13 @@ func rewriteBundleArg(arg string, snapshot Snapshot) string {
 		prefix += "@"
 		value = value[1:]
 	}
-	if !strings.HasPrefix(value, "/") {
+	cleaned, ok := parseAgentPath(value)
+	if !ok {
 		return arg
 	}
-	cleaned := path.Clean(value)
-	if cleaned != snapshot.AgentRoot && !strings.HasPrefix(cleaned, snapshot.AgentRoot+"/") {
+	rel, inside := agentPathRel(cleaned, snapshot.AgentRoot)
+	if !inside {
 		return arg
 	}
-	rel := strings.TrimPrefix(strings.TrimPrefix(cleaned, snapshot.AgentRoot), "/")
 	return prefix + filepath.Join(snapshot.Dir, filepath.FromSlash(rel))
 }

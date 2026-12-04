@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -408,13 +407,25 @@ func (c *Config) Resolve() error {
 }
 
 // normalizeWorkspaceMapping trims and cleans a mapping and checks that both sides are
-// absolute: the agent side as a container (slash) path, the host side for this OS.
+// absolute: the agent side as a container (slash) path or, on a Windows gateway, as
+// a drive path of a native agent; the host side for this OS.
 func normalizeWorkspaceMapping(mapping WorkspaceMapping) (WorkspaceMapping, error) {
 	agent := strings.TrimSpace(mapping.Agent)
 	host := strings.TrimSpace(mapping.Host)
-	if !strings.HasPrefix(agent, "/") || path.Clean(agent) != agent || agent == "/" {
+	cleaned, ok := parseAgentPath(agent)
+	// A path that cleaning changes (.., //, a trailing separator) is refused rather
+	// than silently mapped somewhere else; drive paths may use either separator.
+	clean := ok && cleaned == agent
+	if ok && isWindowsDrivePath(agent) {
+		clean = agentSlash(cleaned)[2:] == strings.ReplaceAll(agent, `\`, "/")[2:]
+	}
+	if !clean || isAgentRoot(cleaned) {
+		if windowsAgentPaths {
+			return WorkspaceMapping{}, fmt.Errorf(`agent path %q must be a clean absolute path other than /, such as /workspaces/roles or C:\work\roles`, mapping.Agent)
+		}
 		return WorkspaceMapping{}, fmt.Errorf("agent path %q must be a clean absolute path other than /", mapping.Agent)
 	}
+	agent = cleaned
 	if !filepath.IsAbs(host) {
 		return WorkspaceMapping{}, fmt.Errorf("host path %q must be an absolute host path", mapping.Host)
 	}

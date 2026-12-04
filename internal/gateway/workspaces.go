@@ -161,6 +161,9 @@ func cleanAgentPath(agentPath string) string {
 	if agentPath == "" {
 		return ""
 	}
+	if cleaned, ok := parseAgentPath(agentPath); ok {
+		return cleaned
+	}
 	return path.Clean(agentPath)
 }
 
@@ -219,7 +222,7 @@ func RemoveRegisteredWorkspace(cfg Config, agentPath string) (bool, error) {
 	kept := registered[:0]
 	removed := false
 	for _, workspace := range registered {
-		if workspace.Agent == agentPath {
+		if sameAgentPath(workspace.Agent, agentPath) {
 			removed = true
 			continue
 		}
@@ -308,12 +311,12 @@ func VerifyWorkspaceProbe(hostDir string, token string) error {
 
 func findWorkspace(agentPath string, static []WorkspaceMapping, registered []RegisteredWorkspace) (WorkspaceMapping, string, bool) {
 	for _, mapping := range static {
-		if mapping.Agent == agentPath {
+		if sameAgentPath(mapping.Agent, agentPath) {
 			return mapping, workspaceSourceYAML, true
 		}
 	}
 	for _, workspace := range registered {
-		if workspace.Agent == agentPath {
+		if sameAgentPath(workspace.Agent, agentPath) {
 			return WorkspaceMapping{Agent: workspace.Agent, Host: workspace.Host, Registered: true}, workspaceSourceFile, true
 		}
 	}
@@ -426,23 +429,23 @@ func (r *workspaceRegistry) add(mapping WorkspaceMapping, approvalID string, app
 func (r *workspaceRegistry) beginRequest(agentPath, id string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if existing, ok := r.pending[agentPath]; ok {
+	if existing, ok := r.pending[agentPathKey(agentPath)]; ok {
 		return existing, false
 	}
-	r.pending[agentPath] = id
+	r.pending[agentPathKey(agentPath)] = id
 	return id, true
 }
 
 func (r *workspaceRegistry) endRequest(agentPath string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.pending, agentPath)
+	delete(r.pending, agentPathKey(agentPath))
 }
 
 // ---- MCP tool ----
 
 type workspaceRegisterInput struct {
-	AgentPath  string `json:"agent_path" jsonschema:"absolute directory as you see it, e.g. /workspaces/my-roles (usually your bind-mounted workspace)"`
+	AgentPath  string `json:"agent_path" jsonschema:"absolute directory as you see it, e.g. /workspaces/my-roles (usually your bind-mounted workspace); an agent running natively on a Windows host uses its drive path, e.g. C:\\Users\\me\\Projects\\my-roles"`
 	HostPath   string `json:"host_path" jsonschema:"absolute host directory backing agent_path, e.g. C:\\Users\\me\\Projects\\my-roles; ask the user if you do not know it"`
 	ProbeToken string `json:"probe_token" jsonschema:"32+ random lowercase hex characters you wrote into <agent_path>/.sailwright-gateway-probe before the call"`
 	Reason     string `json:"reason,omitempty" jsonschema:"why this is needed; shown to the human approver"`
