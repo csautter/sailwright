@@ -668,26 +668,29 @@ function Resolve-CleanupSource {
     (Resolve-Path -LiteralPath $path).Path
 }
 
-# Get-HyperVInventory lists all Hyper-V VMs with the paths of their files: the
-# configuration, checkpoint and paging locations, the hard disks and DVD images of
-# the VM and of each checkpoint, and every parent of a differencing disk. It throws
-# when Get-VM fails. Complete is false for a VM whose storage could not be read
-# completely (a missing disk, an unreadable chain), so its dependencies are unknown.
+# Get-HyperVInventory lists all Hyper-V VMs. Paths are the files that make up the
+# VM: the configuration, checkpoint and paging locations, the hard disks of the VM
+# and of each checkpoint, and every parent of a differencing disk. Media are the
+# DVD images it has inserted, which it uses but does not own (the installer ISO
+# lies in a shared cache). It throws when Get-VM fails. Complete is false for a VM
+# whose storage could not be read completely (a missing disk or image, an
+# unreadable chain), so its dependencies are unknown.
 function Get-HyperVInventory {
     @(Get-VM -ErrorAction Stop | ForEach-Object {
             $vm = $_
             $complete = $true
-            $disks = @()
+            $disks = @(); $media = @()
             try {
                 $snapshots = @(Get-VMSnapshot -VM $vm -ErrorAction Stop)
                 $disks = @(Get-VMHardDiskDrive -VM $vm -ErrorAction Stop | ForEach-Object Path) +
-                    @(Get-VMDvdDrive -VM $vm -ErrorAction Stop | ForEach-Object Path) +
-                    @($snapshots | ForEach-Object { Get-VMHardDiskDrive -VMSnapshot $_ -ErrorAction Stop | ForEach-Object Path }) +
+                    @($snapshots | ForEach-Object { Get-VMHardDiskDrive -VMSnapshot $_ -ErrorAction Stop | ForEach-Object Path })
+                $media = @(Get-VMDvdDrive -VM $vm -ErrorAction Stop | ForEach-Object Path) +
                     @($snapshots | ForEach-Object { Get-VMDvdDrive -VMSnapshot $_ -ErrorAction Stop | ForEach-Object Path })
             } catch { $complete = $false }
             $chain = Get-DiskChain @($disks | Where-Object { $_ })
-            [pscustomobject]@{ Id = $vm.Id.Guid; Name = $vm.Name; CreationTime = $vm.CreationTime; Complete = ($complete -and $chain.Complete)
-                Paths = @($vm.ConfigurationLocation, $vm.CheckpointFileLocation, $vm.SmartPagingFilePath) + @($chain.Paths) }
+            $images = Get-DiskChain @($media | Where-Object { $_ })
+            [pscustomobject]@{ Id = $vm.Id.Guid; Name = $vm.Name; CreationTime = $vm.CreationTime; Complete = ($complete -and $chain.Complete -and $images.Complete)
+                Paths = @($vm.ConfigurationLocation, $vm.CheckpointFileLocation, $vm.SmartPagingFilePath) + @($chain.Paths); Media = @($images.Paths) }
         })
 }
 

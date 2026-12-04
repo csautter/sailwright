@@ -102,9 +102,17 @@ Describe 'run ownership' {
     It 'names the VMs that still use the run TEMP' {
         $vms = @(
             [pscustomobject]@{ Name = 'uses'; Paths = @('D:\vms\a.vmcx', 'C:\rt\run1\tmp\d.vhdx') }
-            [pscustomobject]@{ Name = 'free'; Paths = @('D:\vms\b.vmcx') }
+            [pscustomobject]@{ Name = 'free'; Paths = @('D:\vms\b.vmcx'); Media = @('D:\cache\ubuntu.iso') }
+            [pscustomobject]@{ Name = 'iso'; Paths = @('D:\vms\c.vmcx'); Media = @('C:\rt\run1\tmp\seed.iso') }
         )
-        (@(Get-RtTempReferences $vms 'C:\rt\run1\tmp') | ForEach-Object Name) -join ',' | Should -Be 'uses'
+        (@(Get-RtTempReferences $vms 'C:\rt\run1\tmp') | ForEach-Object Name) -join ',' | Should -Be 'uses,iso'
+    }
+    It 'owns a build VM whose installer ISO lies in a shared cache' {
+        # Host run: the cancelled build VM has its files in the run's TEMP and the
+        # Ubuntu ISO from the Packer cache inserted.
+        $vm = [pscustomobject]@{ Id = 'A1'; Name = 'build'; CreationTime = [datetime]'2026-12-05'
+            Paths = @('C:\rt\run1\tmp\hyperv1\build', 'C:\rt\run1\tmp\hyperv1\build.vhdx'); Media = @('C:\cache\ubuntu.iso', 'C:\rt\run1\tmp\packer1.iso') }
+        (@(Select-RtRunVMs @($vm) @('C:\rt\run1') ([datetime]'2026-12-04') @()) | ForEach-Object Name) -join ',' | Should -Be 'build'
     }
 }
 

@@ -462,11 +462,12 @@ function ConvertFrom-RtVmInventory([string]$Json) {
     , $ids.ToArray()
 }
 
-# Get-RtTempReferences returns the VMs that still use a file below Dir, so the
-# directory must stay.
+# Get-RtTempReferences returns the VMs that still use a file below Dir, one of
+# their own files (Paths) or an inserted image (Media), so the directory must stay.
 function Get-RtTempReferences($VMs, [string]$Dir) {
     foreach ($vm in @($VMs)) {
-        if (@($vm.Paths | Where-Object { Test-RtPathUnder $_ @($Dir) }).Count) { $vm }
+        $used = @($vm.Paths) + @($vm.Media)
+        if (@($used | Where-Object { $_ -and (Test-RtPathUnder $_ @($Dir)) }).Count) { $vm }
     }
 }
 
