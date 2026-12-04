@@ -592,14 +592,16 @@ func hypervDestroyListingNote(config alchemy_build.VirtualMachineConfig, setting
 	case owner.here:
 		return DestroyBlockedManualRemoval, fmt.Sprintf(
 			"Hyper-V VM %q has its files under %s, but Vagrant has no machine id for it (for example after an interrupted `vagrant up`), so sailwright cannot destroy it. "+
-				"Several VMs can share the name: in PowerShell run `Get-VM -Name %s | Format-List Id, ConfigurationLocation`, "+
-				"then remove only the VM whose files are under %s with `Remove-VM -VM (Get-VM -Id <id>) -Force` and delete its files",
-			vmName, dotfile, quotedVMName, dotfile,
+				"Several VMs can share the name, so match its files to an id first: in PowerShell run "+
+				"`Get-VM -Name %s | Format-List Id, ConfigurationLocation` and `Get-VM -Name %s | Get-VMHardDiskDrive | Format-List VMId, Path`. "+
+				"Only if exactly one VM has its configuration or a disk under %s, remove that VM with `Remove-VM -VM (Get-VM -Id <id>) -Force` and delete its files",
+			vmName, dotfile, quotedVMName, quotedVMName, dotfile,
 		)
 	default:
 		reason := "its files are not in a Vagrant state dir layout sailwright recognizes"
 		if owner.lookupErr != nil {
-			reason = fmt.Sprintf("looking up its files failed: %v", owner.lookupErr)
+			// The full error, with the PowerShell script and its output, is logged above.
+			reason = "looking up its files in Hyper-V failed, see the log line above"
 		}
 		return DestroyBlockedOwnedElsewhere, fmt.Sprintf(
 			"Hyper-V VM %q exists, but this app data dir (%s) has no Vagrant machine for it, and sailwright could not tell which app data dir owns it (%s); "+

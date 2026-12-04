@@ -78,15 +78,20 @@ func TestInspectDestroyTargetReportsHypervOwnership(t *testing.T) {
 				return func(string, string) ([]string, error) { return nil, errors.New("Get-VM: access denied") }
 			},
 			wantExists: true, wantBlocked: DestroyBlockedOwnedElsewhere,
-			wantNote:   []string{"no Vagrant machine", "sailwright-gateway", "looking up its files failed: Get-VM: access denied", "Get-VMHardDiskDrive -VMName 'win11-packer'"},
-			rejectNote: []string{"sailwright destroy", "Remove-VM"},
+			wantNote:   []string{"no Vagrant machine", "sailwright-gateway", "looking up its files in Hyper-V failed, see the log line above", "Get-VMHardDiskDrive -VMName 'win11-packer'"},
+			rejectNote: []string{"sailwright destroy", "Remove-VM", "access denied"},
 		},
 		{
 			// F-01: several VMs can share the name, so removal goes by id.
 			name: "files here without machine id", vmExists: true,
-			paths:      paths(`<root>\win11-packer\machines\default\hyperv`),
+			paths:      paths(filepath.Join("<root>", "win11-packer", "machines", "default", "hyperv", "Virtual Hard Disks", "disk.vhdx")),
 			wantExists: true, wantBlocked: DestroyBlockedManualRemoval,
-			wantNote:   []string{"interrupted `vagrant up`", "Get-VM -Name 'win11-packer' | Format-List Id, ConfigurationLocation", "Remove-VM -VM (Get-VM -Id <id>) -Force"},
+			wantNote: []string{
+				"interrupted `vagrant up`",
+				"Get-VM -Name 'win11-packer' | Format-List Id, ConfigurationLocation",
+				"Get-VM -Name 'win11-packer' | Get-VMHardDiskDrive | Format-List VMId, Path",
+				"Only if exactly one VM", "Remove-VM -VM (Get-VM -Id <id>) -Force",
+			},
 			rejectNote: []string{"Remove-VM -Name"},
 		},
 		{name: "machine id here", vmExists: true, machineID: true, wantExists: true},
