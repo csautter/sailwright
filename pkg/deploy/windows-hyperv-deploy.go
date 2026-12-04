@@ -591,11 +591,13 @@ func hypervDestroyListingNote(config alchemy_build.VirtualMachineConfig, setting
 		)
 	case owner.here:
 		return DestroyBlockedManualRemoval, fmt.Sprintf(
-			"Hyper-V VM %q has its files under %s, but Vagrant has no machine id for it (for example after an interrupted `vagrant up`), so sailwright cannot destroy it. "+
-				"Several VMs can share the name, so match its files to an id first: in PowerShell run "+
-				"`Get-VM -Name %s | Format-List Id, ConfigurationLocation` and `Get-VM -Name %s | Get-VMHardDiskDrive | Format-List VMId, Path`. "+
-				"Only if exactly one VM has its configuration or a disk under %s, remove that VM with `Remove-VM -VM (Get-VM -Id <id>) -Force` and delete its files",
-			vmName, dotfile, quotedVMName, quotedVMName, dotfile,
+			"Hyper-V VM %q has files under %s, but Vagrant has no machine id for it (for example after an interrupted `vagrant up`), so sailwright cannot destroy it. "+
+				"Inspect it without changing anything: in PowerShell run "+
+				"`Get-VM -Name %s -ErrorAction Stop | Format-List Id, ConfigurationLocation` and "+
+				"`Get-VM -Name %s -ErrorAction Stop | Get-VMHardDiskDrive -ErrorAction Stop | Format-List VMId, Path`. "+
+				"Several VMs can share the name, and one VM can have files in other app data dirs too; "+
+				"remove a VM in Hyper-V only once you know which one it is and that no other VM or app data dir uses its files",
+			vmName, dotfile, quotedVMName, quotedVMName,
 		)
 	default:
 		reason := "its files are not in a Vagrant state dir layout sailwright recognizes"

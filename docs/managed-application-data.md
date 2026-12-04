@@ -98,8 +98,9 @@ instead. `destroy list` shows such a VM as `owned elsewhere` instead of
 stderr names the owner and the command to run there when Hyper-V reveals the
 owner, and otherwise the read-only commands to inspect the VM's files. A VM
 whose files are already in this app data dir's Vagrant state, but without a
-machine id, shows as `manual removal needed`; its note tells you to look up
-the VM's id first, because several VMs can share the name.
+machine id, shows as `manual removal needed`; its note only lists read-only
+commands to inspect the VM, because several VMs can share the name and one VM
+can have files in more than one app data dir.
 `destroy` also refuses a default VM whose Hyper-V id differs from the
 machine id recorded in the local Vagrant state, and fails without removing the
 box when it cannot confirm that the VM is gone afterwards. If it cannot tell

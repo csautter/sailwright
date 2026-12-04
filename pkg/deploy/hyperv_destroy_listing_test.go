@@ -88,11 +88,12 @@ func TestInspectDestroyTargetReportsHypervOwnership(t *testing.T) {
 			wantExists: true, wantBlocked: DestroyBlockedManualRemoval,
 			wantNote: []string{
 				"interrupted `vagrant up`",
-				"Get-VM -Name 'win11-packer' | Format-List Id, ConfigurationLocation",
-				"Get-VM -Name 'win11-packer' | Get-VMHardDiskDrive | Format-List VMId, Path",
-				"Only if exactly one VM", "Remove-VM -VM (Get-VM -Id <id>) -Force",
+				"Get-VM -Name 'win11-packer' -ErrorAction Stop | Format-List Id, ConfigurationLocation",
+				"Get-VM -Name 'win11-packer' -ErrorAction Stop | Get-VMHardDiskDrive -ErrorAction Stop | Format-List VMId, Path",
+				"one VM can have files in other app data dirs too",
 			},
-			rejectNote: []string{"Remove-VM -Name"},
+			// Round 3: no removal or file deletion command in a listing note.
+			rejectNote: []string{"Remove-VM -", "Remove-Item", "delete its files"},
 		},
 		{name: "machine id here", vmExists: true, machineID: true, wantExists: true},
 		{name: "named instance", instance: "work", vmExists: true, wantExists: true},
