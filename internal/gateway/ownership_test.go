@@ -258,3 +258,37 @@ func TestNamedDestroyAbsenceFailsClosedWhenCancelled(t *testing.T) {
 		t.Fatal("a cancelled check confirmed absence")
 	}
 }
+
+// SW-127: a default row that destroy would refuse (owned by another app data
+// dir) still proves a complete listing, while an unknown destroy state or a
+// present named row keeps the named instance from counting as absent.
+func TestDestroyListingRowsAcceptsBlockedDefaultRow(t *testing.T) {
+	target := VMTarget{OS: "ubuntu", Type: "server", Arch: "amd64", Name: "work"}
+	row := func(name, state, destroy string) string {
+		return `{"name":"` + name + `","os":"ubuntu","type":"server","arch":"amd64","engine":"hyperv","fields":{"state":"` + state + `","destroy":"` + destroy + `"}}`
+	}
+	listing := func(rows ...string) string {
+		return "note: Hyper-V VM \"linux-ubuntu-server-packer\" belongs to app data dir C:\\gw\\app\n" +
+			`{"schema_version":2,"targets":[` + strings.Join(rows, ",") + `]}`
+	}
+	for _, tc := range []struct {
+		name      string
+		text      string
+		ok, named bool
+	}{
+		{"owned elsewhere", listing(row("", "exists", "owned elsewhere")), true, false},
+		{"manual removal needed", listing(row("", "exists", "manual removal needed")), true, false},
+		{"ready to destroy", listing(row("", "exists", "ready to destroy")), true, false},
+		{"absent with named row", listing(row("", "exists", "owned elsewhere"), row("work", "missing", "already absent")), true, true},
+		{"unknown default state", listing(row("", "unknown", "unknown")), false, false},
+		{"unexpected destroy state", listing(row("", "exists", "already absent")), false, false},
+		{"missing with a blocked destroy state", listing(row("", "missing", "owned elsewhere")), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, named, ok := destroyListingRows(tc.text, target)
+			if ok != tc.ok || (ok && base == nil) || (named != nil) != tc.named {
+				t.Fatalf("got base=%v named=%v ok=%v", base, named, ok)
+			}
+		})
+	}
+}

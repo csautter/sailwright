@@ -17,10 +17,10 @@ import (
 
 func TestLifecycleListsKeepFailedTarget(t *testing.T) {
 	fakeGuestSecurity(t, "nat", true, false)
-	previousStart, previousStop, previousDestroy := inspectStartTarget, inspectStopTarget, inspectDestroyTargetExists
+	previousStart, previousStop, previousDestroy := inspectStartTarget, inspectStopTarget, inspectDestroyTarget
 	previousDiscovery, previousJSON := discoverNamedInstances, listOutputJSON
 	t.Cleanup(func() {
-		inspectStartTarget, inspectStopTarget, inspectDestroyTargetExists = previousStart, previousStop, previousDestroy
+		inspectStartTarget, inspectStopTarget, inspectDestroyTarget = previousStart, previousStop, previousDestroy
 		discoverNamedInstances, listOutputJSON = previousDiscovery, previousJSON
 	})
 	target := alchemy_build.VirtualMachineConfig{
@@ -40,9 +40,9 @@ func TestLifecycleListsKeepFailedTarget(t *testing.T) {
 		return alchemy_deploy.VirtualMachineState{Exists: true, Running: true, State: "running"}, nil
 	}
 	inspectStartTarget, inspectStopTarget = inspect, inspect
-	inspectDestroyTargetExists = func(vm alchemy_build.VirtualMachineConfig) (bool, error) {
+	inspectDestroyTarget = func(vm alchemy_build.VirtualMachineConfig) (alchemy_deploy.DestroyTargetState, error) {
 		state, err := inspect(vm)
-		return state.Exists, err
+		return alchemy_deploy.DestroyTargetState{Exists: state.Exists}, err
 	}
 
 	for _, tc := range []struct {

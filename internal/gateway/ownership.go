@@ -411,57 +411,8 @@ func (g *Gateway) namedDestroyTargetAbsent(ctx context.Context, target VMTarget)
 		strings.Contains(output.text, redactedMarker) {
 		return false
 	}
-	// The CLI emits one JSON document after any diagnostics. A second document
-	// or a legacy listing without the named-instance schema cannot prove absence.
-	var document string
-	for line := range strings.SplitSeq(strings.TrimSpace(output.text), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "{") {
-			if document != "" {
-				return false
-			}
-			document = line
-		}
-	}
-	listing, err := parseTargetListingDocument([]byte(document))
-	if err != nil || listing.SchemaVersion != 2 {
-		return false
-	}
-	var base, named *Target
-	for i := range listing.Targets {
-		row := &listing.Targets[i]
-		if row.OS == "" || row.Arch == "" || row.Engine == "" {
-			return false
-		}
-		if row.OS != target.OS || row.Type != target.Type || row.Arch != target.Arch {
-			continue
-		}
-		switch row.Name {
-		case "":
-			if base != nil {
-				return false
-			}
-			base = row
-		case target.Name:
-			if named != nil {
-				return false
-			}
-			named = row
-		}
-	}
-	if base == nil || ctx.Err() != nil {
-		return false
-	}
-	switch base.Fields["state"] {
-	case "exists":
-		if base.Fields["destroy"] != "ready to destroy" {
-			return false
-		}
-	case "missing":
-		if base.Fields["destroy"] != "already absent" {
-			return false
-		}
-	default:
+	base, named, ok := destroyListingRows(output.text, target)
+	if !ok || ctx.Err() != nil {
 		return false
 	}
 	if named != nil && (named.Engine != base.Engine || named.Fields["state"] != "missing" ||
@@ -487,6 +438,69 @@ func (g *Gateway) namedDestroyTargetAbsent(ctx context.Context, target VMTarget)
 	default:
 		return false
 	}
+}
+
+// destroyListingRows finds the default and named rows of target in the output
+// of `destroy list --json`; ok is false unless the listing is conclusive.
+func destroyListingRows(text string, target VMTarget) (base, named *Target, ok bool) {
+	// The CLI emits one JSON document after any diagnostics. A second document
+	// or a legacy listing without the named-instance schema cannot prove absence.
+	var document string
+	for line := range strings.SplitSeq(strings.TrimSpace(text), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "{") {
+			if document != "" {
+				return nil, nil, false
+			}
+			document = line
+		}
+	}
+	listing, err := parseTargetListingDocument([]byte(document))
+	if err != nil || listing.SchemaVersion != 2 {
+		return nil, nil, false
+	}
+	for i := range listing.Targets {
+		row := &listing.Targets[i]
+		if row.OS == "" || row.Arch == "" || row.Engine == "" {
+			return nil, nil, false
+		}
+		if row.OS != target.OS || row.Type != target.Type || row.Arch != target.Arch {
+			continue
+		}
+		switch row.Name {
+		case "":
+			if base != nil {
+				return nil, nil, false
+			}
+			base = row
+		case target.Name:
+			if named != nil {
+				return nil, nil, false
+			}
+			named = row
+		}
+	}
+	if base == nil {
+		return nil, nil, false
+	}
+	// The default row only shows that the listing is complete. Destroy states
+	// that refuse a default VM owned by another app data dir (SW-127) do not
+	// make the named instance any less absent.
+	switch base.Fields["state"] {
+	case "exists":
+		switch base.Fields["destroy"] {
+		case "ready to destroy", "owned elsewhere", "manual removal needed":
+		default:
+			return nil, nil, false
+		}
+	case "missing":
+		if base.Fields["destroy"] != "already absent" {
+			return nil, nil, false
+		}
+	default:
+		return nil, nil, false
+	}
+	return base, named, true
 }
 
 // watchCreate makes a create job record ownership. The VM is the gateway's when the

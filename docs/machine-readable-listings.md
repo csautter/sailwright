@@ -46,6 +46,16 @@ statuses are reported in lowercase, including `paused` and `unregistered`
 (the VM bundle exists but is not registered in UTM). Consumers should treat
 unrecognized states as not running.
 
+The `destroy` field of `destroy list` is `ready to destroy` or `already absent`,
+or, for a VM that exists but that `destroy` would refuse, one of:
+
+| Value | Meaning |
+|---|---|
+| `owned elsewhere` | A default Hyper-V VM that has no Vagrant machine in the selected Vagrant state; it belongs to another app data dir or Vagrant state dir, or its owner could not be determined. A note on stderr names the owner and the command to run there when Hyper-V reveals it, otherwise it shows how to inspect the VM's files |
+| `manual removal needed` | A default Hyper-V VM whose files are in this app data dir's Vagrant state, which has no machine id for it |
+
+Treat values you do not know as not ready to destroy.
+
 If `start list`, `stop list`, or `destroy list` cannot inspect a target, its row
 reports `unknown` in `fields.state` and in the corresponding action field
 (`fields.start`, `fields.stop`, or `fields.destroy`). The command prints a warning
