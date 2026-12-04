@@ -55,9 +55,24 @@ var skippedSnapshotDirs = map[string]bool{".git": true, "node_modules": true, ".
 // path of a native agent on a Windows host) to the host path that backs it. Only
 // configured agent workspaces are accepted.
 func TranslateAgentPath(agentPath string, workspaces []WorkspaceMapping) (string, WorkspaceMapping, error) {
+	translated, err := translateBundleRoot(agentPath, workspaces)
+	return translated.HostRoot, translated.Mapping, err
+}
+
+// bundleTranslation is a vetted bundle_root: the cleaned agent path, the workspace
+// that holds it, its slash-separated path below that workspace ("." for the
+// workspace itself) and the resolved host directory.
+type bundleTranslation struct {
+	AgentRoot string
+	Mapping   WorkspaceMapping
+	Rel       string
+	HostRoot  string
+}
+
+func translateBundleRoot(agentPath string, workspaces []WorkspaceMapping) (bundleTranslation, error) {
 	cleaned, ok := parseAgentPath(agentPath)
 	if !ok {
-		return "", WorkspaceMapping{}, fmt.Errorf("bundle_root %q must be an absolute path inside the agent workspace", agentPath)
+		return bundleTranslation{}, fmt.Errorf("bundle_root %q must be an absolute path inside the agent workspace", agentPath)
 	}
 	var best WorkspaceMapping
 	rel := ""
@@ -67,29 +82,32 @@ func TranslateAgentPath(agentPath string, workspaces []WorkspaceMapping) (string
 		}
 	}
 	if best.Agent == "" {
-		return "", WorkspaceMapping{}, fmt.Errorf("bundle_root %q is not inside a configured agent workspace; register the workspace with workspace_register", agentPath)
+		return bundleTranslation{}, fmt.Errorf("bundle_root %q is not inside a configured agent workspace; register the workspace with workspace_register", agentPath)
 	}
 	if rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", WorkspaceMapping{}, fmt.Errorf("bundle_root %q escapes the agent workspace", agentPath)
+		return bundleTranslation{}, fmt.Errorf("bundle_root %q escapes the agent workspace", agentPath)
 	}
 	hostRoot := filepath.Join(best.Host, filepath.FromSlash(rel))
 	// The agent controls symlinks below the workspace, and os.Root only confines paths
 	// below its root, so resolve the root itself and require it to stay in the workspace.
 	base, err := filepath.EvalSymlinks(best.Host)
 	if err != nil {
-		return "", WorkspaceMapping{}, fmt.Errorf("resolve agent workspace %q: %w", best.Agent, err)
+		return bundleTranslation{}, fmt.Errorf("resolve agent workspace %q: %w", best.Agent, err)
 	}
 	if best.Registered && !samePathString(base, best.Host) {
-		return "", WorkspaceMapping{}, pinnedWorkspaceError(best, base)
+		return bundleTranslation{}, pinnedWorkspaceError(best, base)
 	}
 	resolved, err := filepath.EvalSymlinks(hostRoot)
 	if err != nil {
-		return "", WorkspaceMapping{}, fmt.Errorf("resolve bundle_root %q: %w", agentPath, err)
+		return bundleTranslation{}, fmt.Errorf("resolve bundle_root %q: %w", agentPath, err)
 	}
 	if !isWithin(base, resolved) {
-		return "", WorkspaceMapping{}, fmt.Errorf("bundle_root %q resolves outside the agent workspace", agentPath)
+		return bundleTranslation{}, fmt.Errorf("bundle_root %q resolves outside the agent workspace", agentPath)
 	}
-	return resolved, best, nil
+	if rel == "" {
+		rel = "."
+	}
+	return bundleTranslation{AgentRoot: cleaned, Mapping: best, Rel: rel, HostRoot: resolved}, nil
 }
 
 // CreateSnapshot copies hostRoot into a new directory below stagingRoot. Files are

@@ -415,7 +415,13 @@ func TestQuoteShellArg(t *testing.T) {
 		{"/home/me/it's", false, `'/home/me/it'\''s'`},
 		{"", false, "''"},
 		{`C:\Users\me\roles`, true, `C:\Users\me\roles`},
-		{`C:\Users\John Doe\roles`, true, `"C:\Users\John Doe\roles"`},
+		{`C:\Users\John Doe\roles`, true, `'C:\Users\John Doe\roles'`},
+		{`C:\Users\me\$(calc)`, true, `'C:\Users\me\$(calc)'`},
+		{"C:\\Users\\me\\a`b", true, "'C:\\Users\\me\\a`b'"},
+		{`C:\Users\me\it's`, true, `'C:\Users\me\it''s'`},
+		{"C:\\Users\\me\\it\u2019s", true, "'C:\\Users\\me\\it\u2019\u2019s'"},
+		{`C:\Users\me\@roles`, true, `'C:\Users\me\@roles'`},
+		{"", true, "''"},
 	}
 	for _, c := range cases {
 		if got := quoteShellArg(c.arg, c.windows); got != c.want {

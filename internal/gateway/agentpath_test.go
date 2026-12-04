@@ -31,7 +31,11 @@ func TestParseAgentPath(t *testing.T) {
 			t.Errorf("parseAgentPath(%q) = %q, %v; want %q", raw, got, ok, want)
 		}
 	}
-	for _, raw := range []string{"", "relative", `C:relative`, `\\server\share`, `1:\x`} {
+	for _, raw := range []string{"", "relative", `C:relative`, `\\server\share`, `1:\x`,
+		// Names Windows does not treat as ordinary files: devices, streams, stripped
+		// trailing dots and spaces, wildcards.
+		`C:\work\NUL`, `C:\work\nul.txt`, `C:\work\Com1\x`, `C:\work\LPT9.log`, `C:\work\CONIN$`, `C:\work\a:b`,
+		`C:\work\site.yml::$DATA`, `C:\work\x.`, `C:\work\x \y`, `C:\work\*.yml`, `C:\work\a?b`} {
 		if got, ok := parseAgentPath(raw); ok {
 			t.Errorf("parseAgentPath(%q) = %q, want refusal", raw, got)
 		}
@@ -123,6 +127,38 @@ func TestWindowsAgentPathsThroughSnapshotAndRisk(t *testing.T) {
 	}
 	if risks := AssessRisk([]string{"provision", "ubuntu", `--playbook=C:\Windows\site.yml`}, `C:\work\roles\ansible`); !containsString(risks, RiskExternalPaths) {
 		t.Fatalf("path outside the bundle not counted as external: %v", risks)
+	}
+	// A device or stream name below the bundle is not a copied file: it stays
+	// external and is not rewritten into the snapshot.
+	for _, special := range []string{`C:\work\roles\ansible\NUL`, `C:\work\roles\ansible\site.yml:evil`} {
+		if risks := AssessRisk([]string{"provision", "ubuntu", "--playbook=" + special}, `C:\work\roles\ansible`); !containsString(risks, RiskExternalPaths) {
+			t.Errorf("%s not counted as external: %v", special, risks)
+		}
+		if got := RewriteBundlePaths([]string{special}, snapshot); got[0] != special {
+			t.Errorf("%s rewritten to %s", special, got[0])
+		}
+	}
+}
+
+// Lookups, containment and pending-request keys must agree on which spellings name
+// one directory, including for non-ASCII case pairs whose folds differ.
+func TestAgentPathEquivalenceIsConsistent(t *testing.T) {
+	names := []string{"roles", "ROLES", "Rôles", "RÔLES", "straße", "STRASSE", "STRAẞE", "k", "K", "\u212a", "ǆ", "ǅ", "Ǆ", "ı", "I", "i", "İ", "σ", "ς", "Σ"}
+	for _, a := range names {
+		for _, b := range names {
+			pa, pb := `C:\w\`+a, `C:\w\`+b
+			same := sameAgentPath(pa, pb)
+			if same != (agentPathKey(pa) == agentPathKey(pb)) {
+				t.Errorf("%q vs %q: sameAgentPath=%v but keys %q, %q", pa, pb, same, agentPathKey(pa), agentPathKey(pb))
+			}
+			_, inside := agentPathRel(pa+`\x`, pb)
+			if inside != same {
+				t.Errorf("%q inside %q = %v, but same = %v", pa+`\x`, pb, inside, same)
+			}
+		}
+	}
+	if rel, ok := agentPathRel(`C:\W\Rôles\Site.yml`, `c:\w\RÔLES`); !ok || rel != "Site.yml" {
+		t.Fatalf("relative suffix must keep its spelling: %q %v", rel, ok)
 	}
 }
 

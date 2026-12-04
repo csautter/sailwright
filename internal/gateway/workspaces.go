@@ -548,7 +548,8 @@ func operatorCommand(args ...string) string {
 }
 
 func quoteShellArg(arg string, windows bool) string {
-	special := " \t\"'$`;&|<>()*?[]{}!#~"
+	// PowerShell treats typographic single quotes like ' and a leading @ or , as syntax.
+	special := " \t\"'$`;&|<>()*?[]{}!#~,@%‘’‚‛"
 	if !windows {
 		special += "\\"
 	}
@@ -556,7 +557,12 @@ func quoteShellArg(arg string, windows bool) string {
 		return arg
 	}
 	if windows {
-		return `"` + strings.ReplaceAll(arg, `"`, `\"`) + `"`
+		// PowerShell single quotes are literal: no $ or backtick expansion; each
+		// quote character inside is doubled.
+		for _, quote := range []string{"'", "‘", "’", "‚", "‛"} {
+			arg = strings.ReplaceAll(arg, quote, quote+quote)
+		}
+		return "'" + arg + "'"
 	}
 	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 }

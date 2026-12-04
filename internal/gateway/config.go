@@ -417,7 +417,7 @@ func normalizeWorkspaceMapping(mapping WorkspaceMapping) (WorkspaceMapping, erro
 	// than silently mapped somewhere else; drive paths may use either separator.
 	clean := ok && cleaned == agent
 	if ok && isWindowsDrivePath(agent) {
-		clean = agentSlash(cleaned)[2:] == strings.ReplaceAll(agent, `\`, "/")[2:]
+		clean = cleaned[2:] == strings.ReplaceAll(agent, "/", `\`)[2:]
 	}
 	if !clean || isAgentRoot(cleaned) {
 		if windowsAgentPaths {

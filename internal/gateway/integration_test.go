@@ -346,6 +346,57 @@ func TestGatewayRunsApprovedBundleFromSnapshot(t *testing.T) {
 	}
 }
 
+// A native Windows agent names its bundle with a drive path, in any case and with
+// either separator; the approved run must still use the snapshot.
+func TestGatewayRunsApprovedDrivePathBundleFromSnapshot(t *testing.T) {
+	t.Cleanup(gateway.EnableWindowsAgentPathsForTest())
+	h := gatewaytest.Start(t, gatewaytest.Options{Approvals: true, AgentWorkspace: `C:\Work\Native`})
+	session := h.Connect(t)
+
+	playbook := filepath.Join(h.WorkspaceHost, "roles", "ansible", "site.yml")
+	if err := os.MkdirAll(filepath.Dir(playbook), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(playbook, []byte("original playbook"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var view gateway.JobView
+	mustCall(t, session, "run_cli", map[string]any{
+		"args":        []string{"provision", "ubuntu", "--playbook", `c:\work\native\roles\ansible\site.yml`},
+		"bundle_root": `c:/WORK/native/roles/ansible/`,
+	}, &view)
+	// The cleaned root keeps the agent's spelling, with backslashes and an upper-case drive.
+	if view.Snapshot == nil || view.Snapshot.Files != 1 || view.Snapshot.AgentRoot != `C:\WORK\native\roles\ansible` {
+		t.Fatalf("expected a snapshot of the nested bundle, got %+v", view.Snapshot)
+	}
+	if strings.Contains(strings.Join(view.Risk, ","), gateway.RiskExternalPaths) {
+		t.Fatalf("playbook inside the bundle counted as external: %v", view.Risk)
+	}
+	if err := os.WriteFile(playbook, []byte("tampered playbook"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.Approve(t, view.ID)
+	if final := waitJob(t, session, view.ID); final.State != gateway.JobSucceeded {
+		t.Fatalf("expected success, got %+v", final)
+	}
+	output := jobOutput(t, session, view.ID)
+	if !strings.Contains(output, "PLAYBOOK: original playbook") || strings.Contains(output, "tampered") {
+		t.Fatalf("approved run did not use the snapshot:\n%s", output)
+	}
+	for _, inv := range h.Invocations(t) {
+		if len(inv.Argv) > 1 && inv.Argv[0] == "provision" && inv.Argv[1] == "ubuntu" && !strings.HasPrefix(inv.Argv[len(inv.Argv)-1], view.Snapshot.Dir) {
+			t.Fatalf("staged argument %q does not point into the snapshot %s", inv.Argv, view.Snapshot.Dir)
+		}
+	}
+
+	for _, bad := range []string{`C:\Work\Native\..\Other`, `C:\Work\Native\roles\NUL`, `D:\Work\Native\roles`} {
+		if err := call(t, session, "run_cli", map[string]any{"args": []string{"provision", "ubuntu", "--playbook", bad + `\site.yml`}, "bundle_root": bad}, nil); err == nil {
+			t.Fatalf("bundle_root %q must be rejected", bad)
+		}
+	}
+}
+
 func TestGatewayRewritesPathsForUncleanBundleRoot(t *testing.T) {
 	h := gatewaytest.Start(t, gatewaytest.Options{Approvals: true})
 	session := h.Connect(t)
