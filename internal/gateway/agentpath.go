@@ -4,6 +4,7 @@ import (
 	"path"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 )
 
 // windowsAgentPaths lets agents on a Windows gateway host name their directories
@@ -30,11 +31,17 @@ func init() {
 }
 
 // plainWindowsComponent reports whether a path component names an ordinary file
-// or directory: no stream or drive colon, no trailing dot or space (Windows strips
-// them, so two spellings would name one file), no wildcard and no device name.
+// or directory: no stream or drive colon, no control character, no trailing dot
+// or space (Windows strips them, so two spellings would name one file), no
+// wildcard and no device name.
 func plainWindowsComponent(component string) bool {
-	if component == "" || strings.ContainsAny(component, `:*?"<>|`) {
+	if component == "" || !utf8.ValidString(component) || strings.ContainsAny(component, `:*?"<>|`) {
 		return false
+	}
+	for _, r := range component {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
 	}
 	if strings.HasSuffix(component, ".") || strings.HasSuffix(component, " ") {
 		return false

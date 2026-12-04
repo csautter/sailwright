@@ -51,14 +51,6 @@ type Snapshot struct {
 // skippedSnapshotDirs are never copied; they are not needed to run Ansible content.
 var skippedSnapshotDirs = map[string]bool{".git": true, "node_modules": true, ".venv": true}
 
-// TranslateAgentPath maps a path the agent sees (inside its container, or a drive
-// path of a native agent on a Windows host) to the host path that backs it. Only
-// configured agent workspaces are accepted.
-func TranslateAgentPath(agentPath string, workspaces []WorkspaceMapping) (string, WorkspaceMapping, error) {
-	translated, err := translateBundleRoot(agentPath, workspaces)
-	return translated.HostRoot, translated.Mapping, err
-}
-
 // bundleTranslation is a vetted bundle_root: the cleaned agent path, the workspace
 // that holds it, its slash-separated path below that workspace ("." for the
 // workspace itself) and the resolved host directory.
@@ -69,16 +61,24 @@ type bundleTranslation struct {
 	HostRoot  string
 }
 
+// translateBundleRoot maps a path the agent sees (inside its container, or a drive
+// path of a native agent on a Windows host) to the host path that backs it. Only
+// configured agent workspaces are accepted; the deepest one that holds the path
+// wins.
 func translateBundleRoot(agentPath string, workspaces []WorkspaceMapping) (bundleTranslation, error) {
 	cleaned, ok := parseAgentPath(agentPath)
 	if !ok {
 		return bundleTranslation{}, fmt.Errorf("bundle_root %q must be an absolute path inside the agent workspace", agentPath)
 	}
+	// Depth counts components: equivalent drive spellings (ß, SS) differ in bytes.
 	var best WorkspaceMapping
+	bestDepth := -1
 	rel := ""
 	for _, mapping := range workspaces {
-		if r, inside := agentPathRel(cleaned, mapping.Agent); inside && len(mapping.Agent) > len(best.Agent) {
-			best, rel = mapping, r
+		if r, inside := agentPathRel(cleaned, mapping.Agent); inside {
+			if components, _ := agentComponents(mapping.Agent); len(components) > bestDepth {
+				best, bestDepth, rel = mapping, len(components), r
+			}
 		}
 	}
 	if best.Agent == "" {

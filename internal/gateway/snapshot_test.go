@@ -34,16 +34,16 @@ func TestTranslateAgentPath(t *testing.T) {
 	}
 	workspaces := []WorkspaceMapping{{Agent: "/workspaces/repo", Host: host}, {Agent: "/workspaces/repo/nested", Host: filepath.Join(host, "other")}}
 
-	got, _, err := TranslateAgentPath("/workspaces/repo/ansible/", workspaces)
+	got, _, err := translateAgentPath("/workspaces/repo/ansible/", workspaces)
 	if err != nil || got != filepath.Join(host, "ansible") {
 		t.Fatalf("got %q, %v", got, err)
 	}
-	got, _, err = TranslateAgentPath("/workspaces/repo/nested/x", workspaces)
+	got, _, err = translateAgentPath("/workspaces/repo/nested/x", workspaces)
 	if err != nil || got != filepath.Join(host, "other", "x") {
 		t.Fatalf("expected the longest mapping to win, got %q, %v", got, err)
 	}
 	for _, bad := range []string{"relative/path", "/workspaces/repo/../../etc", "/workspaces/repository", "/etc"} {
-		if got, _, err := TranslateAgentPath(bad, workspaces); err == nil {
+		if got, _, err := translateAgentPath(bad, workspaces); err == nil {
 			t.Fatalf("expected %q to be rejected, got %q", bad, got)
 		}
 	}
@@ -57,7 +57,7 @@ func TestTranslateAgentPathRejectsSymlinkedRoot(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	workspaces := []WorkspaceMapping{{Agent: "/workspaces/repo", Host: host}}
-	if got, _, err := TranslateAgentPath("/workspaces/repo/link", workspaces); err == nil {
+	if got, _, err := translateAgentPath("/workspaces/repo/link", workspaces); err == nil {
 		t.Fatalf("expected symlinked bundle_root to be rejected, got %q", got)
 	}
 }
@@ -239,4 +239,10 @@ func TestCreateConfinedSnapshotFollowsSymlinksInsideWorkspace(t *testing.T) {
 	if snapshot.Files != 1 {
 		t.Fatalf("got %d files", snapshot.Files)
 	}
+}
+
+// translateAgentPath is translateBundleRoot in the shape the older tests use.
+func translateAgentPath(agentPath string, workspaces []WorkspaceMapping) (string, WorkspaceMapping, error) {
+	translated, err := translateBundleRoot(agentPath, workspaces)
+	return translated.HostRoot, translated.Mapping, err
 }

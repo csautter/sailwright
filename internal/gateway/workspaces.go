@@ -483,7 +483,7 @@ func (g *Gateway) toolWorkspaceRegister(_ context.Context, _ *mcp.CallToolReques
 		return nil, WorkspaceRegisterOutput{}, err
 	}
 	if !g.approver.Enabled() {
-		return nil, WorkspaceRegisterOutput{}, fmt.Errorf("registering workspace %s needs host approval, but the gateway has no approval console; ask the operator to run `%s` or to add it to agent_workspaces in gateway.yaml", resolved.Agent, operatorCommand("workspace", "add", resolved.Agent, resolved.Host))
+		return nil, WorkspaceRegisterOutput{}, fmt.Errorf("registering workspace %s needs host approval, but the gateway has no approval console; ask the operator to run `%s` in %s or to add it to agent_workspaces in gateway.yaml", resolved.Agent, operatorCommand("workspace", "add", resolved.Agent, resolved.Host), operatorShell())
 	}
 	id, err := newJobID()
 	if err != nil {
@@ -536,9 +536,8 @@ func (g *Gateway) toolWorkspaceRegister(_ context.Context, _ *mcp.CallToolReques
 }
 
 // operatorCommand renders a sailwright-gateway command line the operator can paste
-// into a shell. Arguments with spaces or shell metacharacters are quoted: double
-// quotes on Windows (cmd and PowerShell; Windows paths cannot contain them), single
-// quotes elsewhere.
+// into a shell: PowerShell on Windows, a POSIX shell elsewhere (see operatorShell).
+// Arguments that are not plain are quoted literally.
 func operatorCommand(args ...string) string {
 	parts := []string{"sailwright-gateway"}
 	for _, arg := range args {
@@ -547,22 +546,44 @@ func operatorCommand(args ...string) string {
 	return strings.Join(parts, " ")
 }
 
+// operatorShell names the shell that operatorCommand quotes for.
+func operatorShell() string {
+	if runtime.GOOS == "windows" {
+		return "PowerShell"
+	}
+	return "a shell"
+}
+
+// plainWindowsArg reports whether PowerShell reads arg unquoted as itself: ASCII
+// letters, digits and a few path characters, not starting with a dash. Anything
+// else, including Unicode quotes, dashes and spaces that PowerShell treats as
+// syntax, is quoted.
+func plainWindowsArg(arg string) bool {
+	if arg == "" || strings.HasPrefix(arg, "-") {
+		return false
+	}
+	for _, r := range arg {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(`\/:._+=`, r)) {
+			return false
+		}
+	}
+	return true
+}
+
 func quoteShellArg(arg string, windows bool) string {
-	// PowerShell treats typographic single quotes like ' and a leading @ or , as syntax.
-	special := " \t\"'$`;&|<>()*?[]{}!#~,@%‘’‚‛"
-	if !windows {
-		special += "\\"
-	}
-	if arg != "" && !strings.ContainsAny(arg, special) {
-		return arg
-	}
 	if windows {
+		if plainWindowsArg(arg) {
+			return arg
+		}
 		// PowerShell single quotes are literal: no $ or backtick expansion; each
-		// quote character inside is doubled.
+		// single-quote character inside, ASCII or typographic, is doubled.
 		for _, quote := range []string{"'", "‘", "’", "‚", "‛"} {
 			arg = strings.ReplaceAll(arg, quote, quote+quote)
 		}
 		return "'" + arg + "'"
+	}
+	if arg != "" && !strings.ContainsAny(arg, " \t\"'$`;&|<>()*?[]{}!#~\\") {
+		return arg
 	}
 	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 }

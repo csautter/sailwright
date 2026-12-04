@@ -35,7 +35,8 @@ func TestParseAgentPath(t *testing.T) {
 		// Names Windows does not treat as ordinary files: devices, streams, stripped
 		// trailing dots and spaces, wildcards.
 		`C:\work\NUL`, `C:\work\nul.txt`, `C:\work\Com1\x`, `C:\work\LPT9.log`, `C:\work\CONIN$`, `C:\work\a:b`,
-		`C:\work\site.yml::$DATA`, `C:\work\x.`, `C:\work\x \y`, `C:\work\*.yml`, `C:\work\a?b`} {
+		`C:\work\site.yml::$DATA`, `C:\work\x.`, `C:\work\x \y`, `C:\work\*.yml`, `C:\work\a?b`,
+		"C:\\work\\a\tb", "C:\\work\\a\x01b", "C:\\work\\a\x7fb", "C:\\work\\a\xffb"} {
 		if got, ok := parseAgentPath(raw); ok {
 			t.Errorf("parseAgentPath(%q) = %q, want refusal", raw, got)
 		}
@@ -106,12 +107,12 @@ func TestWindowsAgentPathsThroughSnapshotAndRisk(t *testing.T) {
 	}
 	workspaces := []WorkspaceMapping{{Agent: `C:\work\roles`, Host: host}}
 
-	got, mapping, err := TranslateAgentPath(`c:/WORK/roles/ansible/`, workspaces)
+	got, mapping, err := translateAgentPath(`c:/WORK/roles/ansible/`, workspaces)
 	if err != nil || got != filepath.Join(host, "ansible") || mapping.Agent != `C:\work\roles` {
 		t.Fatalf("got %q (%q), %v", got, mapping.Agent, err)
 	}
 	for _, bad := range []string{`C:\work\roles\..\..\Windows`, `C:\work\roles2`, `D:\work\roles`, `work\roles`} {
-		if got, _, err := TranslateAgentPath(bad, workspaces); err == nil {
+		if got, _, err := translateAgentPath(bad, workspaces); err == nil {
 			t.Errorf("expected %q to be rejected, got %q", bad, got)
 		}
 	}
@@ -159,6 +160,24 @@ func TestAgentPathEquivalenceIsConsistent(t *testing.T) {
 	}
 	if rel, ok := agentPathRel(`C:\W\Rôles\Site.yml`, `c:\w\RÔLES`); !ok || rel != "Site.yml" {
 		t.Fatalf("relative suffix must keep its spelling: %q %v", rel, ok)
+	}
+}
+
+// The deepest workspace wins even when an equivalent spelling of its path is
+// shorter in bytes than the parent's path ("ı" is two bytes, its upper case "I" one).
+func TestTranslateBundleRootPrefersDeeperWorkspace(t *testing.T) {
+	withWindowsAgentPaths(t, true)
+	parent, child := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(child, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	workspaces := []WorkspaceMapping{{Agent: `C:\ııı`, Host: parent}, {Agent: `C:\III\a`, Host: child}}
+	if err := os.MkdirAll(filepath.Join(parent, "a", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := translateBundleRoot(`C:\iii\A\x`, workspaces)
+	if err != nil || got.Mapping.Host != child || got.Rel != "x" {
+		t.Fatalf("got %+v, %v; want the child workspace", got, err)
 	}
 }
 
