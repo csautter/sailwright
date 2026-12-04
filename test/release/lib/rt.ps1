@@ -199,6 +199,114 @@ function Invoke-RtE2E([string]$Id, [string]$Desc, [string]$Run, [hashtable]$Env 
         -Env $Env -TimeoutSec $timeout -Match @('^ok\s', "--- PASS: $Test") -NoMatch @('--- FAIL')
 }
 
+# ---------------------------------------------------------------- pure helpers (tests/rt.Tests.ps1)
+
+# Get-RtAbsolutePathProblem explains why a kit path setting is unusable, or returns
+# ''. Checks run with the repository root as working directory while the kit itself
+# resolves paths against the shell's location, so a relative or drive-relative path
+# (C:out) would name two different directories.
+function Get-RtAbsolutePathProblem([string]$Name, [string]$Path) {
+    if (-not $Path) { return '' }
+    if ($Path -match '^[A-Za-z]:[\\/]' -or $Path -match '^[\\/]{2}[^\\/]') { return '' }
+    "$Name must be an absolute path (for example C:\rt\run1), got '$Path'"
+}
+
+# Get-RtOpenSshClientProblem returns '' when Dir holds ssh.exe and scp.exe together,
+# as TestVMAccess needs them. A host with only the OpenSSH server capability has
+# scp.exe without ssh.exe in System32\OpenSSH.
+function Get-RtOpenSshClientProblem([string]$Dir) {
+    $missing = @(foreach ($exe in 'ssh.exe', 'scp.exe') { if (-not (Test-Path -LiteralPath (Join-Path $Dir $exe) -PathType Leaf)) { $exe } })
+    if (-not $missing.Count) { return '' }
+    "missing $($missing -join ' and ') in $Dir; install the Windows OpenSSH client from an elevated PowerShell: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0"
+}
+
+# Get-RtVagrantBoxes parses `vagrant box list` into objects with Name and Provider.
+function Get-RtVagrantBoxes([string]$Output) {
+    foreach ($line in ($Output -split "`r?`n")) {
+        if ($line -match '^(\S+)\s+\(([^,\s)]+)') { [pscustomobject]@{ Name = $Matches[1]; Provider = $Matches[2] } }
+    }
+}
+
+# Get-RtHypervDefaultName is the Hyper-V VM and Vagrant box name of a default
+# (unnamed) instance, as pkg/build InstanceName and the deploy box settings use it.
+function Get-RtHypervDefaultName($Target) {
+    if ($Target.os -eq 'windows11') { return 'win11-packer' }
+    if ($Target.os -eq 'ubuntu') { $type = if ($Target.type) { $Target.type } else { 'server' }; return "linux-ubuntu-$type-packer" }
+    ''
+}
+
+# Get-RtBoxOnlyTargets returns the Hyper-V targets of a `destroy list --json`
+# listing that only exist because their Vagrant box is still registered: default
+# instance, box listed for the hyperv provider, no Hyper-V VM of that name. Without
+# a VM list (null, e.g. not elevated) nothing is classified.
+function Get-RtBoxOnlyTargets($Listing, [string]$BoxList, [string[]]$VmNames) {
+    if ($null -eq $VmNames) { return }
+    $boxes = @(Get-RtVagrantBoxes $BoxList | Where-Object Provider -eq 'hyperv' | ForEach-Object Name)
+    foreach ($t in @($Listing.targets)) {
+        if ($t.engine -ne 'hyperv' -or $t.name -or $t.fields.state -eq 'missing') { continue }
+        $name = Get-RtHypervDefaultName $t
+        if ($name -and $boxes -contains $name -and $VmNames -notcontains $name) {
+            [pscustomobject]@{ Target = ('{0}/{1}/{2}' -f $t.os, $t.type, $t.arch); Box = $name }
+        }
+    }
+}
+
+# Test-RtPathUnder tells whether Path lies inside one of Roots (case-insensitive,
+# whole path components only).
+function Test-RtPathUnder([string]$Path, [string[]]$Roots) {
+    if (-not $Path) { return $false }
+    $full = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+    foreach ($root in $Roots) {
+        if (-not $root) { continue }
+        $r = [IO.Path]::GetFullPath($root).TrimEnd('\', '/')
+        if ($full.Equals($r, [StringComparison]::OrdinalIgnoreCase) -or $full.StartsWith("$r\", [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    $false
+}
+
+# Test-RtCommandLineNames tells whether a process command line names one of Roots
+# or a path inside it. The root must end at a path separator, quote, space or the
+# end, so run "x-20261204" does not claim the processes of run "x-20261204b".
+function Test-RtCommandLineNames([string]$CommandLine, [string[]]$Roots) {
+    if (-not $CommandLine) { return $false }
+    foreach ($root in $Roots) {
+        if (-not $root) { continue }
+        $pattern = '(?i)' + [regex]::Escape($root.TrimEnd('\', '/')) + '(?=[\\/"\s]|$)'
+        if ($CommandLine -match $pattern) { return $true }
+    }
+    $false
+}
+
+# Select-RtRunVMs returns the VMs whose configuration, checkpoint or disk paths
+# all lie inside Roots, so only VMs that a run created in its own directories are
+# picked. VMs are objects with Id, Name, Paths (string[]).
+function Select-RtRunVMs($VMs, [string[]]$Roots) {
+    foreach ($vm in @($VMs)) {
+        $paths = @($vm.Paths | Where-Object { $_ })
+        if (-not $paths.Count) { continue }
+        if (@($paths | Where-Object { -not (Test-RtPathUnder $_ $Roots) }).Count -eq 0) { $vm }
+    }
+}
+
+# Select-RtPhaseSummaries picks, for each phase, the summary of the last run
+# directory in RunDirs that has one. Earlier summaries of the same phase are
+# returned with Superseded = true, so a report can name them.
+function Select-RtPhaseSummaries([string[]]$RunDirs) {
+    $latest = [ordered]@{}
+    $all = New-Object System.Collections.Generic.List[object]
+    foreach ($run in $RunDirs) {
+        foreach ($dir in @(Get-ChildItem -Directory -LiteralPath $run -ErrorAction SilentlyContinue | Sort-Object Name)) {
+            $summary = Join-Path $dir.FullName 'summary.md'
+            if (-not (Test-Path -LiteralPath $summary)) { continue }
+            $entry = [pscustomobject]@{ Phase = $dir.Name; RunDir = $run; Summary = $summary; Results = (Join-Path $dir.FullName 'results.tsv'); Superseded = $false }
+            if ($latest.Contains($dir.Name)) { $latest[$dir.Name].Superseded = $true }
+            $latest[$dir.Name] = $entry
+            $all.Add($entry)
+        }
+    }
+    $all
+}
+
 function Complete-RtPhase {
     $rows = @(Get-Content -Path $script:RtResults -Encoding UTF8 | Where-Object { $_ } | ForEach-Object { , ($_ -split "`t") })
     $count = { param($s) @($rows | Where-Object { $_[1] -eq $s }).Count }

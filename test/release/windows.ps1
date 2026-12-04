@@ -30,7 +30,16 @@ $Bin = Join-Path $BinDir 'sailwright.exe'
 $Gw = Join-Path $BinDir 'sailwright-gateway.exe'
 if (-not $env:RT_RUN_DIR) { $env:RT_RUN_DIR = Join-Path $script:RtKitDir ("out\{0}-{1}" -f (Get-RtHost), (Get-Date -Format yyyyMMdd)) }
 $RunDir = $env:RT_RUN_DIR
+# Checks run in the repository root, the kit in the caller's location: a relative
+# path would name two directories. Refuse it before anything is written.
+$pathProblem = Get-RtAbsolutePathProblem RT_RUN_DIR $RunDir
+if (-not $pathProblem -and $env:RT_APPDATA -notin @('', 'default', 'reuse')) { $pathProblem = Get-RtAbsolutePathProblem RT_APPDATA $env:RT_APPDATA }
+if ($pathProblem) { Write-Error $pathProblem; exit 2 }
 $AppData = Get-Setting RT_APPDATA (Join-Path $RunDir 'appdata')
+# Packer and Vagrant put Hyper-V scratch VMs and disks under TEMP. The kit points
+# TEMP into the run directory, so leftovers of an aborted build belong to the run
+# and the cleanup phase can find them without guessing.
+$RunTemp = Join-Path $RunDir 'tmp'
 $Target = Get-Setting RT_TARGET 'ubuntu/server/amd64'
 $GatewayPort = Get-Setting RT_GATEWAY_PORT '7399'
 $Parts = $Target.Split('/')
@@ -40,8 +49,58 @@ if ($TType) { $TargetArgs += @('--type', $TType) }
 $HyperVName = Get-Setting RT_HYPERV_VM_NAME ("linux-{0}-{1}-packer" -f $TOs, $TType)
 $Insecure = if ((Get-Setting RT_ALLOW_INSECURE_CREDENTIALS) -eq '1') { @('--allow-insecure-credentials') } else { @() }
 
-function Get-AppDataEnv { if ($AppData -eq 'default') { @{} } else { @{ DEV_ALCHEMY_APP_DATA_DIR = $AppData } } }
+function Get-AppDataEnv {
+    New-Item -ItemType Directory -Force -Path $RunTemp | Out-Null
+    $envs = @{ TEMP = $RunTemp; TMP = $RunTemp }
+    if ($AppData -ne 'default') { $envs['DEV_ALCHEMY_APP_DATA_DIR'] = $AppData }
+    $envs
+}
 function Get-AppDataRoot { if ($AppData -eq 'default') { Join-Path $env:LOCALAPPDATA 'dev-alchemy' } else { $AppData } }
+
+# Test-TargetBuilt tells whether the app data dir AppDir holds a usable build
+# artifact of the target (complete, or unverified from an older version).
+function Test-TargetBuilt([string]$AppDir) {
+    $result = Invoke-RtProcess -File $Bin -Arguments @('build', 'list', '--json') -Env @{ DEV_ALCHEMY_APP_DATA_DIR = $AppDir } -TimeoutSec 600
+    try {
+        foreach ($t in ($result.Stdout | ConvertFrom-Json).targets) {
+            if ($t.os -eq $TOs -and ([string]$t.type) -eq $TType -and $t.arch -eq $TArch) { return ([string]$t.fields.build -in @('exists', 'unverified')) }
+        }
+    } catch { Write-Verbose "build list of $AppDir unreadable: $($_.Exception.Message)" }
+    $false
+}
+
+# Find-BuiltAppData lists the app data dirs of other run directories next to this
+# one that hold a complete build of the target, newest first.
+function Find-BuiltAppData {
+    $parent = Split-Path -Parent $RunDir
+    foreach ($run in @(Get-ChildItem -Directory -LiteralPath $parent -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)) {
+        $dir = Join-Path $run.FullName 'appdata'
+        if ($run.FullName -ne $RunDir -and (Test-Path -LiteralPath $dir) -and (Test-TargetBuilt $dir)) { $dir }
+    }
+}
+
+# RT_APPDATA=reuse takes the app data of the newest other run directory that built
+# the target, so a rerun of vm or gateway in a fresh run directory finds the
+# artifact without copying paths around.
+if ($AppData -eq 'reuse') {
+    if (-not (Test-Path $Bin)) { Write-Error "RT_APPDATA=reuse needs the binary under test ($Bin); run the kit phase first."; exit 2 }
+    $AppData = @(Find-BuiltAppData)[0]
+    if (-not $AppData) { Write-Error "RT_APPDATA=reuse: no run directory next to $RunDir holds a build of $Target; run the build phase or set RT_APPDATA to an app data path."; exit 2 }
+    Write-Host "RT_APPDATA=reuse: using $AppData"
+}
+
+# Assert-TargetBuilt records whether the selected app data holds the build of the
+# target. Without it every VM check fails with a Vagrant error about a missing .box,
+# so the vm and gateway phases stop at once and name the run directories that
+# have one.
+function Assert-TargetBuilt([string]$Id) {
+    $appDir = Get-AppDataRoot
+    if (Test-TargetBuilt $appDir) { Add-RtPass $Id "build artifact of $Target in the app data" $appDir; return $true }
+    $found = @(Find-BuiltAppData)
+    $hint = if ($found.Count) { "set RT_APPDATA=reuse or RT_APPDATA=$($found[0])" } else { 'run the build phase first' }
+    Add-RtFail $Id "build artifact of $Target in the app data" "none in $appDir; $hint"
+    $false
+}
 
 # Sw runs a CLI check with the selected app data.
 function Sw([string]$Id, [string]$Desc, [string[]]$Arguments, [hashtable]$Extra = @{}, [int]$TimeoutSec = 3600, [string[]]$Match = @(), [string[]]$NoMatch = @(), [switch]$NonZero, [switch]$AnyExit, [scriptblock]$Json) {
@@ -58,7 +117,7 @@ function Get-TargetField([string]$Command, [string]$Field) {
         foreach ($t in $listing.targets) {
             if ($t.os -eq $TOs -and ([string]$t.type) -eq $TType -and $t.arch -eq $TArch) { return [string]$t.fields.$Field }
         }
-    } catch { }
+    } catch { Write-Verbose "$Command list unreadable: $($_.Exception.Message)" }
     ''
 }
 
@@ -109,13 +168,46 @@ function Invoke-PhasePreflight {
     if ($env:CYGWIN_BASH_PATH) { Add-RtPass PRE-09 'Cygwin bash for WinRM tests' $env:CYGWIN_BASH_PATH } else { Add-RtSkip PRE-09 'Cygwin bash for WinRM tests' 'CYGWIN_BASH_PATH not set' }
     if (Test-Path $Bin) {
         Invoke-RtScript PRE-10 'binary under test' "Get-FileHash '$Bin','$Gw' -Algorithm SHA256 | Format-Table Hash,Path; & '$Bin' version"
+        # A registered Hyper-V Vagrant box makes its target "exist" without a VM. Report
+        # it apart (PRE-11b), so PRE-11 names only real VMs.
+        $vagrant = Get-Command vagrant -ErrorAction SilentlyContinue
+        $boxList = if ($vagrant) { (Invoke-RtProcess -File $vagrant.Source -Arguments @('box', 'list') -TimeoutSec 300).Stdout } else { '' }
+        $vmNames = $null
+        if (Test-Elevated) { try { $vmNames = @(Get-VM -ErrorAction Stop | ForEach-Object Name) } catch { Write-RtNote "Get-VM failed, registered boxes are not told apart: $($_.Exception.Message)" } }
+        $script:BoxOnly = @()
+        $script:BoxList = $boxList
+        $script:VmNames = $vmNames
         foreach ($mode in 'default', 'isolated') {
             $envs = if ($mode -eq 'isolated') { Get-AppDataEnv } else { @{} }
             Invoke-RtCheck -Id "PRE-11-$mode" -Desc "no managed VM exists ($mode app data)" -File $Bin -Arguments @('destroy', 'list', '--json') -Env $envs `
-                -Json { param($d) -not ($d.targets | Where-Object { $_.fields.state -ne 'missing' }) }
+                -Json {
+                    param($d)
+                    $boxOnly = @(Get-RtBoxOnlyTargets $d $script:BoxList $script:VmNames)
+                    $script:BoxOnly += $boxOnly
+                    $skip = @($boxOnly | ForEach-Object Target)
+                    -not ($d.targets | Where-Object { $_.fields.state -ne 'missing' -and $skip -notcontains ('{0}/{1}/{2}' -f $_.os, $_.type, $_.arch) })
+                }
         }
+        $boxes = @($script:BoxOnly | Sort-Object Box -Unique)
+        if ($boxes.Count) {
+            $names = ($boxes | ForEach-Object { "$($_.Box) ($($_.Target))" }) -join ', '
+            Add-RtFail PRE-11b 'no Hyper-V Vagrant box registered without its VM' "registered box without a VM: $names. Create and build checks treat the target as existing. Check with 'vagrant box list'; if nobody else uses it, remove it with 'vagrant box remove <name> --provider hyperv'"
+        } elseif ($null -eq $vmNames) {
+            Add-RtSkip PRE-11b 'no Hyper-V Vagrant box registered without its VM' 'needs an elevated shell for Get-VM'
+        } else { Add-RtPass PRE-11b 'no Hyper-V Vagrant box registered without its VM' }
     } else { Add-RtSkip PRE-10 'binary under test' 'run the kit phase first' }
     if ($env:RT_DISPOSABLE -eq '1') { Add-RtPass PRE-12 'operator declared this machine disposable' } else { Write-RtNote 'RT_DISPOSABLE is not set: host-modifying phases will refuse to run' }
+    $sshProblem = Get-RtOpenSshClientProblem (Join-Path $env:SystemRoot 'System32\OpenSSH')
+    if ($sshProblem) { Add-RtFail PRE-13 'Windows OpenSSH client (ssh.exe and scp.exe together, for GW-06)' $sshProblem } else { Add-RtPass PRE-13 'Windows OpenSSH client (ssh.exe and scp.exe together, for GW-06)' }
+    # An ignored vendor/ left from an older checkout breaks every go build with
+    # "inconsistent vendoring", which the kit phase reports only as six failures.
+    if (Test-Path -LiteralPath (Join-Path $Repo 'vendor')) {
+        $go = Get-Command go -ErrorAction SilentlyContinue
+        if ($go) {
+            Invoke-RtCheck -Id PRE-14 -Desc 'vendor/ matches go.mod (else move the ignored vendor/ out of the checkout)' -File $go.Source -Arguments @('list', './cmd/...') -TimeoutSec 600 -NoMatch @('inconsistent vendoring')
+        } else { Add-RtSkip PRE-14 'vendor/ matches go.mod' 'go not on PATH' }
+    } else { Add-RtPass PRE-14 'no vendor/ directory in the checkout' }
+    Add-RtPass PRE-15 'run directory is absolute' $RunDir
     Complete-RtPhase
 }
 
@@ -282,7 +374,7 @@ function Invoke-PhaseBuild {
     Assert-Bin
     Initialize-RtPhase build
     $sampler = Join-Path $script:RtPhaseDir 'logs\BLD-02.samples.log'
-    $job = Start-Job -ScriptBlock { param($file) while ($true) { Get-Process vmconnect, VirtualBox, packer, vagrant -ErrorAction SilentlyContinue | ForEach-Object { "$(Get-Date -Format HH:mm:ss) $($_.ProcessName) $($_.Id)" } | Add-Content $file; Start-Sleep 10 } } -ArgumentList $sampler
+    $job = Start-Job -ScriptBlock { while ($true) { Get-Process vmconnect, VirtualBox, packer, vagrant -ErrorAction SilentlyContinue | ForEach-Object { "$(Get-Date -Format HH:mm:ss) $($_.ProcessName) $($_.Id)" } | Add-Content $using:sampler; Start-Sleep 10 } }
     Sw BLD-01 "full headless Hyper-V build of $Target" (@('build') + $TargetArgs + @('--engine', 'hyperv', '--headless')) -TimeoutSec 21600
     Stop-Job $job; Remove-Job $job
     Invoke-RtScript BLD-02 'headless: no vmconnect window during the build' "Get-Content '$sampler' -ErrorAction SilentlyContinue" -AnyExit -NoMatch @('vmconnect')
@@ -306,6 +398,7 @@ function Invoke-PhaseBuild {
 function Invoke-PhaseVm {
     Assert-Bin
     Initialize-RtPhase vm
+    if (-not (Assert-TargetBuilt VM-00)) { Complete-RtPhase; return }
     Invoke-RtE2E VM-01 'E2E vm-access-cli: identity, info, two create/destroy cycles' 'TestScenarios/vm-access-cli$' (Get-E2EEnv)
     Invoke-RtE2E VM-02 'E2E vm-lifecycle and destroy-idempotent' 'TestScenarios/(vm-lifecycle|destroy-idempotent)$' (Get-E2EEnv)
 
@@ -383,12 +476,19 @@ function Start-RtGateway([string]$Mode, [string]$Log) {
     $gwArgs = @('--state-dir', "`"$state`"", 'serve', '--config', "`"$state\gateway.yaml`"", '--binary', "`"$Bin`"")
     # Without a terminal the binary cannot be confirmed interactively, so pin its hash.
     if ($Mode -ne '--bypass-approvals') { $gwArgs += @('--binary-sha256', (Get-FileHash -Algorithm SHA256 -LiteralPath $Bin).Hash.ToLowerInvariant()) }
-    $backup = $env:DEV_ALCHEMY_APP_DATA_DIR
-    if ($AppData -ne 'default') { $env:DEV_ALCHEMY_APP_DATA_DIR = $AppData }
-    $script:GwProcess = Start-Process -FilePath $Gw -ArgumentList ($gwArgs + $Mode) `
-        -PassThru -NoNewWindow -RedirectStandardOutput $Log -RedirectStandardError "$Log.err"
-    $null = $script:GwProcess.Handle
-    $env:DEV_ALCHEMY_APP_DATA_DIR = $backup
+    # The gateway and the builds it starts inherit the app data and the run's TEMP.
+    $backup = @{}
+    foreach ($entry in (Get-AppDataEnv).GetEnumerator()) {
+        $backup[$entry.Key] = [Environment]::GetEnvironmentVariable($entry.Key)
+        [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value)
+    }
+    try {
+        $script:GwProcess = Start-Process -FilePath $Gw -ArgumentList ($gwArgs + $Mode) `
+            -PassThru -NoNewWindow -RedirectStandardOutput $Log -RedirectStandardError "$Log.err"
+        $null = $script:GwProcess.Handle
+    } finally {
+        foreach ($entry in $backup.GetEnumerator()) { [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value) }
+    }
     $env:SAILWRIGHT_GATEWAY_DIR = $agent
     $env:SAILWRIGHT_GATEWAY_URL = "http://127.0.0.1:$GatewayPort/mcp"
     Wait-RtGatewayReady -Process $script:GwProcess -Gw $Gw
@@ -422,6 +522,7 @@ function Complete-RtGateway {
 function Invoke-PhaseGateway {
     Assert-Bin
     Initialize-RtPhase gateway
+    if (-not (Assert-TargetBuilt GW-00)) { Complete-RtPhase; return }
     $state = Get-RtGatewayState
     Remove-Item -Recurse -Force (Get-RtGatewayRoot) -ErrorAction SilentlyContinue
     $env:Path = "$BinDir;$env:Path"
@@ -463,7 +564,8 @@ if (`$opened -lt 1 -or `$opened -ne `$closed.Count -or `$moved -lt 1) { throw 't
             Sw GW-24 'cleanup CLI VM' (@('destroy') + $TargetArgs)
             Stop-RtGateway
         } else { Add-RtFail GW-20 'gateway starts with --no-approvals' "see $log" }
-        Add-RtManual GW-30 'approval console: CLI-created VM via MCP vm_info' "Start '$Gw --state-dir <new empty dir outside the checkout> serve --binary $Bin' in an elevated terminal (no bypass), so no earlier ownership records or grants apply. Create the VM with the CLI. Ask the agent to call vm_info for ${Target}: the console shows vm_access_decision with VM_NOT_CREATED_BY_GATEWAY; type approve <id>; tunnels work. Destroy/recreate with the CLI (once with list_targets between, once without): the tunnel answers 'VM was recreated outside this gateway' until vm_info is approved again."
+        $appArg = if ($AppData -ne 'default') { " -AppData '$AppData'" } else { '' }
+        Add-RtManual GW-30 'approval console: CLI-created VM via MCP vm_info' "In an elevated terminal run 'test\release\gateway-manual.ps1$appArg' (new empty state dir, no bypass, binaries from $BinDir) and set the printed variables in a second terminal. Create the VM with the CLI. Ask the agent to call vm_info for ${Target}: the console shows vm_access_decision with VM_NOT_CREATED_BY_GATEWAY ('was not created by this gateway'); type approve <id>; tunnels work. Destroy/recreate with the CLI (once with list_targets between, once without): the tunnel answers 'VM was recreated outside this gateway' until vm_info is approved again. -Legacy repeats it with a legacy isolated state dir."
     } finally {
         Complete-RtGateway
         Remove-Item Env:SAILWRIGHT_GATEWAY_DIR, Env:SAILWRIGHT_GATEWAY_URL -ErrorAction SilentlyContinue
@@ -482,19 +584,127 @@ function Invoke-PhaseCleanup {
     }
     Invoke-RtScript CL-02 'no kit gateway left' "Get-CimInstance Win32_Process | Where-Object { `$_.CommandLine -like '*$($RunDir -replace "'", "''")*' } | Select-Object ProcessId,CommandLine" -NoMatch @('sailwright-gateway')
     Invoke-RtScript CL-03 'run directory size (delete appdata after reporting)' "'{0:N1} GB' -f ((Get-ChildItem -Recurse -File '$RunDir' -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1GB)" -AnyExit
+    Invoke-RunLeftovers
     Complete-RtPhase
+}
+
+# Get-RunRoots are the directories that only this run writes to: the run directory
+# (with its TEMP) and an app data dir outside it. The default app data is shared
+# with the operator and never counts.
+function Get-RunRoots {
+    $roots = @($RunDir)
+    if ($AppData -ne 'default' -and -not (Test-RtPathUnder $AppData @($RunDir))) { $roots += $AppData }
+    $roots
+}
+
+# Invoke-RunLeftovers finds what an aborted build or VM check of this run left:
+# Hyper-V VMs whose files all lie in the run's directories, and Packer, Vagrant or
+# Ruby processes whose command line names them, and VM disks in the run's TEMP. It
+# only reports (CL-04 to CL-06) unless RT_CLEANUP_APPLY=1; then it stops those
+# processes, turns off and removes those VMs by id and, once no VM of the run is
+# left, deletes the run's TEMP. Nothing outside the run's directories is touched;
+# with RT_APPDATA=reuse the reused app data counts as the run's.
+function Invoke-RunLeftovers {
+    $roots = @(Get-RunRoots)
+    $apply = (Get-Setting RT_CLEANUP_APPLY) -eq '1'
+    $procs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'packer%' OR Name = 'vagrant.exe' OR Name = 'ruby.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { Test-RtCommandLineNames $_.CommandLine $roots })
+    if ($procs.Count) {
+        $list = ($procs | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', '
+        if ($apply) {
+            foreach ($p in $procs) { & taskkill.exe /PID $p.ProcessId /T /F 2>$null | Out-Null }
+            Add-RtPass CL-04 'processes of the run stopped' $list
+        } else { Add-RtFail CL-04 'no Packer, Vagrant or Ruby process of the run left' "$list; rerun cleanup with RT_CLEANUP_APPLY=1 to stop them" }
+    } else { Add-RtPass CL-04 'no Packer, Vagrant or Ruby process of the run left' }
+
+    # VMs first: the run's TEMP may hold their disks, so it is deleted only once no VM
+    # of the run is left.
+    $vmsGone = $false
+    $vms = $null
+    if (Test-Elevated) {
+        try {
+            $vms = @(Get-VM -ErrorAction Stop | ForEach-Object {
+                    [pscustomobject]@{ Id = $_.Id; Name = $_.Name
+                        Paths = @($_.ConfigurationLocation, $_.CheckpointFileLocation, $_.SmartPagingFilePath) + @(Get-VMHardDiskDrive -VM $_ -ErrorAction Stop | ForEach-Object Path) }
+                })
+        } catch { Add-RtFail CL-05 'no Hyper-V VM of the run left' "Get-VM failed: $($_.Exception.Message)" }
+    } else { Add-RtSkip CL-05 'no Hyper-V VM of the run left' 'needs an elevated shell for Get-VM' }
+    if ($null -ne $vms) {
+        $ours = @(Select-RtRunVMs $vms $roots)
+        $names = ($ours | ForEach-Object { "$($_.Name) ($($_.Id))" }) -join ', '
+        if (-not $ours.Count) { Add-RtPass CL-05 'no Hyper-V VM of the run left'; $vmsGone = $true }
+        elseif (-not $apply) { Add-RtFail CL-05 'no Hyper-V VM of the run left' "$names; rerun cleanup with RT_CLEANUP_APPLY=1 to remove them" }
+        else {
+            $failed = @()
+            foreach ($vm in $ours) {
+                try {
+                    $live = Get-VM -Id $vm.Id -ErrorAction Stop
+                    if ($live.State -ne 'Off') { Stop-VM -VM $live -TurnOff -Force -ErrorAction Stop }
+                    Remove-VM -VM $live -Force -ErrorAction Stop
+                } catch { $failed += "$($vm.Name) ($($vm.Id)): $($_.Exception.Message)" }
+            }
+            if ($failed.Count) { Add-RtFail CL-05 'Hyper-V VMs of the run removed' ($failed -join '; ') }
+            else { Add-RtPass CL-05 'Hyper-V VMs of the run removed' $names; $vmsGone = $true }
+        }
+    }
+
+    # Disks and Hyper-V scratch directories in the run's TEMP mean an aborted build;
+    # other files there (installer logs, Go build files) are harmless.
+    $items = @(Get-ChildItem -Force -LiteralPath $RunTemp -ErrorAction SilentlyContinue)
+    $heavy = @(Get-ChildItem -Recurse -Force -LiteralPath $RunTemp -Include '*.vhd', '*.vhdx', '*.avhdx', '*.vmcx', '*.vmgs' -ErrorAction SilentlyContinue) + @($items | Where-Object { $_.PSIsContainer -and $_.Name -like 'hyperv*' })
+    if (-not $items.Count) { Add-RtPass CL-06 'run TEMP has no build leftovers' }
+    elseif (-not $apply) {
+        if ($heavy.Count) { Add-RtFail CL-06 'run TEMP has no build leftovers' "$($heavy.Count) VM disks or scratch dirs in $RunTemp; rerun cleanup with RT_CLEANUP_APPLY=1 to delete them" }
+        else { Add-RtPass CL-06 'run TEMP has no build leftovers' "$($items.Count) other entries in $RunTemp" }
+    } elseif (-not $vmsGone) {
+        Add-RtSkip CL-06 'run TEMP removed' "kept $RunTemp until CL-05 confirms that no VM of the run is left"
+    } else {
+        Remove-Item -Recurse -Force -LiteralPath $RunTemp -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $RunTemp) { Add-RtFail CL-06 'run TEMP removed' "$RunTemp still exists (a file is in use?)" } else { Add-RtPass CL-06 'run TEMP removed' $RunTemp }
+    }
+}
+
+$PhaseOrder = @('preflight', 'kit', 'cli', 'selfupdate', 'install', 'hyperv-verify', 'provision-local', 'build', 'vm', 'gateway', 'cleanup')
+
+# Resolve-ReportRuns turns RT_REPORT_RUNS (run directories separated by ';',
+# oldest first, absolute or names next to this run) into paths. This run comes
+# last unless it is listed.
+function Resolve-ReportRuns {
+    $parent = Split-Path -Parent $RunDir
+    $runs = @(foreach ($item in ((Get-Setting RT_REPORT_RUNS) -split ';')) {
+            $item = $item.Trim()
+            if (-not $item) { continue }
+            $path = if (Get-RtAbsolutePathProblem RT_REPORT_RUNS $item) { Join-Path $parent $item } else { $item }
+            if (-not (Test-Path -LiteralPath $path -PathType Container)) { throw "RT_REPORT_RUNS: no run directory $path" }
+            (Resolve-Path -LiteralPath $path).Path
+        })
+    if (-not ($runs | Where-Object { $_ -eq $RunDir })) { $runs += $RunDir }
+    $runs
 }
 
 function Invoke-PhaseReport {
     $report = Join-Path $RunDir 'report.md'
+    $runs = @(Resolve-ReportRuns)
+    $entries = @(Select-RtPhaseSummaries $runs)
+    $current = @($entries | Where-Object { -not $_.Superseded } | Sort-Object { $i = [array]::IndexOf($PhaseOrder, $_.Phase); if ($i -lt 0) { 99 } else { $i } })
     $lines = @("# Release test report: $(Get-Setting RT_PLAN 'unspecified') on $(Get-RtHost)", '', "- commit: $(& git -C $Repo rev-parse HEAD)", "- binary version: $Version", "- target: $Target", "- app data: $AppData", '')
-    foreach ($dir in Get-ChildItem -Directory $RunDir) {
-        $summary = Join-Path $dir.FullName 'summary.md'
-        if (Test-Path $summary) { $lines += (Get-Content $summary | ForEach-Object { $_ -replace '^# ', '## ' }) + '' }
+    if ($runs.Count -gt 1) {
+        $lines += @('## Runs', '', 'The last run of a phase counts; earlier runs of it are listed as superseded.', '', '| Phase | Run | Superseded runs |', '| --- | --- | --- |')
+        foreach ($e in $current) {
+            $older = @($entries | Where-Object { $_.Superseded -and $_.Phase -eq $e.Phase } | ForEach-Object { Split-Path -Leaf $_.RunDir })
+            $lines += "| $($e.Phase) | $(Split-Path -Leaf $e.RunDir) | $($older -join ', ') |"
+        }
+        $lines += ''
+    }
+    foreach ($e in $current) {
+        $title = if ($runs.Count -gt 1) { " (run $(Split-Path -Leaf $e.RunDir))" } else { '' }
+        $lines += (Get-Content $e.Summary | ForEach-Object { if ($_ -match '^# ') { ($_ -replace '^# ', '## ') + $title } else { $_ } }) + ''
     }
     Set-Content -Path $report -Value $lines -Encoding UTF8
     Write-Host "report: $report"
-    Get-ChildItem -Recurse $RunDir -Filter results.tsv | Get-Content | Where-Object { ($_ -split "`t")[1] -eq 'FAIL' }
+    foreach ($e in $current) {
+        if (Test-Path -LiteralPath $e.Results) { Get-Content $e.Results | Where-Object { ($_ -split "`t")[1] -eq 'FAIL' } | ForEach-Object { "$($e.Phase): $_" } }
+    }
 }
 
 if (-not $Phases) {
