@@ -175,6 +175,14 @@ function Save-VmInventory {
     } catch { Write-RtNote "Get-VM failed, no VM inventory recorded: $($_.Exception.Message)" }
 }
 
+# Start-RunRecorder records, for the rest of the phase, every process the kit
+# starts, with its start time, in <run dir>\processes-started.tsv. A Packer
+# process that outlives a cancelled build is then provably the run's.
+function Start-RunRecorder {
+    try { $script:RtProcessJob = Start-RtProcessRecorder (Join-Path $RunDir 'processes-started.tsv') $PID }
+    catch { Write-RtNote "no process record: $($_.Exception.Message)" }
+}
+
 
 # ---------------------------------------------------------------- preflight
 function Invoke-PhasePreflight {
@@ -410,6 +418,7 @@ function Invoke-PhaseBuild {
     Assert-Bin
     Initialize-RtPhase build
     Save-VmInventory
+    Start-RunRecorder
     $sampler = Join-Path $script:RtPhaseDir 'logs\BLD-02.samples.log'
     $job = Start-Job -ScriptBlock { while ($true) { Get-Process vmconnect, VirtualBox, packer, vagrant -ErrorAction SilentlyContinue | ForEach-Object { "$(Get-Date -Format HH:mm:ss) $($_.ProcessName) $($_.Id)" } | Add-Content $using:sampler; Start-Sleep 10 } }
     Sw BLD-01 "full headless Hyper-V build of $Target" (@('build') + $TargetArgs + @('--engine', 'hyperv', '--headless')) -TimeoutSec 21600
@@ -450,6 +459,7 @@ function Invoke-PhaseVm {
     Assert-Bin
     Initialize-RtPhase vm
     Save-VmInventory
+    Start-RunRecorder
     if (-not (Assert-TargetBuilt VM-00)) { Complete-RtPhase; return }
     Invoke-RtE2E VM-01 'E2E vm-access-cli: identity, info, two create/destroy cycles' 'TestScenarios/vm-access-cli$' (Get-E2EEnv)
     Invoke-RtE2E VM-02 'E2E vm-lifecycle and destroy-idempotent' 'TestScenarios/(vm-lifecycle|destroy-idempotent)$' (Get-E2EEnv)
@@ -576,6 +586,7 @@ function Invoke-PhaseGateway {
     Assert-Bin
     Initialize-RtPhase gateway
     Save-VmInventory
+    Start-RunRecorder
     if (-not (Assert-TargetBuilt GW-00)) { Complete-RtPhase; return }
     $state = Get-RtGatewayState
     Remove-Item -Recurse -Force (Get-RtGatewayRoot) -ErrorAction SilentlyContinue
@@ -690,9 +701,9 @@ function Get-DiskChain([string[]]$Disks) {
 
 # Invoke-RunLeftovers finds what an aborted build or VM check of the source run
 # (Resolve-CleanupSource) left, and only that. A resource belongs to the run when
-# it is tied to the run directory and is younger than it:
-# - Packer, Vagrant or Ruby processes whose command line names the run directory
-#   and that started after it was created (CL-04);
+# the run recorded it or it is tied to the run directory and younger than it:
+# - Packer, Vagrant or Ruby processes that the run recorded as started by the kit
+#   (processes-started.tsv, same id and start time) and that still run (CL-04);
 # - Hyper-V VMs whose files all lie in the run directory, created after it and
 #   missing from the inventory the run recorded before its first VM phase (CL-05);
 # - VM disks and Hyper-V scratch dirs in the run's TEMP (CL-06).
@@ -707,9 +718,16 @@ function Invoke-RunLeftovers {
     $apply = (Get-Setting RT_CLEANUP_APPLY) -eq '1'
     if ($source -ne $RunDir) { Write-RtNote "cleanup looks for leftovers of $source (created $since)" }
 
+    # Processes count only when the run recorded them as its own descendants
+    # (Start-RunRecorder); a command line or start time alone proves nothing.
     $filter = "Name LIKE 'packer%' OR Name = 'vagrant.exe' OR Name = 'ruby.exe'"
+    $recordFile = Join-Path $source 'processes-started.tsv'
+    $records = @(Get-Content -LiteralPath $recordFile -ErrorAction SilentlyContinue)
     try {
-        $procs = @(Select-RtRunProcesses @(Get-CimInstance Win32_Process -Filter $filter -ErrorAction Stop) $roots $since)
+        $candidates = @(Get-CimInstance Win32_Process -Filter $filter -ErrorAction Stop)
+        $procs = @(Select-RtRecordedProcesses $candidates $records @('packer*', 'vagrant.exe', 'ruby.exe'))
+        $unproven = @($candidates | Where-Object { $_.CreationDate -ge $since -and $procs.ProcessId -notcontains $_.ProcessId })
+        if ($unproven.Count) { Write-RtNote "not recorded as the run's, left alone: $(($unproven | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', ')" }
         $list = ($procs | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', '
         if (-not $procs.Count) { Add-RtPass CL-04 'no Packer, Vagrant or Ruby process of the run left' }
         elseif (-not $apply) { Add-RtFail CL-04 'no Packer, Vagrant or Ruby process of the run left' "$list; rerun cleanup with RT_CLEANUP_APPLY=1 to stop them" }

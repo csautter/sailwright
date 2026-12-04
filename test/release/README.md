@@ -153,17 +153,21 @@ Each phase writes `test/release/out/<host>-<date>/<phase>/`:
   built the target, so a rerun in a fresh run directory needs no copied path.
 - The kit points `TEMP` and `TMP` of the CLI, the E2E runner and the gateway into
   `<run dir>\tmp`, where Packer and Vagrant put Hyper-V scratch VMs and disks.
-  In an elevated shell, `build`, `vm` and `gateway` record the Hyper-V VMs that
+  `build`, `vm` and `gateway` record every process the kit starts, with its start
+  time (`processes-started.tsv`), and in an elevated shell the Hyper-V VMs that
   exist before the run creates any (`vm-inventory-before.json`). `cleanup` runs
-  first in its phase and reports what the run left: Packer, Vagrant and Ruby
-  processes started after the run directory was created whose command line names
-  it (CL-04), Hyper-V VMs created later and missing from the inventory whose files
+  first in its phase and reports what the run left: recorded Packer, Vagrant and
+  Ruby processes that still run, for example Packer after a cancelled build
+  (CL-04), Hyper-V VMs created later and missing from the inventory whose files
   all lie in the run directory (CL-05, elevated shell), and VM disks in the run's
-  `tmp` (CL-06). With `RT_CLEANUP_APPLY=1` it stops those processes, turns off and
-  removes those VMs by id, and deletes `tmp` once a complete Hyper-V inventory
-  (including checkpoint disks and parent disks) shows that no VM uses it. A VM in the run directory without a recorded inventory
-  is reported for removal by hand. The default app data and an app data outside the
-  run directory (also with `RT_APPDATA=reuse`) are shared and never cleaned.
+  `tmp` (CL-06). With `RT_CLEANUP_APPLY=1` (elevated, as the build ran) it stops
+  those processes, turns off and removes those VMs by id, and deletes `tmp` once
+  a complete Hyper-V inventory (including checkpoint and parent disks) shows that
+  no VM uses it. A VM in the run directory without a recorded inventory is
+  reported for removal by hand. During BLD-07 an elevated kit saves console
+  screenshots of the build VM (`build\logs\BLD-07.screens`, BLD-07s). The
+  default app data and an app data outside the run directory (also with
+  `RT_APPDATA=reuse`) are shared and never cleaned.
   `RT_CLEANUP_SOURCE=<run dir>` cleans the leftovers of an earlier run directory
   and writes the results into the current one.
 - PRE-11b reports a registered Hyper-V Vagrant box without its VM apart from

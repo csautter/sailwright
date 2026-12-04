@@ -82,16 +82,6 @@ Describe 'run ownership' {
         Test-RtPathUnder 'C:\rt\run10\x.vhdx' @('C:\rt\run1') | Should -BeFalse
         Test-RtPathUnder '' @('C:\rt\run1') | Should -BeFalse
     }
-    It 'matches command lines that name a run directory' {
-        Test-RtCommandLineNames '"C:\tools\packer.exe" build -var temp=C:\rt\run1\tmp x.pkr.hcl' @('C:\rt\run1') | Should -BeTrue
-        Test-RtCommandLineNames 'packer.exe build "C:\rt\run1"' @('C:\rt\run1') | Should -BeTrue
-        Test-RtCommandLineNames 'packer.exe build C:\rt\run1' @('C:\rt\run1') | Should -BeTrue
-        Test-RtCommandLineNames 'packer.exe build C:\rt\run1b\tmp' @('C:\rt\run1') | Should -BeFalse
-        Test-RtCommandLineNames 'packer.exe build "C:\rt\run1 b\tmp"' @('C:\rt\run1') | Should -BeFalse
-        Test-RtCommandLineNames 'packer.exe build D:\copy\C:\rt\run1\tmp' @('C:\rt\run1') | Should -BeFalse
-        Test-RtCommandLineNames 'packer.exe build -var temp=C:\rt\run1\tmp' @('C:\rt\run1') | Should -BeTrue
-        Test-RtCommandLineNames $null @('C:\rt\run1') | Should -BeFalse
-    }
     It 'selects only new VMs whose files all lie in the run directory' {
         $start = [datetime]'2026-12-04T10:00:00'
         $vms = @(
@@ -108,16 +98,6 @@ Describe 'run ownership' {
     It 'selects no VM without an inventory from before the run' {
         $vm = [pscustomobject]@{ Id = 'A1'; Name = 'ours'; CreationTime = [datetime]'2026-12-05'; Paths = @('C:\rt\run1\tmp\hyperv1') }
         @(Select-RtRunVMs @($vm) @('C:\rt\run1') ([datetime]'2026-12-04') $null).Count | Should -Be 0
-    }
-    It 'selects only processes started after the run that name it' {
-        $start = [datetime]'2026-12-04T10:00:00'
-        $procs = @(
-            [pscustomobject]@{ ProcessId = 1; Name = 'packer.exe'; CommandLine = 'packer build C:\rt\run1\x'; CreationDate = $start.AddMinutes(5) }
-            [pscustomobject]@{ ProcessId = 2; Name = 'packer.exe'; CommandLine = 'packer build C:\rt\run1\x'; CreationDate = $start.AddMinutes(-5) }
-            [pscustomobject]@{ ProcessId = 3; Name = 'ruby.exe'; CommandLine = 'ruby vagrant up'; CreationDate = $start.AddMinutes(5) }
-            [pscustomobject]@{ ProcessId = 4; Name = 'vagrant.exe'; CommandLine = 'vagrant up C:\rt\run1'; CreationDate = $null }
-        )
-        (@(Select-RtRunProcesses $procs @('C:\rt\run1') $start) | ForEach-Object ProcessId) -join ',' | Should -Be '1'
     }
     It 'names the VMs that still use the run TEMP' {
         $vms = @(
@@ -233,5 +213,43 @@ Describe 'ConvertFrom-RtRgb565' {
     }
     It 'refuses too little data' {
         { ConvertFrom-RtRgb565 ([byte[]](0, 0)) 2 2 } | Should -Throw '*expected 8*'
+    }
+}
+
+Describe 'process records' {
+    BeforeAll {
+        $t0 = [datetime]'2026-12-04T22:00:00'
+        $script:procs = @(
+            [pscustomobject]@{ ProcessId = 10; ParentProcessId = 1; Name = 'go.exe'; CreationDate = $t0.AddSeconds(1) }
+            [pscustomobject]@{ ProcessId = 11; ParentProcessId = 10; Name = 'sailwright.exe'; CreationDate = $t0.AddSeconds(2) }
+            [pscustomobject]@{ ProcessId = 12; ParentProcessId = 11; Name = 'packer.exe'; CreationDate = $t0.AddSeconds(3) }
+            # parent id 1 reused: started before the kit, not a descendant
+            [pscustomobject]@{ ProcessId = 20; ParentProcessId = 1; Name = 'packer.exe'; CreationDate = $t0.AddSeconds(-5) }
+            [pscustomobject]@{ ProcessId = 21; ParentProcessId = 99; Name = 'packer.exe'; CreationDate = $t0.AddSeconds(3) }
+        )
+    }
+    It 'follows the process tree from the kit and skips reused parent ids' {
+        (@(Select-RtDescendants $script:procs 1 $t0) | ForEach-Object ProcessId | Sort-Object) -join ',' | Should -Be '10,11,12'
+    }
+    It 'keeps following a recorded process after its parents ended' {
+        # sailwright (11) ended; packer (12) started a plugin (13) afterwards
+        $later = @(
+            [pscustomobject]@{ ProcessId = 12; ParentProcessId = 11; Name = 'packer.exe'; CreationDate = $t0.AddSeconds(3) }
+            [pscustomobject]@{ ProcessId = 13; ParentProcessId = 12; Name = 'packer-plugin-hyperv.exe'; CreationDate = $t0.AddSeconds(9) }
+        )
+        $known = @([pscustomobject]@{ ProcessId = 12; CreationDate = $t0.AddSeconds(3) })
+        (@(Select-RtDescendants $later 1 $t0 $known) | ForEach-Object ProcessId) -join ',' | Should -Be '13'
+        @(Select-RtDescendants $later 1 $t0).Count | Should -Be 0
+    }
+    It 'selects only recorded processes with the same start time and a matching name' {
+        $lines = @(Select-RtDescendants $script:procs 1 $t0 | ForEach-Object { Format-RtProcessRecord $_ })
+        # Packer outlived its parents; a process that reuses id 11 later is not ours.
+        $now = @(
+            [pscustomobject]@{ ProcessId = 12; ParentProcessId = 11; Name = 'packer.exe'; CreationDate = $t0.AddSeconds(3) }
+            [pscustomobject]@{ ProcessId = 11; ParentProcessId = 5; Name = 'packer.exe'; CreationDate = $t0.AddMinutes(9) }
+            [pscustomobject]@{ ProcessId = 21; ParentProcessId = 99; Name = 'packer.exe'; CreationDate = $t0.AddSeconds(3) }
+        )
+        (@(Select-RtRecordedProcesses $now $lines @('packer*', 'vagrant.exe')) | ForEach-Object ProcessId) -join ',' | Should -Be '12'
+        @(Select-RtRecordedProcesses $now @() @('packer*')).Count | Should -Be 0
     }
 }

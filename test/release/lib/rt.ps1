@@ -267,20 +267,6 @@ function Test-RtPathUnder([string]$Path, [string[]]$Roots) {
     $false
 }
 
-# Test-RtCommandLineNames tells whether a process command line names one of Roots
-# or a path inside it. The root must start an argument (after the start, a space,
-# a quote or '=') and end at a path separator, a quote or the end, so run
-# "x-20261204" does not claim the processes of "x-20261204b" or "x-20261204 b".
-function Test-RtCommandLineNames([string]$CommandLine, [string[]]$Roots) {
-    if (-not $CommandLine) { return $false }
-    foreach ($root in $Roots) {
-        if (-not $root) { continue }
-        $pattern = '(?i)(?<=^|[\s"=])' + [regex]::Escape($root.TrimEnd('\', '/')) + '(?=[\\/"]|$)'
-        if ($CommandLine -match $pattern) { return $true }
-    }
-    $false
-}
-
 # Select-RtRunVMs returns the VMs that a run demonstrably created: every
 # configuration, checkpoint and disk path lies inside Roots, the VM was created
 # after the run started (Since), and its id is not in the inventory the run
@@ -294,6 +280,84 @@ function Select-RtRunVMs($VMs, [string[]]$Roots, [datetime]$Since, $Before) {
         if (-not $paths.Count -or $vm.CreationTime -lt $Since) { continue }
         if ($known -contains ([string]$vm.Id).ToLowerInvariant()) { continue }
         if (@($paths | Where-Object { -not (Test-RtPathUnder $_ $Roots) }).Count -eq 0) { $vm }
+    }
+}
+
+# Select-RtDescendants returns the processes below RootId in Processes (objects
+# with ProcessId, ParentProcessId, CreationDate), and below any of Known (objects
+# with ProcessId and CreationDate that were descendants before, so a process
+# whose parents ended keeps its children counted). A child counts only if it
+# started after its parent, so a reused parent id does not adopt strangers.
+function Select-RtDescendants($Processes, [int]$RootId, [datetime]$RootStart, $Known = @()) {
+    $children = @{}
+    foreach ($p in @($Processes)) {
+        $key = [int]$p.ParentProcessId
+        if (-not $children.ContainsKey($key)) { $children[$key] = New-Object System.Collections.Generic.List[object] }
+        $children[$key].Add($p)
+    }
+    $queue = New-Object System.Collections.Generic.Queue[object]
+    $queue.Enqueue([pscustomobject]@{ ProcessId = $RootId; CreationDate = $RootStart })
+    $seen = @{ $RootId = $true }
+    foreach ($k in $(if ($null -ne $Known) { $Known } else { @() })) {
+        $alive = @($Processes | Where-Object { $_.ProcessId -eq $k.ProcessId -and $_.CreationDate -eq $k.CreationDate })
+        if ($alive.Count -and -not $seen.ContainsKey([int]$k.ProcessId)) { $seen[[int]$k.ProcessId] = $true; $queue.Enqueue($alive[0]) }
+    }
+    while ($queue.Count) {
+        $parent = $queue.Dequeue()
+        if (-not $children.ContainsKey([int]$parent.ProcessId)) { continue }
+        foreach ($child in $children[[int]$parent.ProcessId]) {
+            if ($seen.ContainsKey([int]$child.ProcessId) -or -not $child.CreationDate -or $child.CreationDate -lt $parent.CreationDate) { continue }
+            $seen[[int]$child.ProcessId] = $true
+            $child
+            $queue.Enqueue($child)
+        }
+    }
+}
+
+# Format-RtProcessRecord is the line a recorder writes for a process: id, name and
+# start time (round-trip format), separated by tabs.
+function Format-RtProcessRecord($Process) { "{0}`t{1}`t{2}" -f $Process.ProcessId, $Process.Name, $Process.CreationDate.ToString('o') }
+
+# Select-RtRecordedProcesses returns the processes in Processes that a recorder
+# saw as descendants of the kit (Lines from Format-RtProcessRecord): same id,
+# same start time, and a name in Names (wildcards allowed).
+function Select-RtRecordedProcesses($Processes, [string[]]$Lines, [string[]]$Names) {
+    $recorded = @{}
+    foreach ($line in @($Lines)) {
+        $fields = ([string]$line).Split("`t")
+        if ($fields.Count -eq 3) { $recorded["$($fields[0])`t$($fields[2])"] = $true }
+    }
+    foreach ($p in @($Processes)) {
+        if (-not $p.CreationDate) { continue }
+        if (-not @($Names | Where-Object { $p.Name -like $_ }).Count) { continue }
+        if ($recorded.ContainsKey("$($p.ProcessId)`t$($p.CreationDate.ToString('o'))")) { $p }
+    }
+}
+
+# Start-RtProcessRecorder starts a job that appends, every few seconds, every new
+# descendant of the process RootId to File. A process that outlives its parents
+# (Packer after a cancelled build) stays recorded, so cleanup can prove it
+# belongs to the run.
+function Start-RtProcessRecorder([string]$File, [int]$RootId, [int]$IntervalSec = 3) {
+    $lib = Join-Path $PSScriptRoot 'rt.ps1'
+    $rootStart = (Get-Process -Id $RootId).StartTime
+    Start-Job -ScriptBlock {
+        . $using:lib
+        $file = $using:File; $root = $using:RootId; $start = $using:rootStart; $interval = $using:IntervalSec
+        $known = @{}
+        $found = New-Object System.Collections.Generic.List[object]
+        while ($true) {
+            try {
+                foreach ($p in @(Select-RtDescendants @(Get-CimInstance Win32_Process -ErrorAction Stop) $root $start $found.ToArray())) {
+                    $line = Format-RtProcessRecord $p
+                    if ($known.ContainsKey($line)) { continue }
+                    $known[$line] = $true
+                    $found.Add([pscustomobject]@{ ProcessId = $p.ProcessId; CreationDate = $p.CreationDate })
+                    Add-Content -LiteralPath $file -Value $line -Encoding ASCII
+                }
+            } catch { Add-Content -LiteralPath "$file.errors" -Value "$(Get-Date -Format HH:mm:ss) $($_.Exception.Message)" }
+            Start-Sleep -Seconds $interval
+        }
     }
 }
 
@@ -370,15 +434,6 @@ function ConvertFrom-RtVmInventory([string]$Json) {
         $ids.Add($guid.Guid)
     }
     , $ids.ToArray()
-}
-
-# Select-RtRunProcesses returns the processes that a run started: the command line
-# names one of Roots and the process started after the run (Since). Processes are
-# objects with ProcessId, Name, CommandLine, CreationDate.
-function Select-RtRunProcesses($Processes, [string[]]$Roots, [datetime]$Since) {
-    foreach ($p in @($Processes)) {
-        if ($p.CreationDate -and $p.CreationDate -ge $Since -and (Test-RtCommandLineNames $p.CommandLine $Roots)) { $p }
-    }
 }
 
 # Get-RtTempReferences returns the VMs that still use a file below Dir, so the
@@ -461,6 +516,7 @@ function Get-RtOrNone([scriptblock]$Block) {
 }
 
 function Complete-RtPhase {
+    if ($script:RtProcessJob) { Stop-Job $script:RtProcessJob; Remove-Job $script:RtProcessJob; $script:RtProcessJob = $null }
     $rows = @(Get-Content -Path $script:RtResults -Encoding UTF8 | Where-Object { $_ } | ForEach-Object { , ($_ -split "`t") })
     $count = { param($s) @($rows | Where-Object { $_[1] -eq $s }).Count }
     $pass = & $count PASS; $fail = & $count FAIL; $skip = & $count SKIP; $manual = & $count MANUAL
