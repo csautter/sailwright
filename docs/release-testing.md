@@ -228,8 +228,8 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
   (`-Legacy`).
 - `report` with `RT_REPORT_RUNS` combines the phases of several run directories,
   for example after a gateway rerun.
-- `workspace_register` accepts only POSIX-style agent paths (`/workspaces/x`), so
-  a Windows agent cannot register a `C:\` path.
+- On a Windows host, `workspace_register` also takes a drive path (`C:\work\x`) as
+  agent path, for agents that run natively; check both forms in GW-W1.
 - Check for elevation with `[Security.Principal.WindowsBuiltInRole]::Administrator`,
   not with the role name `Administrator`, which returns `False` in an elevated
   shell.

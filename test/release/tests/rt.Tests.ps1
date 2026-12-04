@@ -28,8 +28,13 @@ Describe 'Get-RtOpenSshClientProblem' {
         New-Item -ItemType File -Force -Path "$TestDrive\server\scp.exe", "$TestDrive\server\sshd.exe" | Out-Null
         $problem = Get-RtOpenSshClientProblem "$TestDrive\server"
         $problem | Should -Match 'missing ssh\.exe in'
-        $problem | Should -Not -Match 'scp\.exe'
+        $problem | Should -Not -Match 'missing ssh\.exe and scp'
         $problem | Should -Match 'OpenSSH\.Client'
+    }
+    It 'accepts the ssh on PATH with scp.exe next to it, as TestVMAccess does' {
+        New-Item -ItemType File -Force -Path "$TestDrive\srv\scp.exe", "$TestDrive\pf\ssh.exe", "$TestDrive\pf\scp.exe", "$TestDrive\lone\ssh.exe" | Out-Null
+        Get-RtOpenSshClientProblem "$TestDrive\srv" "$TestDrive\pf\ssh.exe" | Should -BeNullOrEmpty
+        Get-RtOpenSshClientProblem "$TestDrive\srv" "$TestDrive\lone\ssh.exe" | Should -Match 'missing ssh\.exe in'
     }
     It 'names both when the directory is missing' {
         Get-RtOpenSshClientProblem "$TestDrive\none" | Should -Match 'missing ssh\.exe and scp\.exe'

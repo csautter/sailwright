@@ -211,13 +211,16 @@ function Get-RtAbsolutePathProblem([string]$Name, [string]$Path) {
     "$Name must be an absolute path (for example C:\rt\run1), got '$Path'"
 }
 
-# Get-RtOpenSshClientProblem returns '' when Dir holds ssh.exe and scp.exe together,
-# as TestVMAccess needs them. A host with only the OpenSSH server capability has
-# scp.exe without ssh.exe in System32\OpenSSH.
-function Get-RtOpenSshClientProblem([string]$Dir) {
+# Get-RtOpenSshClientProblem returns '' when TestVMAccess finds an ssh.exe and
+# scp.exe that belong together: both in Dir (System32\OpenSSH), or else the ssh on
+# PATH (PathSsh) with scp.exe next to it, as resolveWindowsSSHClient picks them. A
+# host with only the OpenSSH server capability has scp.exe without ssh.exe in
+# System32\OpenSSH.
+function Get-RtOpenSshClientProblem([string]$Dir, [string]$PathSsh = '') {
     $missing = @(foreach ($exe in 'ssh.exe', 'scp.exe') { if (-not (Test-Path -LiteralPath (Join-Path $Dir $exe) -PathType Leaf)) { $exe } })
     if (-not $missing.Count) { return '' }
-    "missing $($missing -join ' and ') in $Dir; install the Windows OpenSSH client from an elevated PowerShell: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0"
+    if ($PathSsh -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PathSsh) 'scp.exe') -PathType Leaf)) { return '' }
+    "missing $($missing -join ' and ') in $Dir and no ssh.exe with scp.exe next to it on PATH; install the Windows OpenSSH client from an elevated PowerShell: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0"
 }
 
 # Get-RtVagrantBoxes parses `vagrant box list` into objects with Name and Provider.

@@ -197,8 +197,9 @@ function Invoke-PhasePreflight {
         } else { Add-RtPass PRE-11b 'no Hyper-V Vagrant box registered without its VM' }
     } else { Add-RtSkip PRE-10 'binary under test' 'run the kit phase first' }
     if ($env:RT_DISPOSABLE -eq '1') { Add-RtPass PRE-12 'operator declared this machine disposable' } else { Write-RtNote 'RT_DISPOSABLE is not set: host-modifying phases will refuse to run' }
-    $sshProblem = Get-RtOpenSshClientProblem (Join-Path $env:SystemRoot 'System32\OpenSSH')
-    if ($sshProblem) { Add-RtFail PRE-13 'Windows OpenSSH client (ssh.exe and scp.exe together, for GW-06)' $sshProblem } else { Add-RtPass PRE-13 'Windows OpenSSH client (ssh.exe and scp.exe together, for GW-06)' }
+    $pathSsh = Get-Command ssh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+    $sshProblem = Get-RtOpenSshClientProblem (Join-Path $env:SystemRoot 'System32\OpenSSH') $pathSsh
+    if ($sshProblem) { Add-RtFail PRE-13 'OpenSSH client: ssh.exe and scp.exe together (GW-06)' $sshProblem } else { Add-RtPass PRE-13 'OpenSSH client: ssh.exe and scp.exe together (GW-06)' }
     # An ignored vendor/ left from an older checkout breaks every go build with
     # "inconsistent vendoring", which the kit phase reports only as six failures.
     if (Test-Path -LiteralPath (Join-Path $Repo 'vendor')) {
