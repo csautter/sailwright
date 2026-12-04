@@ -113,7 +113,7 @@ Describe 'Select-RtPhaseSummaries' {
         function New-Summary([string]$Run, [string]$Phase, [string]$Provenance = 'product p1, target t') {
             New-Item -ItemType Directory -Force -Path "$TestDrive\$Run\$Phase" | Out-Null
             $lines = @("# Phase $Phase", '')
-            if ($Provenance) { $lines += "- provenance: $Provenance" }
+            if ($Provenance) { $lines += "- provenance: $Provenance"; $lines += '- binary: b0' }
             Set-Content -Path "$TestDrive\$Run\$Phase\summary.md" -Value $lines
         }
         New-Summary a preflight; New-Summary a kit; New-Summary a gateway
@@ -124,7 +124,7 @@ Describe 'Select-RtPhaseSummaries' {
         New-Summary e kit ''
     }
     It 'keeps the last matching run of each phase and marks earlier ones as superseded' {
-        $entries = @(Select-RtPhaseSummaries @("$TestDrive\a", "$TestDrive\b", "$TestDrive\c", "$TestDrive\d", "$TestDrive\e") 'product p1, target t')
+        $entries = @(Select-RtPhaseSummaries @("$TestDrive\a", "$TestDrive\b", "$TestDrive\c", "$TestDrive\d", "$TestDrive\e") 'product p1, target t' 'b0')
         $current = @($entries | Where-Object { $_.Counted -and -not $_.Superseded })
         ($current | ForEach-Object { "$($_.Phase)@$(Split-Path -Leaf $_.RunDir)" } | Sort-Object) -join ',' |
             Should -Be 'cleanup@c,gateway@c,kit@a,preflight@a'
@@ -132,7 +132,7 @@ Describe 'Select-RtPhaseSummaries' {
         @($entries | Where-Object Phase -eq 'appdata').Count | Should -Be 0
     }
     It 'does not count summaries of another product or without provenance' {
-        $entries = @(Select-RtPhaseSummaries @("$TestDrive\c", "$TestDrive\d", "$TestDrive\e") 'product p1, target t')
+        $entries = @(Select-RtPhaseSummaries @("$TestDrive\c", "$TestDrive\d", "$TestDrive\e") 'product p1, target t' 'b0')
         (@($entries | Where-Object { -not $_.Counted }) | ForEach-Object { "$($_.Phase)@$(Split-Path -Leaf $_.RunDir)=$($_.Provenance)" } | Sort-Object) -join ',' |
             Should -Be 'gateway@d=product p2, target t,kit@e='
         @($entries | Where-Object { $_.Phase -eq 'gateway' -and $_.Superseded }).Count | Should -Be 0
@@ -154,6 +154,13 @@ Describe 'summary identity' {
         $entries = @(Select-RtPhaseSummaries @("$TestDrive\f", "$TestDrive\g") 'product p1, target t' 'b1')
         (@($entries | Where-Object { $_.Counted -and -not $_.Superseded }) | ForEach-Object { "$($_.Phase)@$(Split-Path -Leaf $_.RunDir)" } | Sort-Object) -join ',' |
             Should -Be 'gateway@f,preflight@f,vm@g'
+    }
+    It 'does not let a later summary without a binary identity supersede a matching one' {
+        New-BinSummary h gateway none
+        $entries = @(Select-RtPhaseSummaries @("$TestDrive\f", "$TestDrive\h") 'product p1, target t' 'b1')
+        $gateway = @($entries | Where-Object { $_.Phase -eq 'gateway' -and $_.Counted -and -not $_.Superseded })
+        $gateway.Count | Should -Be 1
+        Split-Path -Leaf $gateway[0].RunDir | Should -Be 'f'
     }
     It 'counts nothing without a product provenance' {
         @(Select-RtPhaseSummaries @("$TestDrive\f") '' 'b1' | Where-Object Counted).Count | Should -Be 0
@@ -251,5 +258,19 @@ Describe 'process records' {
         )
         (@(Select-RtRecordedProcesses $now $lines @('packer*', 'vagrant.exe')) | ForEach-Object ProcessId) -join ',' | Should -Be '12'
         @(Select-RtRecordedProcesses $now @() @('packer*')).Count | Should -Be 0
+    }
+}
+
+Describe 'Get-DiskChain' {
+    It 'keeps every path and marks a missing disk as incomplete' {
+        Set-Content -Path "$TestDrive\seed.iso" -Value 'iso'
+        $chain = Get-DiskChain @("$TestDrive\seed.iso", "$TestDrive\gone.vhdx", "$TestDrive\SEED.iso")
+        $chain.Paths.Count | Should -Be 2
+        $chain.Complete | Should -BeFalse
+    }
+    It 'is complete for readable non-VHD images' {
+        Set-Content -Path "$TestDrive\seed2.iso" -Value 'iso'
+        (Get-DiskChain @("$TestDrive\seed2.iso")).Complete | Should -BeTrue
+        (Get-DiskChain @()).Complete | Should -BeTrue
     }
 }

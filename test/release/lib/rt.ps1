@@ -351,14 +351,39 @@ function Start-RtProcessRecorder([string]$File, [int]$RootId, [int]$IntervalSec 
                 foreach ($p in @(Select-RtDescendants @(Get-CimInstance Win32_Process -ErrorAction Stop) $root $start $found.ToArray())) {
                     $line = Format-RtProcessRecord $p
                     if ($known.ContainsKey($line)) { continue }
+                    # Written first: a failed write is retried at the next sample.
+                    Add-Content -LiteralPath $file -Value $line -Encoding ASCII -ErrorAction Stop
                     $known[$line] = $true
                     $found.Add([pscustomobject]@{ ProcessId = $p.ProcessId; CreationDate = $p.CreationDate })
-                    Add-Content -LiteralPath $file -Value $line -Encoding ASCII
                 }
             } catch { Add-Content -LiteralPath "$file.errors" -Value "$(Get-Date -Format HH:mm:ss) $($_.Exception.Message)" }
             Start-Sleep -Seconds $interval
         }
     }
+}
+
+# Get-DiskChain returns the Paths of Disks with all parents of differencing disks
+# (ISO images have none), and Complete = false when a disk is missing or cannot
+# be read.
+function Get-DiskChain([string[]]$Disks) {
+    $seen = @{}
+    $paths = New-Object System.Collections.Generic.List[string]
+    $complete = $true
+    $queue = New-Object System.Collections.Generic.Queue[string]
+    foreach ($disk in $Disks) { if ($disk) { $queue.Enqueue($disk) } }
+    while ($queue.Count) {
+        $disk = $queue.Dequeue()
+        if ($seen.ContainsKey($disk.ToLowerInvariant())) { continue }
+        $seen[$disk.ToLowerInvariant()] = $true
+        $paths.Add($disk)
+        if (-not (Test-Path -LiteralPath $disk -PathType Leaf)) { $complete = $false; continue }
+        if ($disk -notmatch '\.(a?vhdx?)$') { continue }
+        try {
+            $parent = (Get-VHD -Path $disk -ErrorAction Stop).ParentPath
+            if ($parent) { $queue.Enqueue($parent) }
+        } catch { $complete = $false }
+    }
+    [pscustomobject]@{ Paths = $paths.ToArray(); Complete = $complete }
 }
 
 # ConvertFrom-RtRgb565 turns a Hyper-V console thumbnail (16-bit RGB565 pixels,
@@ -389,20 +414,21 @@ function Get-RtHyperVThumbnail([string]$VmId, [int]$Width, [int]$Height) {
 }
 
 # Start-RtConsoleSampler starts a job that saves, until it is stopped, a PNG of the console of
-# every running VM not in KnownIds whenever it changes (at most Max images), into
+# every running VM not in KnownIds whose configuration lies in Roots (the run's
+# build VM) whenever it changes (at most Max images), into
 # Dir. Errors go to Dir\errors.log. Runs inside a job, so it dot-sources Lib.
-function Start-RtConsoleSampler([string]$Dir, [string[]]$KnownIds, [int]$IntervalSec = 10, [int]$Max = 300) {
+function Start-RtConsoleSampler([string]$Dir, [string[]]$KnownIds, [string[]]$Roots, [int]$IntervalSec = 10, [int]$Max = 300) {
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
     $lib = Join-Path $PSScriptRoot 'rt.ps1'
     $known = @($KnownIds)
     Start-Job -ScriptBlock {
-        $lib = $using:lib; $dir = $using:Dir; $known = $using:known; $interval = $using:IntervalSec; $max = $using:Max
+        $lib = $using:lib; $dir = $using:Dir; $known = $using:known; $roots = $using:Roots; $interval = $using:IntervalSec; $max = $using:Max
         . $lib
         $last = @{}
         $saved = 0
         $sha = [Security.Cryptography.SHA1]::Create()
         while ($saved -lt $max) {
-            foreach ($vm in @(Get-VM -ErrorAction SilentlyContinue | Where-Object { $_.State -eq 'Running' -and $known -notcontains $_.Id.Guid })) {
+            foreach ($vm in @(Get-VM -ErrorAction SilentlyContinue | Where-Object { $_.State -eq 'Running' -and $known -notcontains $_.Id.Guid -and (Test-RtPathUnder $_.ConfigurationLocation $roots) })) {
                 try {
                     $data = Get-RtHyperVThumbnail $vm.Id.Guid 1024 768
                     $hash = [Convert]::ToBase64String($sha.ComputeHash($data))
@@ -468,12 +494,12 @@ function Get-RtFileIdentity([string[]]$Paths) {
 
 # Select-RtPhaseSummaries picks, for each phase, the summary of the last run
 # directory in RunDirs that has one with the expected Provenance (product tree
-# and target) and the expected Binary identity. A summary without a binary
-# identity counts only if it was written before the binaries existed (a first
-# preflight). Earlier matching summaries of the phase are returned with
+# and target) and the expected Binary identity. Only a phase in NoBinary (by
+# default preflight, which can run before the kit phase builds the binaries) may
+# lack a binary identity. Earlier matching summaries of the phase are returned with
 # Superseded = true; other summaries, or any without provenance, are returned
 # with Counted = false and never supersede. An empty Provenance counts nothing.
-function Select-RtPhaseSummaries([string[]]$RunDirs, [string]$Provenance, [string]$Binary = '') {
+function Select-RtPhaseSummaries([string[]]$RunDirs, [string]$Provenance, [string]$Binary = '', [string[]]$NoBinary = @('preflight')) {
     $latest = [ordered]@{}
     $all = New-Object System.Collections.Generic.List[object]
     foreach ($run in $RunDirs) {
@@ -482,7 +508,8 @@ function Select-RtPhaseSummaries([string[]]$RunDirs, [string]$Provenance, [strin
             if (-not (Test-Path -LiteralPath $summary)) { continue }
             $found = Get-RtSummaryField $summary provenance
             $bin = Get-RtSummaryField $summary binary
-            $counted = [bool]($Provenance -and $found -eq $Provenance -and (-not $bin -or $bin -eq $Binary))
+            $binaryOk = if ($bin) { $bin -eq $Binary } else { $NoBinary -contains $dir.Name }
+            $counted = [bool]($Provenance -and $found -eq $Provenance -and $binaryOk)
             $entry = [pscustomobject]@{ Phase = $dir.Name; RunDir = $run; Summary = $summary; Results = (Join-Path $dir.FullName 'results.tsv')
                 Provenance = $found; Binary = $bin; Counted = $counted; Superseded = $false }
             if ($entry.Counted) {

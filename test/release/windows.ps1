@@ -436,7 +436,7 @@ function Invoke-PhaseBuild {
     $screens = Join-Path $script:RtPhaseDir 'logs\BLD-07.screens'
     $screenJob = $null
     if (Test-Elevated) {
-        try { $screenJob = Start-RtConsoleSampler $screens @(Get-VM -ErrorAction Stop | ForEach-Object { $_.Id.Guid }) } catch { Write-RtNote "no console screenshots: $($_.Exception.Message)" }
+        try { $screenJob = Start-RtConsoleSampler $screens @(Get-VM -ErrorAction Stop | ForEach-Object { $_.Id.Guid }) @($RunDir) } catch { Write-RtNote "no console screenshots: $($_.Exception.Message)" }
     }
     Invoke-RtE2E BLD-07 "E2E build-cancel on $cancel (direct executor)" 'TestScenarios/build-cancel$' $envs
     if ($screenJob) {
@@ -668,35 +668,27 @@ function Resolve-CleanupSource {
     (Resolve-Path -LiteralPath $path).Path
 }
 
-# Get-HyperVInventory lists all Hyper-V VMs with the paths of their files. It
-# throws when the inventory is incomplete.
-# The paths cover the configuration, checkpoint and paging locations, the disks
-# of the VM and of each checkpoint, and every parent of a differencing disk.
+# Get-HyperVInventory lists all Hyper-V VMs with the paths of their files: the
+# configuration, checkpoint and paging locations, the hard disks and DVD images of
+# the VM and of each checkpoint, and every parent of a differencing disk. It throws
+# when Get-VM fails. Complete is false for a VM whose storage could not be read
+# completely (a missing disk, an unreadable chain), so its dependencies are unknown.
 function Get-HyperVInventory {
     @(Get-VM -ErrorAction Stop | ForEach-Object {
             $vm = $_
-            $disks = @(Get-VMHardDiskDrive -VM $vm -ErrorAction Stop | ForEach-Object Path) +
-                @(Get-VMSnapshot -VM $vm -ErrorAction Stop | ForEach-Object { Get-VMHardDiskDrive -VMSnapshot $_ -ErrorAction Stop | ForEach-Object Path })
-            [pscustomobject]@{ Id = $vm.Id.Guid; Name = $vm.Name; CreationTime = $vm.CreationTime
-                Paths = @($vm.ConfigurationLocation, $vm.CheckpointFileLocation, $vm.SmartPagingFilePath) + @(Get-DiskChain $disks) }
+            $complete = $true
+            $disks = @()
+            try {
+                $snapshots = @(Get-VMSnapshot -VM $vm -ErrorAction Stop)
+                $disks = @(Get-VMHardDiskDrive -VM $vm -ErrorAction Stop | ForEach-Object Path) +
+                    @(Get-VMDvdDrive -VM $vm -ErrorAction Stop | ForEach-Object Path) +
+                    @($snapshots | ForEach-Object { Get-VMHardDiskDrive -VMSnapshot $_ -ErrorAction Stop | ForEach-Object Path }) +
+                    @($snapshots | ForEach-Object { Get-VMDvdDrive -VMSnapshot $_ -ErrorAction Stop | ForEach-Object Path })
+            } catch { $complete = $false }
+            $chain = Get-DiskChain @($disks | Where-Object { $_ })
+            [pscustomobject]@{ Id = $vm.Id.Guid; Name = $vm.Name; CreationTime = $vm.CreationTime; Complete = ($complete -and $chain.Complete)
+                Paths = @($vm.ConfigurationLocation, $vm.CheckpointFileLocation, $vm.SmartPagingFilePath) + @($chain.Paths) }
         })
-}
-
-# Get-DiskChain returns Disks with all parents of differencing disks. It throws
-# when a disk cannot be read, so an incomplete chain keeps the storage.
-function Get-DiskChain([string[]]$Disks) {
-    $seen = @{}
-    $queue = New-Object System.Collections.Generic.Queue[string]
-    foreach ($disk in $Disks) { if ($disk) { $queue.Enqueue($disk) } }
-    while ($queue.Count) {
-        $disk = $queue.Dequeue()
-        if ($seen.ContainsKey($disk.ToLowerInvariant())) { continue }
-        $seen[$disk.ToLowerInvariant()] = $true
-        $disk
-        if (-not (Test-Path -LiteralPath $disk)) { continue }
-        $parent = (Get-VHD -Path $disk -ErrorAction Stop).ParentPath
-        if ($parent) { $queue.Enqueue($parent) }
-    }
 }
 
 # Invoke-RunLeftovers finds what an aborted build or VM check of the source run
@@ -726,8 +718,10 @@ function Invoke-RunLeftovers {
     try {
         $candidates = @(Get-CimInstance Win32_Process -Filter $filter -ErrorAction Stop)
         $procs = @(Select-RtRecordedProcesses $candidates $records @('packer*', 'vagrant.exe', 'ruby.exe', 'vmconnect.exe'))
+        # Started after the run directory but not recorded: the recorder can miss a
+        # process whose parent ended between two samples, and a run without a
+        # record proves nothing. These are reported, never stopped.
         $unproven = @($candidates | Where-Object { $_.CreationDate -ge $since -and $procs.ProcessId -notcontains $_.ProcessId })
-        if ($unproven.Count) { Write-RtNote "not recorded as the run's, left alone: $(($unproven | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', ')" }
         $list = ($procs | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', '
         if (-not $procs.Count) { Add-RtPass CL-04 'no Packer, Vagrant, Ruby or VM console process of the run left' }
         elseif (-not $apply) { Add-RtFail CL-04 'no Packer, Vagrant, Ruby or VM console process of the run left' "$list; rerun cleanup with RT_CLEANUP_APPLY=1 to stop them" }
@@ -738,7 +732,8 @@ function Invoke-RunLeftovers {
                 # same id with the same start time.
                 $same = @(Get-CimInstance Win32_Process -Filter "ProcessId = $($p.ProcessId)" -ErrorAction Stop | Where-Object { $_.CreationDate -eq $p.CreationDate })
                 if (-not $same.Count) { continue }
-                $out = & taskkill.exe /PID $p.ProcessId /T /F 2>&1
+                # No /T: every process to stop is checked; children are recorded too.
+                $out = & taskkill.exe /PID $p.ProcessId /F 2>&1
                 # 128: the process ended on its own in the meantime.
                 if ($LASTEXITCODE -notin 0, 128) { $failed += "$($p.Name) $($p.ProcessId): $out" }
             }
@@ -750,6 +745,11 @@ function Invoke-RunLeftovers {
             if ($left.Count) { $failed += "still running: $(($left | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', ')" }
             if ($failed.Count) { Add-RtFail CL-04 'processes of the run stopped' ($failed -join '; ') } else { Add-RtPass CL-04 'processes of the run stopped' $list }
         }
+        $what = 'no unrecorded Packer, Vagrant, Ruby or VM console process started since the run'
+        if ($unproven.Count) {
+            $why = if ($records.Count) { 'not in the process record' } else { "the run has no process record ($recordFile)" }
+            Add-RtFail CL-04b $what "$(($unproven | ForEach-Object { "$($_.Name) $($_.ProcessId) ($($_.CreationDate.ToString('HH:mm:ss')))" }) -join ', '): $why; the kit cannot prove they are the run's, check and stop them by hand"
+        } else { Add-RtPass CL-04b $what }
     } catch { Add-RtFail CL-04 'no Packer, Vagrant, Ruby or VM console process of the run left' "process query failed: $($_.Exception.Message)" }
 
     # VMs first: the run's TEMP may hold their disks, so it is deleted only once a
@@ -782,8 +782,12 @@ function Invoke-RunLeftovers {
                 }
                 if ($failed.Count) { Add-RtFail CL-05 'Hyper-V VMs of the run removed' ($failed -join '; ') } else { Add-RtPass CL-05 'Hyper-V VMs of the run removed' $names }
             }
-            $users = @(Get-RtTempReferences (Get-HyperVInventory) $sourceTemp)
-            if ($users.Count) { Write-RtNote "VMs still using $($sourceTemp): $(($users | ForEach-Object Name) -join ', ')" } else { $tempFree = $true }
+            $after = Get-HyperVInventory
+            $users = @(Get-RtTempReferences $after $sourceTemp)
+            $unknown = @($after | Where-Object { -not $_.Complete })
+            if ($users.Count) { Write-RtNote "VMs still using $($sourceTemp): $(($users | ForEach-Object Name) -join ', ')" }
+            elseif ($unknown.Count) { Write-RtNote "storage of $(($unknown | ForEach-Object Name) -join ', ') could not be read completely; keeping $sourceTemp" }
+            else { $tempFree = $true }
         } catch { Add-RtFail CL-05 'no Hyper-V VM of the run left' "Hyper-V inventory failed: $($_.Exception.Message)" }
     }
 

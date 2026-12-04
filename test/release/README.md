@@ -158,12 +158,13 @@ Each phase writes `test/release/out/<host>-<date>/<phase>/`:
   exist before the run creates any (`vm-inventory-before.json`). `cleanup` runs
   first in its phase and reports what the run left: recorded Packer, Vagrant,
   Ruby and `vmconnect` processes that still run, for example Packer and its
-  console window after a cancelled build (CL-04), Hyper-V VMs created later and missing from the inventory whose files
+  console window after a cancelled build (CL-04; such processes that started
+  after the run directory but are not recorded fail CL-04b and are left alone), Hyper-V VMs created later and missing from the inventory whose files
   all lie in the run directory (CL-05, elevated shell), and VM disks in the run's
   `tmp` (CL-06). With `RT_CLEANUP_APPLY=1` (elevated, as the build ran) it stops
   those processes, turns off and removes those VMs by id, and deletes `tmp` once
-  a complete Hyper-V inventory (including checkpoint and parent disks) shows that
-  no VM uses it. A VM in the run directory without a recorded inventory is
+  a complete Hyper-V inventory (checkpoint, parent and DVD images included; any
+  unreadable VM storage keeps it) shows that no VM uses it. A VM in the run directory without a recorded inventory is
   reported for removal by hand. During BLD-07 an elevated kit saves console
   screenshots of the build VM (`build\logs\BLD-07.screens`, BLD-07s). The
   default app data and an app data outside the run directory (also with
@@ -177,8 +178,8 @@ Each phase writes `test/release/out/<host>-<date>/<phase>/`:
   the last run of each phase counts, earlier runs are listed as superseded, and
   the current run comes last. Every summary records its provenance (product tree
   of the checkout, without `test/` and `docs/`, and `RT_TARGET`) and the hash of
-  the binaries under test; summaries of another provenance or binary, or from an
-  older kit, are listed as not counted.
+  the binaries under test (only `preflight` may lack it); summaries of another
+  provenance or binary, or from an older kit, are listed as not counted.
 - For the manual approval checks (GW-30), `gateway-manual.ps1` starts a gateway
   from `dist\` in the foreground with a new state directory outside the checkout,
   pins the binary, warns about another `sailwright-gateway` on `PATH` and prints
