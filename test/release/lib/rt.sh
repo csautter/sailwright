@@ -229,6 +229,36 @@ rt__run_timeout() {
 	return "$rc"
 }
 
+# rt_wait_gateway_ready PID GW AGENT_DIR: wait until the gateway process PID
+# serves VM tools. The gateway listens at once and asks agents to retry VM tools
+# until its targets are loaded; `GW connect --check --ready` fails until then,
+# and also while its status cannot be read. Older gateways listed the targets
+# before they listened (about 75 s on a Hyper-V host), so the default limit is
+# long. RT_GATEWAY_START_TIMEOUT (decimal seconds, default 300) is one deadline
+# for the whole wait including the probes. SECONDS counts whole seconds, so the
+# checks stay one second on the safe side: no probe outlives the deadline and no
+# success after it counts (a probe that ignores TERM can delay the failure by the
+# kill grace of rt__run_timeout).
+rt_wait_gateway_ready() {
+	local pid="$1" gw="$2" agent="$3" limit="${RT_GATEWAY_START_TIMEOUT:-300}" start remaining
+	if ! [[ "$limit" =~ ^[0-9]+$ ]]; then
+		echo "RT_GATEWAY_START_TIMEOUT must be whole seconds, got '$limit'" >&2
+		return 1
+	fi
+	limit=$((10#$limit))
+	start=$SECONDS
+	while :; do
+		remaining=$((limit - (SECONDS - start) - 1))
+		if [ "$remaining" -le 0 ] || ! kill -0 "$pid" 2>/dev/null; then return 1; fi
+		if [ "$remaining" -gt 30 ]; then remaining=30; fi
+		if rt__run_timeout "$remaining" env SAILWRIGHT_GATEWAY_DIR="$agent" "$gw" connect --check --ready >/dev/null 2>&1; then
+			[ $((SECONDS - start)) -lt "$limit" ]
+			return
+		fi
+		sleep 1
+	done
+}
+
 # rt_check ID DESC [options] -- CMD...
 #   --exit N        expected exit status (default 0); --exit-nonzero accepts any failure
 #   --exit-any      do not check the exit status

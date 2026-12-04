@@ -74,6 +74,16 @@ type Gateway struct {
 	backgroundCancel context.CancelFunc
 	closed           bool
 
+	// targetsLoad.done is closed when the startup refresh of LoadTargetsInBackground
+	// ends; nil when no background load was started (tests refresh synchronously).
+	targetsLoad struct {
+		sync.Mutex
+		done chan struct{}
+	}
+	// tunnelStartupWait, when set (tests), runs when a tunnel starts waiting for
+	// the startup refresh.
+	tunnelStartupWait func()
+
 	playbooksMu sync.RWMutex
 	playbooks   []string
 }
@@ -258,6 +268,83 @@ func (g *Gateway) RefreshTargets(ctx context.Context) {
 		event.Error = fmt.Sprintf("%d of %d listings failed: %s", len(failed), len(listCommands), strings.Join(failed, ", "))
 	}
 	_ = g.audit.Record(event)
+}
+
+// LoadTargetsInBackground starts the first target refresh without waiting for it,
+// so the gateway can listen at once. The CLI listings take several seconds, on
+// Hyper-V hosts more than ten. Until this refresh ends, tool calls that resolve
+// targets get a retryable error (refuseDuringStartupMiddleware), tunnels wait for
+// it with their request (waitForTargets), and gateway_info reports
+// targets_loading.
+func (g *Gateway) LoadTargetsInBackground() {
+	done := make(chan struct{})
+	g.targetsLoad.Lock()
+	g.targetsLoad.done = done
+	g.targetsLoad.Unlock()
+
+	g.backgroundMu.Lock()
+	defer g.backgroundMu.Unlock()
+	if g.closed {
+		close(done)
+		return
+	}
+	g.background.Add(1)
+	go func() {
+		defer g.background.Done()
+		defer close(done)
+		started := time.Now()
+		g.RefreshTargets(g.backgroundCtx)
+		if g.backgroundCtx.Err() != nil {
+			return
+		}
+		message := fmt.Sprintf("targets loaded after %.1fs", time.Since(started).Seconds())
+		if failed := len(g.catalog.Errors()); failed > 0 {
+			message += fmt.Sprintf("; %d of %d listings failed (see gateway_info target_errors)", failed, len(listCommands))
+		}
+		fmt.Fprintln(g.console, message)
+	}()
+}
+
+func (g *Gateway) targetsLoadDone() chan struct{} {
+	g.targetsLoad.Lock()
+	defer g.targetsLoad.Unlock()
+	return g.targetsLoad.done
+}
+
+// TargetsLoading reports whether the startup refresh is still running.
+func (g *Gateway) TargetsLoading() bool {
+	done := g.targetsLoadDone()
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return false
+	default:
+		return true
+	}
+}
+
+// waitForTargets blocks until the startup refresh has ended, so a tunnel opened
+// right after the gateway started does not reject a target as "not listed".
+// Only for requests whose ctx ends with the HTTP request: they cannot act after
+// the client gave up.
+func (g *Gateway) waitForTargets(ctx context.Context) error {
+	done := g.targetsLoadDone()
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		// Both may be ready at once; select picks either, so a request that
+		// already ended must not go on.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("the gateway is still loading targets from the pinned sailwright binary; retry in a few seconds: %w", ctx.Err())
+	}
 }
 
 // namedDiscoveryFailedMarker is the CLI warning printed when provider

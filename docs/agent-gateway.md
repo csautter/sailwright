@@ -246,6 +246,28 @@ on its host.
 
 Check the connection inside the container with
 `sailwright-gateway connect --check`. It prints where it found the gateway.
+A successful check means the gateway answers; it does not mean its targets are
+loaded. The gateway listens at once and asks the pinned binary for the targets
+in the background (about ten seconds on Hyper-V hosts). Until that first
+listing ends, `connect --check` adds "the gateway is still starting" and
+`gateway_info` reports `targets_loading: true` with an incomplete target list.
+Scripts that need a usable gateway run `connect --check --ready`: it also
+fails while the targets load or the status cannot be read.
+
+- All other tools (the VM tools, `artifact_pull`, `run_cli`,
+  `provision_local`, `install`, `workspace_register`) answer with a retryable
+  error ("the gateway is still loading targets … retry in a few seconds") until
+  that listing ends, before any approval or workspace check; they never queue.
+  Tunnels wait for it within their request. Afterwards both resolve targets
+  from the last successful listing of each command.
+  `target_errors` in `gateway_info` names a command while its most recently
+  started listing that has finished failed. It is a diagnostic: targets from an
+  earlier successful listing stay usable, and the entry clears when a later
+  listing of that command (for example through `list_targets`) succeeds. A
+  command without any successful listing has no targets until then.
+- `gateway_info`, `command_help` and the job tools answer immediately.
+  `list_targets` does not wait either, but runs its own `<command> list --json`
+  and takes as long as that listing.
 
 `connect` finds the gateway by itself:
 
@@ -398,7 +420,7 @@ screen_stuck_after: 15m            # hint when console and output stay unchanged
 
 | Tool | Tier | Maps to |
 | --- | --- | --- |
-| `gateway_info` | info | host, binary hash, targets, playbooks, approval state, limits (timeout, output, snapshot, disk) |
+| `gateway_info` | info | host, binary hash, targets (`targets_loading` while the start-up listing runs), playbooks, approval state, limits (timeout, output, snapshot, disk) |
 | `list_targets` | info | `sailwright <command> list --json` |
 | `command_help` | info | `sailwright [command] [list] --help` |
 | `vm_info` | info | `sailwright vm info`; guest credentials, SSH config and Ansible inventory |

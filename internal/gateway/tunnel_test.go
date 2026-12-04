@@ -287,3 +287,122 @@ func TestNamedTunnelOwnershipIsSeparate(t *testing.T) {
 		t.Fatal("tunnel audit lost name")
 	}
 }
+
+// SW-061 review F-03/F-14/F-17: right after the start, a valid tunnel waits for
+// the start catalog instead of refusing its target as "not listed"; it gives up
+// with its request; an invalid request is refused without waiting.
+func TestTunnelWaitsForStartupTargets(t *testing.T) {
+	g, endpoint, resolver, auditPath := tunnelFixture(t)
+	resolver.unavailable = true // past target resolution, the stopped VM answers 404
+	pending := make(chan struct{})
+	g.targetsLoad.done = pending
+	waiting := make(chan struct{}, 4)
+	g.tunnelStartupWait = func() { waiting <- struct{}{} }
+
+	type result struct {
+		status int
+		err    error
+	}
+	tunnelRequest := func(ctx context.Context, query string) <-chan result {
+		answered := make(chan result, 1)
+		go func() {
+			req, _ := http.NewRequestWithContext(ctx, "GET", strings.TrimSuffix(endpoint.URL, "/mcp")+"/tunnel?"+query, nil)
+			req.Header.Set("Authorization", "Bearer "+endpoint.Token)
+			req.Header.Set("Connection", "Upgrade")
+			req.Header.Set("Upgrade", "sailwright-tunnel")
+			response, err := http.DefaultClient.Do(req)
+			if err != nil {
+				answered <- result{err: err}
+				return
+			}
+			response.Body.Close()
+			answered <- result{status: response.StatusCode}
+		}()
+		return answered
+	}
+	awaitServerWaiting := func() {
+		t.Helper()
+		select {
+		case <-waiting:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the tunnel request did not start waiting for the targets")
+		}
+	}
+
+	// Requests that are invalid without the catalog are refused at once.
+	for _, invalid := range []struct {
+		query  string
+		status int
+	}{
+		{"os=ubuntu&port=80", http.StatusForbidden},
+		{"port=22", http.StatusBadRequest},
+		{"os=Ubuntu!&port=22", http.StatusBadRequest},
+		{"os=ubuntu&name=..&port=22", http.StatusBadRequest},
+	} {
+		select {
+		case got := <-tunnelRequest(context.Background(), invalid.query):
+			if got.err != nil || got.status != invalid.status {
+				t.Fatalf("%s: expected an immediate %d, got %+v", invalid.query, invalid.status, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: an invalid tunnel request waited for the targets", invalid.query)
+		}
+	}
+
+	// A request that ends while waiting is refused as retryable.
+	ctx, cancel := context.WithCancel(context.Background())
+	abandoned := tunnelRequest(ctx, "os=ubuntu&port=22")
+	awaitServerWaiting()
+	cancel()
+	if got := <-abandoned; got.err == nil {
+		t.Fatalf("a cancelled tunnel request must not get an answer, got %+v", got)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		audit, _ := os.ReadFile(auditPath)
+		if strings.Contains(string(audit), "still loading targets") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected a retryable denial for the abandoned tunnel, audit:\n%s", audit)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// A valid request waits, then resolves its target once the targets loaded.
+	answered := tunnelRequest(context.Background(), "os=ubuntu&port=22")
+	awaitServerWaiting()
+	select {
+	case got := <-answered:
+		t.Fatalf("a tunnel must wait while the targets load, got %+v", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(pending)
+	select {
+	case got := <-answered:
+		if got.err != nil || got.status != http.StatusNotFound {
+			t.Fatalf("expected the loaded target to reach VM resolution (404 for a stopped VM), got %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tunnel still waits after the targets loaded")
+	}
+}
+
+// SW-061 review F-13: when the targets finish loading and the request ends at the
+// same moment, the request must not go on.
+func TestWaitForTargetsRefusesEndedRequestWhenLoadingFinished(t *testing.T) {
+	g := &Gateway{}
+	done := make(chan struct{})
+	close(done)
+	g.targetsLoad.done = done
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 200 {
+		if err := g.waitForTargets(ctx); err == nil {
+			t.Fatal("an ended request passed the startup wait")
+		}
+	}
+	if err := g.waitForTargets(context.Background()); err != nil {
+		t.Fatalf("a live request after loading: %v", err)
+	}
+}

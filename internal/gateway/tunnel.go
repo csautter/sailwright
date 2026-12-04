@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -81,9 +82,28 @@ func (g *Gateway) serveTunnel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, refusal.reason, refusal.status)
 	}
 
-	target, port, refusal := g.parseTunnelRequest(r)
+	query, port, refusal := parseTunnelRequest(r)
 	if refusal != nil {
 		deny(*refusal)
+		return
+	}
+	if err := checkVMTargetSyntax(query.Get("os"), query.Get("type"), query.Get("arch"), query.Get("name")); err != nil {
+		deny(tunnelRefusal{http.StatusBadRequest, err.Error()})
+		return
+	}
+	// Target resolution needs the start catalog. Right after the gateway started it
+	// may still be loading; wait with the request instead of refusing a valid target
+	// as "not listed". Requests that are invalid anyway were refused above.
+	if g.tunnelStartupWait != nil && g.TargetsLoading() {
+		g.tunnelStartupWait()
+	}
+	if err := g.waitForTargets(ctx); err != nil {
+		deny(tunnelRefusal{http.StatusServiceUnavailable, "the gateway is still loading targets; retry in a few seconds"})
+		return
+	}
+	target, err := g.grammar().ResolveVMTarget(vmAccessListing, query.Get("os"), query.Get("type"), query.Get("arch"), "", query.Get("name"))
+	if err != nil {
+		deny(tunnelRefusal{http.StatusBadRequest, err.Error()})
 		return
 	}
 	select {
@@ -147,25 +167,23 @@ func (g *Gateway) enterBackground() bool {
 
 // parseTunnelRequest checks the upgrade shape and parameters. The target is not
 // trusted beyond naming a listed VM; the address always comes from the pinned CLI.
-func (g *Gateway) parseTunnelRequest(r *http.Request) (VMTarget, int, *tunnelRefusal) {
+// parseTunnelRequest checks everything that does not need the target catalog:
+// the upgrade envelope, the query parameters and the port.
+func parseTunnelRequest(r *http.Request) (url.Values, int, *tunnelRefusal) {
 	if r.Method != http.MethodGet || !strings.EqualFold(r.Header.Get("Upgrade"), "sailwright-tunnel") || !headerToken(r.Header.Get("Connection"), "upgrade") || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
-		return VMTarget{}, 0, &tunnelRefusal{http.StatusBadRequest, "expected an HTTP tunnel upgrade without a body"}
+		return nil, 0, &tunnelRefusal{http.StatusBadRequest, "expected an HTTP tunnel upgrade without a body"}
 	}
 	query := r.URL.Query()
 	for key, values := range query {
 		if (key != "os" && key != "type" && key != "arch" && key != "port" && key != "name") || len(values) != 1 {
-			return VMTarget{}, 0, &tunnelRefusal{http.StatusBadRequest, "invalid tunnel parameters"}
+			return nil, 0, &tunnelRefusal{http.StatusBadRequest, "invalid tunnel parameters"}
 		}
 	}
 	port, err := strconv.Atoi(query.Get("port"))
 	if err != nil || !tunnelPorts[port] {
-		return VMTarget{}, 0, &tunnelRefusal{http.StatusForbidden, "port is not allowed"}
+		return nil, 0, &tunnelRefusal{http.StatusForbidden, "port is not allowed"}
 	}
-	target, err := g.grammar().ResolveVMTarget(vmAccessListing, query.Get("os"), query.Get("type"), query.Get("arch"), "", query.Get("name"))
-	if err != nil {
-		return VMTarget{}, 0, &tunnelRefusal{http.StatusBadRequest, err.Error()}
-	}
-	return target, port, nil
+	return query, port, nil
 }
 
 // authorizeTunnel decides whether the agent may reach the VM now and returns its

@@ -21,6 +21,7 @@ const (
 	maxAgentNoteLength = 2000
 	serverInstructions = `This server drives the sailwright CLI on the host machine through a fixed policy.
 
+- Right after the gateway started it loads the host's targets for a few seconds. Until then gateway_info reports targets_loading: true, and every tool except gateway_info, list_targets, command_help and the job_* tools returns a "still loading targets" error before any approval or workspace check: wait a few seconds and call it again.
 - Safe tools (vm_*, artifact_pull, list_targets, command_help) run immediately. VMs this gateway did not create may belong to the operator: lifecycle tools on them wait for approval, and vm_info asks the operator for access first; call it again after approval.
 - provision_local, install and run_cli calls outside the safe set wait for a human to approve them on the host terminal. You cannot approve them yourself. Explain why you need the call in the "reason" field.
 - Long operations are jobs: poll job_status and read job_output with the returned next_offset. Only one job runs at a time.
@@ -61,7 +62,41 @@ func (g *Gateway) newMCPServer() *mcp.Server {
 	mcp.AddTool(server, &mcp.Tool{Name: "job_cancel", Description: "Cancel a pending or running job."}, g.toolJobCancel)
 	mcp.AddTool(server, &mcp.Tool{Name: "job_list", Description: "List recent jobs.", Annotations: readOnly}, g.toolJobList)
 	mcp.AddTool(server, &mcp.Tool{Name: "job_screenshot", Description: "Show the VM console of a build job as an image (recorded during QEMU builds). Use it when the user asks to see the VM; job_status already reports whether the console still changes.", Annotations: readOnly}, g.toolJobScreenshot)
+	server.AddReceivingMiddleware(g.refuseDuringStartupMiddleware)
 	return server
+}
+
+// toolsAllowedDuringStartup run while the startup refresh still loads targets.
+// They do not resolve a target: gateway_info reports the partial catalog with
+// targets_loading, list_targets runs its own listing, and the job tools only
+// see jobs, which cannot exist before the targets are loaded. Every other tool
+// is refused until then, so add a new tool here only if it never resolves a
+// target or playbook.
+var toolsAllowedDuringStartup = map[string]bool{
+	"gateway_info":   true,
+	"list_targets":   true,
+	"command_help":   true,
+	"job_status":     true,
+	"job_output":     true,
+	"job_cancel":     true,
+	"job_list":       true,
+	"job_screenshot": true,
+}
+
+// startupRetryMessage is the tool error while the startup refresh still runs.
+const startupRetryMessage = "the gateway is still loading targets from the pinned sailwright binary; retry in a few seconds (gateway_info reports targets_loading until then)"
+
+// refuseDuringStartupMiddleware answers every other tool call with a retryable
+// error until the startup refresh has filled the catalog. It does not wait: the
+// SDK cancels a handler with its HTTP request only on newer protocol versions,
+// so a waiting call could still start a job after its client gave up.
+func (g *Gateway) refuseDuringStartupMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil && !toolsAllowedDuringStartup[call.Params.Name] && g.TargetsLoading() {
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: startupRetryMessage}}}, nil
+		}
+		return next(ctx, method, req)
+	}
 }
 
 // ---- inputs and outputs ----
@@ -85,8 +120,11 @@ type GatewayInfo struct {
 	ActiveJob       string              `json:"active_job,omitempty"`
 	Targets         map[string][]string `json:"targets"`
 	TargetErrors    map[string]string   `json:"target_errors,omitempty"`
-	VMAccess        string              `json:"vm_access"`
-	Limits          GatewayLimits       `json:"limits"`
+	// TargetsLoading is true while the startup refresh runs; targets and playbooks
+	// are incomplete until then, and VM tools ask the agent to retry.
+	TargetsLoading bool          `json:"targets_loading,omitempty"`
+	VMAccess       string        `json:"vm_access"`
+	Limits         GatewayLimits `json:"limits"`
 }
 
 // GatewayLimits are the operator-configured limits an agent can run into.
@@ -226,6 +264,9 @@ type ScreenshotInfo struct {
 // ---- handlers ----
 
 func (g *Gateway) toolGatewayInfo(_ context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, GatewayInfo, error) {
+	// Sample the startup state before the snapshots: when the refresh ends in
+	// between, the data is complete and only the flag errs on the safe side.
+	loading := g.TargetsLoading()
 	grammar := g.grammar()
 	var workspaces []string
 	for _, mapping := range g.workspaces.All() {
@@ -247,6 +288,7 @@ func (g *Gateway) toolGatewayInfo(_ context.Context, _ *mcp.CallToolRequest, _ e
 		ActiveJob:       g.jobs.Active(),
 		Targets:         g.catalog.Summary(),
 		TargetErrors:    g.catalog.Errors(),
+		TargetsLoading:  loading,
 		VMAccess:        "SSH and WinRM through vm_info and vm tunnel",
 		Limits: GatewayLimits{
 			MaxInstances:       g.cfg.MaxInstances,

@@ -76,6 +76,10 @@ type Options struct {
 	AutoApprovals bool
 	// NoWorkspace leaves agent_workspaces in gateway.yaml empty, as on a fresh host.
 	NoWorkspace bool
+	// HoldListings starts the gateway like `serve` does, with the target listings
+	// loading in the background, and holds every `list` of the fake CLI until
+	// ReleaseListings is called.
+	HoldListings bool
 }
 
 // Harness is a running gateway with a fake CLI behind it.
@@ -195,7 +199,15 @@ func Start(t testing.TB, opts Options) *Harness {
 	h.Gateway = g
 
 	ctx, cancel := context.WithCancel(context.Background())
-	g.RefreshTargets(ctx)
+	if opts.HoldListings {
+		if err := os.WriteFile(h.listHoldFile(), []byte("held\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { h.ReleaseListings(t) })
+		g.LoadTargetsInBackground()
+	} else {
+		g.RefreshTargets(ctx)
+	}
 	listeners, err := g.Listen()
 	if err != nil {
 		t.Fatal(err)
@@ -222,6 +234,27 @@ func durationString(d time.Duration) string {
 		return ""
 	}
 	return d.String()
+}
+
+func (h *Harness) listHoldFile() string { return filepath.Join(h.FakeStateDir, "list-hold") }
+
+// ReleaseListings lets the fake CLI answer the listings held by HoldListings.
+// On Windows a removal can fail while another process has the file open, so it
+// retries for a few seconds before it fails the test.
+func (h *Harness) ReleaseListings(t testing.TB) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := os.Remove(h.listHoldFile())
+		if err == nil || os.IsNotExist(err) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("release held listings: %v", err)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // TCPEndpoint returns the TCP endpoint with the harness token.

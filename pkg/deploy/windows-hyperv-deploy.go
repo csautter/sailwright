@@ -993,7 +993,7 @@ func hypervStartTargetStateFromVMState(state string) StartTargetState {
 }
 
 func hypervVagrantBoxInstalled(projectDir string, boxName string) (bool, error) {
-	output, err := runCommandWithCombinedOutput(projectDir, time.Minute, "vagrant", []string{"box", "list"})
+	output, err := vagrantBoxList(projectDir)
 	if err != nil {
 		return false, fmt.Errorf("failed to list Vagrant boxes: %w; output: %s", err, strings.TrimSpace(output))
 	}

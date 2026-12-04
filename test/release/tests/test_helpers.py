@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -181,6 +182,72 @@ exit "$status"
 printf '{"pid":%s,"program":"sailwright","operation":"stop"}' "$$" >"$1/t.lock"
 ''')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class GatewayWaitReadyTests(unittest.TestCase):
+    """rt_wait_gateway_ready polls `connect --check --ready` by one deadline (SW-061)."""
+
+    SCRIPT = r'''
+. "$1"
+sleep 60 & pid=$!
+[ "$GW_DEAD" = 1 ] && { kill "$pid"; wait "$pid" 2>/dev/null; }
+trap 'kill "$pid" 2>/dev/null' EXIT
+rt_wait_gateway_ready "$pid" "$2" "$3"
+'''
+
+    def wait_ready(self, fake_gateway, timeout_s, dead=False):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            gateway = root / "gw"
+            gateway.write_text(fake_gateway)
+            gateway.chmod(0o755)
+            env = {**os.environ, "RT_GATEWAY_START_TIMEOUT": str(timeout_s),
+                   "COUNT": str(root / "count"), "GW_DEAD": "1" if dead else "0"}
+            result = subprocess.run(
+                ["bash", "-c", self.SCRIPT, "test", str(KIT / "lib/rt.sh"), str(gateway), str(root / "agent")],
+                env=env, capture_output=True, text=True, timeout=60,
+            )
+            calls = int((root / "count").read_text()) if (root / "count").exists() else 0
+            return result.returncode, calls, result.stderr
+
+    # Counts its calls; fails until the given call like a gateway still loading targets.
+    @staticmethod
+    def gateway_ready_at(call):
+        return (
+            '#!/bin/sh\n'
+            '[ "$*" = "connect --check --ready" ] || exit 9\n'
+            '[ "$SAILWRIGHT_GATEWAY_DIR" = "${COUNT%/count}/agent" ] || exit 8\n'
+            'n=$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$COUNT"\n'
+            f'[ "$n" -ge {call} ]\n'
+        )
+
+    def test_waits_until_ready(self):
+        self.assertEqual(self.wait_ready(self.gateway_ready_at(3), 30)[:2], (0, 3))
+
+    def test_not_ready_fails_at_the_deadline(self):
+        started = time.monotonic()
+        rc, calls, _ = self.wait_ready(self.gateway_ready_at(1000), 3)
+        self.assertEqual(rc, 1)
+        self.assertGreaterEqual(calls, 1)
+        self.assertLess(time.monotonic() - started, 15)
+
+    def test_hanging_probe_is_bounded_by_the_deadline(self):
+        hanging = '#!/bin/sh\necho 1 >"$COUNT"\nexec sleep 60\n'
+        started = time.monotonic()
+        rc, calls, _ = self.wait_ready(hanging, 2)
+        self.assertEqual((rc, calls), (1, 1))
+        self.assertLess(time.monotonic() - started, 20)
+
+    def test_exited_gateway_fails_without_probing(self):
+        self.assertEqual(self.wait_ready(self.gateway_ready_at(1), 30, dead=True)[:2], (1, 0))
+
+    def test_zero_padded_timeout_is_decimal(self):
+        self.assertEqual(self.wait_ready(self.gateway_ready_at(1), "08")[:2], (0, 1))
+
+    def test_invalid_timeout_is_refused(self):
+        rc, calls, stderr = self.wait_ready(self.gateway_ready_at(1), "5s")
+        self.assertEqual((rc, calls), (1, 0))
+        self.assertIn("RT_GATEWAY_START_TIMEOUT must be whole seconds", stderr)
 
 
 if __name__ == "__main__":

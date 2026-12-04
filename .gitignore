@@ -91,3 +91,4 @@ tf.plan.*
 # symlinks left where older versions kept the SSH key
 /scripts/orca-vm/local.env
 /scripts/orca-vm/.ssh/
+docs/reviews/

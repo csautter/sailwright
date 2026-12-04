@@ -7,7 +7,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -172,8 +174,50 @@ func newTokenCommand(stateDir *string) *cobra.Command {
 	return command
 }
 
+// gatewayStillLoadingTargets asks gateway_info whether the startup refresh still
+// runs. An older gateway without the field counts as ready. An error means the
+// status is unknown; the connection itself was already confirmed.
+func gatewayStillLoadingTargets(ctx context.Context, session *mcp.ClientSession) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "gateway_info"})
+	if err != nil {
+		return false, err
+	}
+	if result.IsError || result.StructuredContent == nil {
+		return false, errors.New("gateway_info returned no status")
+	}
+	data, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		return false, err
+	}
+	// Only a recognizable gateway status counts: it names the gateway version, and
+	// targets_loading is either omitted (false) or a real boolean.
+	var info map[string]json.RawMessage
+	if err := json.Unmarshal(data, &info); err != nil {
+		return false, fmt.Errorf("gateway_info returned an unreadable status: %w", err)
+	}
+	var gatewayVersion string
+	if raw, ok := info["gateway_version"]; !ok || json.Unmarshal(raw, &gatewayVersion) != nil || gatewayVersion == "" {
+		return false, errors.New("gateway_info returned a status without gateway_version")
+	}
+	raw, ok := info["targets_loading"]
+	if !ok {
+		return false, nil
+	}
+	var loading bool
+	if string(bytes.TrimSpace(raw)) == "null" || json.Unmarshal(raw, &loading) != nil {
+		return false, fmt.Errorf("gateway_info returned an invalid targets_loading %s", raw)
+	}
+	return loading, nil
+}
+
+// errGatewayNotReady is returned by `connect --check --ready` while the gateway
+// cannot serve VM tools yet; the reason is printed before it.
+var errGatewayNotReady = errors.New("the gateway is not ready yet")
+
 func newConnectCommand() *cobra.Command {
-	var check bool
+	var check, ready bool
 	command := &cobra.Command{
 		Use:   "connect",
 		Short: "Bridge MCP over stdio to a gateway on this machine or a container host",
@@ -188,6 +232,9 @@ The selected directory supplies the socket and token. Container directories fall
 back to http://host.docker.internal:7391/mcp; the local user directory falls back
 to http://127.0.0.1:7391/mcp. SAILWRIGHT_GATEWAY_TOKEN overrides the file token.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if ready && !check {
+				return errors.New("--ready only works together with --check")
+			}
 			endpoint, err := client.Discover(os.Getenv)
 			if err != nil {
 				return err
@@ -203,6 +250,18 @@ to http://127.0.0.1:7391/mcp. SAILWRIGHT_GATEWAY_TOKEN overrides the file token.
 				}
 				defer session.Close()
 				fmt.Fprintf(cmd.OutOrStdout(), "connected to %s (%s)\n", endpoint, endpoint.Source)
+				switch loading, err := gatewayStillLoadingTargets(ctx, session); {
+				case err != nil:
+					fmt.Fprintf(cmd.OutOrStdout(), "note: could not read the gateway status, so it may still be loading targets: %v\n", err)
+					if ready {
+						return errGatewayNotReady
+					}
+				case loading:
+					fmt.Fprintln(cmd.OutOrStdout(), "the gateway is still starting: it is loading targets from the pinned binary, VM tools ask to retry until that is done")
+					if ready {
+						return errGatewayNotReady
+					}
+				}
 				return nil
 			}
 			bridge := &client.Bridge{Endpoint: endpoint, Version: version}
@@ -210,6 +269,7 @@ to http://127.0.0.1:7391/mcp. SAILWRIGHT_GATEWAY_TOKEN overrides the file token.
 		},
 	}
 	command.Flags().BoolVar(&check, "check", false, "Only test the connection and print where the gateway was found")
+	command.Flags().BoolVar(&ready, "ready", false, "With --check, also fail while the gateway is still loading its targets or its status cannot be read (for scripts that wait for a usable gateway)")
 	return command
 }
 
@@ -369,9 +429,13 @@ func runServe(parent context.Context, flags serveFlags) error {
 		}
 	}()
 
-	refreshCtx, cancelRefresh := context.WithTimeout(ctx, 2*time.Minute)
-	g.RefreshTargets(refreshCtx)
-	cancelRefresh()
+	// The CLI listings take several seconds (about ten on Hyper-V hosts), so the
+	// gateway listens right away. The refresh is marked pending before Listen, so
+	// every early request sees the startup state: target tools return a retryable
+	// error, tunnels wait, and gateway_info reports targets_loading with a partial
+	// catalog.
+	fmt.Fprintln(out, "loading targets from the pinned binary; VM tools ask to retry until they are loaded")
+	g.LoadTargetsInBackground()
 
 	// Bind before printing the banner so a failed bind is not reported as listening.
 	listeners, err := g.Listen()
