@@ -48,7 +48,46 @@ func RunDestroy(config alchemy_build.VirtualMachineConfig) error {
 	}
 }
 
+// DestroyTargetState is the destroy readiness of a target, as `destroy list`
+// shows it.
+type DestroyTargetState struct {
+	Exists bool
+	// Blocked is set when the target exists but destroy would refuse it; it is
+	// the listing's Destroy column, for example DestroyBlockedOwnedElsewhere.
+	Blocked string
+	// Note explains Blocked: who owns the VM and how to destroy it there.
+	Note string
+}
+
+const (
+	// DestroyBlockedOwnedElsewhere: the VM belongs to another app data dir or
+	// Vagrant state dir, or sailwright cannot tell which one.
+	DestroyBlockedOwnedElsewhere = "owned elsewhere"
+	// DestroyBlockedManualRemoval: this app data dir holds the VM's files, but
+	// no Vagrant machine id, so only a manual removal in the provider helps.
+	DestroyBlockedManualRemoval = "manual removal needed"
+)
+
 func DestroyTargetExists(config alchemy_build.VirtualMachineConfig) (bool, error) {
+	state, err := InspectDestroyTarget(config)
+	return state.Exists, err
+}
+
+// InspectDestroyTarget reports whether the target exists and whether destroy
+// would act on it.
+func InspectDestroyTarget(config alchemy_build.VirtualMachineConfig) (DestroyTargetState, error) {
+	if isHypervVagrantTarget(config) {
+		if err := alchemy_build.ValidateInstanceName(config.Name); err != nil {
+			return DestroyTargetState{}, err
+		}
+		return inspectHypervDestroyTarget(config)
+	}
+	exists, err := destroyTargetExists(config)
+	return DestroyTargetState{Exists: exists}, err
+}
+
+// destroyTargetExists inspects the engines other than Hyper-V.
+func destroyTargetExists(config alchemy_build.VirtualMachineConfig) (bool, error) {
 	if err := alchemy_build.ValidateInstanceName(config.Name); err != nil {
 		return false, err
 	}
@@ -80,24 +119,6 @@ func DestroyTargetExists(config alchemy_build.VirtualMachineConfig) (bool, error
 			return false, err
 		}
 		return state.exists, nil
-	case isHypervVagrantTarget(config):
-		projectDir := alchemy_build.GetDirectoriesInstance().ProjectDir
-		settings, err := resolveHypervVagrantDeploySettings(config, projectDir)
-		if err != nil {
-			return false, err
-		}
-
-		machineExists, err := hypervVagrantMachineExistsChecker(settings.VagrantDir, settings.VagrantEnv)
-		if err != nil {
-			return false, err
-		}
-
-		boxInstalled, err := hypervVagrantBoxInstalledChecker(projectDir, settings.BoxName)
-		if err != nil {
-			return false, err
-		}
-
-		return machineExists || boxInstalled, nil
 	case isLinuxLibvirtTarget(config):
 		state, err := inspectLinuxLibvirtStartTarget(config)
 		if err != nil {

@@ -11,9 +11,9 @@ import (
 // listing scope, so they share one `vagrant box list` instead of one per target.
 func TestDestroyListInspectsHypervTargetsInsideBoxListCache(t *testing.T) {
 	_, run, _ := destroyStateDirTestEnv(t)
-	oldInspector, oldNetwork, oldCredentials, oldJSON := inspectDestroyTargetExists, inspectGuestNetwork, inspectGuestCredentials, listOutputJSON
+	oldInspector, oldNetwork, oldCredentials, oldJSON := inspectDestroyTarget, inspectGuestNetwork, inspectGuestCredentials, listOutputJSON
 	t.Cleanup(func() {
-		inspectDestroyTargetExists, inspectGuestNetwork, inspectGuestCredentials, listOutputJSON = oldInspector, oldNetwork, oldCredentials, oldJSON
+		inspectDestroyTarget, inspectGuestNetwork, inspectGuestCredentials, listOutputJSON = oldInspector, oldNetwork, oldCredentials, oldJSON
 	})
 	inspectGuestNetwork = func(alchemy_build.VirtualMachineConfig, bool) alchemy_deploy.NetworkMode {
 		return alchemy_deploy.NetworkMode{Mode: "nat", Detail: "test"}
@@ -21,14 +21,14 @@ func TestDestroyListInspectsHypervTargetsInsideBoxListCache(t *testing.T) {
 	inspectGuestCredentials = func(alchemy_build.VirtualMachineConfig) (string, bool, error) { return "user", true, nil }
 
 	var hyperv, outsideCache []string
-	inspectDestroyTargetExists = func(vm alchemy_build.VirtualMachineConfig) (bool, error) {
+	inspectDestroyTarget = func(vm alchemy_build.VirtualMachineConfig) (alchemy_deploy.DestroyTargetState, error) {
 		if vm.VirtualizationEngine == alchemy_build.VirtualizationEngineHyperv {
 			hyperv = append(hyperv, alchemy_build.InstanceName(vm))
 			if !alchemy_deploy.VagrantBoxListCacheActive() {
 				outsideCache = append(outsideCache, alchemy_build.InstanceName(vm))
 			}
 		}
-		return false, nil
+		return alchemy_deploy.DestroyTargetState{}, nil
 	}
 
 	if err := run("destroy", "list", "--json"); err != nil {

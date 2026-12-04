@@ -93,7 +93,11 @@ dir when Hyper-V reveals it. Run `destroy` again with
 `DEV_ALCHEMY_APP_DATA_DIR` set to that directory, and clear
 `DEV_ALCHEMY_VAGRANT_DIR` if it is set; when the VM's Vagrant state is in a
 custom Vagrant directory, set `DEV_ALCHEMY_VAGRANT_DIR` to that directory
-instead. `destroy` also refuses a default VM whose Hyper-V id differs from the
+instead. `destroy list` shows such a VM as `owned elsewhere` instead of
+`ready to destroy` and prints a note on stderr with the owner and the command
+to run there; a VM whose files are already in this app data dir's Vagrant
+state, but without a machine id, shows as `manual removal needed`.
+`destroy` also refuses a default VM whose Hyper-V id differs from the
 machine id recorded in the local Vagrant state, and fails without removing the
 box when it cannot confirm that the VM is gone afterwards. If it cannot tell
 which app data dir owns a VM, inspect the VM's files with

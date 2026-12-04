@@ -11,7 +11,7 @@ import (
 
 var runDestroyFunc = runDestroy
 
-var inspectDestroyTargetExists = alchemy_deploy.DestroyTargetExists
+var inspectDestroyTarget = alchemy_deploy.InspectDestroyTarget
 
 var destroyHostVirtualMachineConfigs = alchemy_build.AvailableVirtualMachineConfigsForCurrentHostOS
 
@@ -39,23 +39,32 @@ func printAvailableDestroyCombinations() error {
 		"No destroy combinations are available for the current host OS.",
 		vms,
 		[]string{"OS", "Type", "Arch", "State", "Destroy"},
-		func(vm alchemy_build.VirtualMachineConfig) ([]string, error) {
-			exists, err := inspectDestroyTargetExists(vm)
-			if err != nil {
-				warnListingInspection("destroy", vm, err)
-				return []string{vm.OS, displayVirtualMachineType(vm), vm.Arch, "unknown", "unknown"}, nil
-			}
-
-			state := "missing"
-			destroyState := "already absent"
-			if exists {
-				state = "exists"
-				destroyState = "ready to destroy"
-			}
-
-			return []string{vm.OS, displayVirtualMachineType(vm), vm.Arch, state, destroyState}, nil
-		},
+		destroyListingRow,
 	)
+}
+
+// destroyListingRow builds one row of `destroy list`. A target that exists but
+// that destroy would refuse shows why in the Destroy column, with a note on
+// stderr naming its owner, so the JSON document on stdout stays parseable.
+func destroyListingRow(vm alchemy_build.VirtualMachineConfig) ([]string, error) {
+	target, err := inspectDestroyTarget(vm)
+	if err != nil {
+		warnListingInspection("destroy", vm, err)
+		return []string{vm.OS, displayVirtualMachineType(vm), vm.Arch, "unknown", "unknown"}, nil
+	}
+
+	state := "missing"
+	destroyState := "already absent"
+	if target.Exists {
+		state = "exists"
+		destroyState = "ready to destroy"
+		if target.Blocked != "" {
+			destroyState = target.Blocked
+			fmt.Fprintf(os.Stderr, "note: %s\n", target.Note)
+		}
+	}
+
+	return []string{vm.OS, displayVirtualMachineType(vm), vm.Arch, state, destroyState}, nil
 }
 
 var destroyCmd = &cobra.Command{

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	alchemy_build "github.com/csautter/dev-alchemy/pkg/build"
+	alchemy_deploy "github.com/csautter/dev-alchemy/pkg/deploy"
 	"github.com/spf13/cobra"
 )
 
@@ -131,14 +132,67 @@ func TestEveryCreateSupportedVirtualMachineAlsoSupportsDestroy(t *testing.T) {
 	}
 }
 
+// SW-127: a VM that destroy would refuse is not listed as ready to destroy, in
+// the table and in JSON; the note on stderr names its owner and keeps the JSON
+// document on stdout intact.
+func TestDestroyListShowsBlockedTargetWithNote(t *testing.T) {
+	fakeGuestSecurity(t, "nat", true, false)
+	previousInspector, previousJSON := inspectDestroyTarget, listOutputJSON
+	t.Cleanup(func() { inspectDestroyTarget, listOutputJSON = previousInspector, previousJSON })
+	const note = `Hyper-V VM "win11-packer" belongs to app data dir C:\gw\app`
+	inspectDestroyTarget = func(alchemy_build.VirtualMachineConfig) (alchemy_deploy.DestroyTargetState, error) {
+		return alchemy_deploy.DestroyTargetState{Exists: true, Blocked: alchemy_deploy.DestroyBlockedOwnedElsewhere, Note: note}, nil
+	}
+	vm := alchemy_build.VirtualMachineConfig{
+		OS: "windows11", Arch: "amd64",
+		HostOs: alchemy_build.HostOsWindows, VirtualizationEngine: alchemy_build.VirtualizationEngineHyperv,
+	}
+
+	for _, asJSON := range []bool{false, true} {
+		listOutputJSON = asJSON
+		stderr, err := os.CreateTemp(t.TempDir(), "stderr")
+		if err != nil {
+			t.Fatal(err)
+		}
+		previousStderr := os.Stderr
+		os.Stderr = stderr
+		var stdout bytes.Buffer
+		err = printVirtualMachineCombinationTable(&stdout, "title", "empty", []alchemy_build.VirtualMachineConfig{vm},
+			[]string{"OS", "Type", "Arch", "State", "Destroy"}, destroyListingRow)
+		os.Stderr = previousStderr
+		_ = stderr.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		diagnostics, err := os.ReadFile(stderr.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		output := stdout.String()
+		if strings.Contains(output, "ready to destroy") || strings.Contains(output, note) {
+			t.Fatalf("json=%v: blocked target listed as ready or note on stdout:\n%s", asJSON, output)
+		}
+		want := "exists  owned elsewhere"
+		if asJSON {
+			want = `"fields":{"destroy":"owned elsewhere","state":"exists"}`
+		}
+		if !strings.Contains(output, want) {
+			t.Fatalf("json=%v: expected %q in:\n%s", asJSON, want, output)
+		}
+		if !strings.Contains(string(diagnostics), "note: "+note+"\n") {
+			t.Fatalf("json=%v: expected the note on stderr, got %q", asJSON, diagnostics)
+		}
+	}
+}
+
 func TestPrintAvailableDestroyCombinationsIncludesDestroyReadiness(t *testing.T) {
-	previousInspector := inspectDestroyTargetExists
+	previousInspector := inspectDestroyTarget
 	t.Cleanup(func() {
-		inspectDestroyTargetExists = previousInspector
+		inspectDestroyTarget = previousInspector
 	})
 
-	inspectDestroyTargetExists = func(vm alchemy_build.VirtualMachineConfig) (bool, error) {
-		return vm.OS == "macos", nil
+	inspectDestroyTarget = func(vm alchemy_build.VirtualMachineConfig) (alchemy_deploy.DestroyTargetState, error) {
+		return alchemy_deploy.DestroyTargetState{Exists: vm.OS == "macos"}, nil
 	}
 
 	var buf bytes.Buffer
@@ -161,21 +215,7 @@ func TestPrintAvailableDestroyCombinationsIncludesDestroyReadiness(t *testing.T)
 			},
 		},
 		[]string{"OS", "Type", "Arch", "State", "Destroy"},
-		func(vm alchemy_build.VirtualMachineConfig) ([]string, error) {
-			exists, err := inspectDestroyTargetExists(vm)
-			if err != nil {
-				return nil, err
-			}
-
-			state := "missing"
-			destroyState := "already absent"
-			if exists {
-				state = "exists"
-				destroyState = "ready to destroy"
-			}
-
-			return []string{vm.OS, displayVirtualMachineType(vm), vm.Arch, state, destroyState}, nil
-		},
+		destroyListingRow,
 	)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
@@ -372,9 +412,11 @@ func TestDestroyRootPersistentHookRunsExactlyOnce(t *testing.T) {
 	alchemy_build.GetDirectoriesInstance()
 	_, run, steps := destroyStateDirTestEnv(t)
 	t.Setenv("DEV_ALCHEMY_VAGRANT_DIR", filepath.Join(t.TempDir(), "vagrant"))
-	oldInspector := inspectDestroyTargetExists
-	t.Cleanup(func() { inspectDestroyTargetExists = oldInspector })
-	inspectDestroyTargetExists = func(alchemy_build.VirtualMachineConfig) (bool, error) { return false, nil }
+	oldInspector := inspectDestroyTarget
+	t.Cleanup(func() { inspectDestroyTarget = oldInspector })
+	inspectDestroyTarget = func(alchemy_build.VirtualMachineConfig) (alchemy_deploy.DestroyTargetState, error) {
+		return alchemy_deploy.DestroyTargetState{}, nil
+	}
 	fakeGuestSecurity(t, "nat", true, false)
 	for _, args := range [][]string{
 		{"destroy", "windows11", "--arch", "amd64"},
