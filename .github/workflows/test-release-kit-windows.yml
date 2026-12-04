@@ -26,13 +26,16 @@ jobs:
         shell:
           - pwsh
           - powershell
+    # A step's shell cannot use the matrix context; the job default can.
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
 
       - name: Install PowerShell test modules
-        shell: ${{ matrix.shell }}
         run: |
           $ErrorActionPreference = "Stop"
 
@@ -43,7 +46,6 @@ jobs:
           Install-Module -Name Pester -MinimumVersion 5.5.0 -Scope CurrentUser -Force -SkipPublisherCheck
 
       - name: Parse and analyze the release kit
-        shell: ${{ matrix.shell }}
         run: |
           $ErrorActionPreference = "Stop"
 
@@ -78,7 +80,6 @@ jobs:
           }
 
       - name: Run Pester tests
-        shell: ${{ matrix.shell }}
         run: |
           $ErrorActionPreference = "Stop"
 
