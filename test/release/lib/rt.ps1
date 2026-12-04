@@ -268,13 +268,14 @@ function Test-RtPathUnder([string]$Path, [string[]]$Roots) {
 }
 
 # Test-RtCommandLineNames tells whether a process command line names one of Roots
-# or a path inside it. The root must end at a path separator, quote, space or the
-# end, so run "x-20261204" does not claim the processes of run "x-20261204b".
+# or a path inside it. The root must start an argument (after the start, a space,
+# a quote or '=') and end at a path separator, a quote or the end, so run
+# "x-20261204" does not claim the processes of "x-20261204b" or "x-20261204 b".
 function Test-RtCommandLineNames([string]$CommandLine, [string[]]$Roots) {
     if (-not $CommandLine) { return $false }
     foreach ($root in $Roots) {
         if (-not $root) { continue }
-        $pattern = '(?i)' + [regex]::Escape($root.TrimEnd('\', '/')) + '(?=[\\/"\s]|$)'
+        $pattern = '(?i)(?<=^|[\s"=])' + [regex]::Escape($root.TrimEnd('\', '/')) + '(?=[\\/"]|$)'
         if ($CommandLine -match $pattern) { return $true }
     }
     $false
@@ -296,6 +297,24 @@ function Select-RtRunVMs($VMs, [string[]]$Roots, [datetime]$Since, $Before) {
     }
 }
 
+# ConvertFrom-RtVmInventory reads the VM inventory a run recorded before it created
+# VMs: the ids, or $null unless the JSON has an "ids" list of GUIDs (an empty list
+# is valid). $null means no proof, so no VM is selected.
+function ConvertFrom-RtVmInventory([string]$Json) {
+    if (-not $Json) { return $null }
+    try { $data = $Json | ConvertFrom-Json -ErrorAction Stop } catch { return $null }
+    if ($null -eq $data -or -not ($data.PSObject.Properties.Name -contains 'ids')) { return $null }
+    $raw = $data.ids
+    if ($null -eq $raw -or -not ($raw -is [array])) { return $null }
+    $ids = New-Object System.Collections.Generic.List[string]
+    foreach ($id in $raw) {
+        $guid = [guid]::Empty
+        if (-not ($id -is [string]) -or -not [guid]::TryParse($id, [ref]$guid)) { return $null }
+        $ids.Add($guid.Guid)
+    }
+    , $ids.ToArray()
+}
+
 # Select-RtRunProcesses returns the processes that a run started: the command line
 # names one of Roots and the process started after the run (Since). Processes are
 # objects with ProcessId, Name, CommandLine, CreationDate.
@@ -313,28 +332,47 @@ function Get-RtTempReferences($VMs, [string]$Dir) {
     }
 }
 
-# Get-RtSummaryProvenance reads the provenance line of a phase summary ('' when the
-# summary predates it).
-function Get-RtSummaryProvenance([string]$Summary) {
-    $line = @(Get-Content -LiteralPath $Summary -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -like '- provenance: *' }) | Select-Object -First 1
-    if ($line) { $line.Substring('- provenance: '.Length).Trim() } else { '' }
+# Get-RtSummaryField reads a "- <Field>: value" line of a phase summary ('' when
+# the summary has none, for example from an older kit; 'none' counts as '').
+function Get-RtSummaryField([string]$Summary, [string]$Field) {
+    $prefix = "- ${Field}: "
+    $line = @(Get-Content -LiteralPath $Summary -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_.StartsWith($prefix) }) | Select-Object -First 1
+    $value = if ($line) { $line.Substring($prefix.Length).Trim() } else { '' }
+    if ($value -in 'none', 'unknown') { '' } else { $value }
+}
+
+# Get-RtFileIdentity is a short SHA-256 of the files that exist among Paths, in
+# order ('' when none exists), so a summary names the binaries it tested.
+function Get-RtFileIdentity([string[]]$Paths) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $parts = @(foreach ($path in $Paths) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+            $stream = [IO.File]::OpenRead($path)
+            try { -join ($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) } finally { $stream.Dispose() }
+        })
+    if (-not $parts.Count) { return '' }
+    (-join ($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($parts -join "`n")) | ForEach-Object { $_.ToString('x2') })).Substring(0, 16)
 }
 
 # Select-RtPhaseSummaries picks, for each phase, the summary of the last run
 # directory in RunDirs that has one with the expected Provenance (product tree
-# and target). Earlier matching summaries of the phase are returned with
-# Superseded = true; summaries of another product or target, or without
-# provenance, are returned with Counted = false and never supersede.
-function Select-RtPhaseSummaries([string[]]$RunDirs, [string]$Provenance) {
+# and target) and the expected Binary identity. A summary without a binary
+# identity counts only if it was written before the binaries existed (a first
+# preflight). Earlier matching summaries of the phase are returned with
+# Superseded = true; other summaries, or any without provenance, are returned
+# with Counted = false and never supersede. An empty Provenance counts nothing.
+function Select-RtPhaseSummaries([string[]]$RunDirs, [string]$Provenance, [string]$Binary = '') {
     $latest = [ordered]@{}
     $all = New-Object System.Collections.Generic.List[object]
     foreach ($run in $RunDirs) {
         foreach ($dir in @(Get-ChildItem -Directory -LiteralPath $run -ErrorAction SilentlyContinue | Sort-Object Name)) {
             $summary = Join-Path $dir.FullName 'summary.md'
             if (-not (Test-Path -LiteralPath $summary)) { continue }
-            $found = Get-RtSummaryProvenance $summary
+            $found = Get-RtSummaryField $summary provenance
+            $bin = Get-RtSummaryField $summary binary
+            $counted = [bool]($Provenance -and $found -eq $Provenance -and (-not $bin -or $bin -eq $Binary))
             $entry = [pscustomobject]@{ Phase = $dir.Name; RunDir = $run; Summary = $summary; Results = (Join-Path $dir.FullName 'results.tsv')
-                Provenance = $found; Counted = ($found -and $found -eq $Provenance); Superseded = $false }
+                Provenance = $found; Binary = $bin; Counted = $counted; Superseded = $false }
             if ($entry.Counted) {
                 if ($latest.Contains($dir.Name)) { $latest[$dir.Name].Superseded = $true }
                 $latest[$dir.Name] = $entry
@@ -345,6 +383,26 @@ function Select-RtPhaseSummaries([string[]]$RunDirs, [string]$Provenance) {
     $all
 }
 
+# ConvertTo-RtPsLiteral quotes Value as a PowerShell single-quoted literal. Each
+# single-quote character, ASCII or typographic (PowerShell treats U+2018..U+201B
+# like '), is doubled.
+function ConvertTo-RtPsLiteral([string]$Value) {
+    foreach ($quote in "'", [string][char]0x2018, [string][char]0x2019, [string][char]0x201A, [string][char]0x201B) {
+        $Value = $Value.Replace($quote, $quote + $quote)
+    }
+    "'" + $Value + "'"
+}
+
+# ConvertTo-RtYamlString quotes Value as a single-quoted YAML scalar.
+function ConvertTo-RtYamlString([string]$Value) { "'" + $Value.Replace("'", "''") + "'" }
+
+# Get-RtOrNone runs Block and returns its text, or 'none' when there is no block
+# or it returns nothing.
+function Get-RtOrNone([scriptblock]$Block) {
+    $value = if ($Block) { [string](& $Block) } else { '' }
+    if ($value) { $value } else { 'none' }
+}
+
 function Complete-RtPhase {
     $rows = @(Get-Content -Path $script:RtResults -Encoding UTF8 | Where-Object { $_ } | ForEach-Object { , ($_ -split "`t") })
     $count = { param($s) @($rows | Where-Object { $_[1] -eq $s }).Count }
@@ -352,7 +410,8 @@ function Complete-RtPhase {
     $lines = @("# Phase $script:RtPhase on $(Get-RtHost)", '',
         "- finished: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'), duration $([int]((Get-Date) - $script:RtStarted).TotalSeconds)s",
         "- result: $pass passed, $fail failed, $skip skipped, $manual manual",
-        "- provenance: $(if ($script:RtProvenance) { & $script:RtProvenance } else { 'unknown' })", '',
+        "- provenance: $(Get-RtOrNone $script:RtProvenance)",
+        "- binary: $(Get-RtOrNone $script:RtBinary)", '',
         '| ID | Status | s | Check | Detail |', '| --- | --- | --- | --- | --- |')
     foreach ($row in $rows) { $lines += ('| ' + (($row | ForEach-Object { $_ -replace '\|', '\|' }) -join ' | ') + ' |') }
     $manualFile = Join-Path $script:RtPhaseDir 'manual.txt'

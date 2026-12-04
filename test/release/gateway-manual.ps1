@@ -39,8 +39,7 @@ if (Test-Path -LiteralPath $State) { Write-Host "note: reusing $State; earlier o
 New-Item -ItemType Directory -Force -Path $State, $Agent | Out-Null
 $config = Join-Path $State 'gateway.yaml'
 # Quoted YAML scalars in UTF-8 without BOM keep any directory name intact.
-$quote = { param([string]$v) "'" + $v.Replace("'", "''") + "'" }
-$yaml = "agent_dir: $(& $quote $Agent)`nlisten: $(& $quote "127.0.0.1:$Port")`n"
+$yaml = "agent_dir: $(ConvertTo-RtYamlString $Agent)`nlisten: $(ConvertTo-RtYamlString "127.0.0.1:$Port")`n"
 if ($Legacy) { New-Item -ItemType Directory -Force -Path (Join-Path $State 'data\app') | Out-Null } else { $yaml = "state_isolation: shared`n$yaml" }
 [IO.File]::WriteAllText($config, $yaml, (New-Object Text.UTF8Encoding $false))
 
@@ -54,7 +53,7 @@ $appDataLine = ''
 if ($AppData -and $AppData -ne 'default') {
     $problem = Get-RtAbsolutePathProblem AppData $AppData
     if ($problem) { throw $problem }
-    $appDataLine = "`$env:DEV_ALCHEMY_APP_DATA_DIR = '$AppData'"
+    $appDataLine = "`$env:DEV_ALCHEMY_APP_DATA_DIR = $(ConvertTo-RtPsLiteral $AppData)"
 }
 
 $mode = if ($Legacy) { 'legacy isolated (data\app)' } else { 'shared' }
@@ -67,9 +66,9 @@ Manual gateway for GW-30 ($mode)
 
 In a second PowerShell, for the CLI and an MCP client (stdio server: sailwright-gateway connect):
 
-  `$env:Path = '$BinDir;' + `$env:Path
+  `$env:Path = $(ConvertTo-RtPsLiteral "$BinDir;") + `$env:Path
   `$env:SAILWRIGHT_GATEWAY_URL = 'http://127.0.0.1:$Port/mcp'
-  `$env:SAILWRIGHT_GATEWAY_DIR = '$Agent'
+  `$env:SAILWRIGHT_GATEWAY_DIR = $(ConvertTo-RtPsLiteral $Agent)
   $appDataLine
   sailwright-gateway connect --check --ready
 

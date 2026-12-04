@@ -229,8 +229,8 @@ The Homebrew tap job refuses to downgrade a tap that already has a newer version
   legacy `isolated` gateway needs `<data dir>\app` to exist before it starts
   (`-Legacy`).
 - `report` with `RT_REPORT_RUNS` combines the phases of several run directories,
-  for example after a gateway rerun. Only summaries of the same product tree and
-  target count.
+  for example after a gateway rerun. Only summaries of the same product tree,
+  target and binaries count.
 - On a Windows host, `workspace_register` also takes a drive path (`C:\work\x`) as
   agent path, for agents that run natively; check both forms in GW-W1.
 - Check for elevation with `[Security.Principal.WindowsBuiltInRole]::Administrator`,

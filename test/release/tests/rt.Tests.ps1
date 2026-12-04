@@ -87,6 +87,9 @@ Describe 'run ownership' {
         Test-RtCommandLineNames 'packer.exe build "C:\rt\run1"' @('C:\rt\run1') | Should -BeTrue
         Test-RtCommandLineNames 'packer.exe build C:\rt\run1' @('C:\rt\run1') | Should -BeTrue
         Test-RtCommandLineNames 'packer.exe build C:\rt\run1b\tmp' @('C:\rt\run1') | Should -BeFalse
+        Test-RtCommandLineNames 'packer.exe build "C:\rt\run1 b\tmp"' @('C:\rt\run1') | Should -BeFalse
+        Test-RtCommandLineNames 'packer.exe build D:\copy\C:\rt\run1\tmp' @('C:\rt\run1') | Should -BeFalse
+        Test-RtCommandLineNames 'packer.exe build -var temp=C:\rt\run1\tmp' @('C:\rt\run1') | Should -BeTrue
         Test-RtCommandLineNames $null @('C:\rt\run1') | Should -BeFalse
     }
     It 'selects only new VMs whose files all lie in the run directory' {
@@ -153,5 +156,64 @@ Describe 'Select-RtPhaseSummaries' {
         (@($entries | Where-Object { -not $_.Counted }) | ForEach-Object { "$($_.Phase)@$(Split-Path -Leaf $_.RunDir)=$($_.Provenance)" } | Sort-Object) -join ',' |
             Should -Be 'gateway@d=product p2, target t,kit@e='
         @($entries | Where-Object { $_.Phase -eq 'gateway' -and $_.Superseded }).Count | Should -Be 0
+    }
+}
+
+Describe 'summary identity' {
+    BeforeAll {
+        function New-BinSummary([string]$Run, [string]$Phase, [string]$Binary) {
+            New-Item -ItemType Directory -Force -Path "$TestDrive\$Run\$Phase" | Out-Null
+            Set-Content -Path "$TestDrive\$Run\$Phase\summary.md" -Value @("# Phase $Phase", '', '- provenance: product p1, target t', "- binary: $Binary")
+        }
+        New-BinSummary f preflight none
+        New-BinSummary f gateway b1
+        New-BinSummary g gateway b2
+        New-BinSummary g vm b1
+    }
+    It 'counts only summaries of the binary under test, or written before it existed' {
+        $entries = @(Select-RtPhaseSummaries @("$TestDrive\f", "$TestDrive\g") 'product p1, target t' 'b1')
+        (@($entries | Where-Object { $_.Counted -and -not $_.Superseded }) | ForEach-Object { "$($_.Phase)@$(Split-Path -Leaf $_.RunDir)" } | Sort-Object) -join ',' |
+            Should -Be 'gateway@f,preflight@f,vm@g'
+    }
+    It 'counts nothing without a product provenance' {
+        @(Select-RtPhaseSummaries @("$TestDrive\f") '' 'b1' | Where-Object Counted).Count | Should -Be 0
+    }
+    It 'hashes the existing binaries only' {
+        Set-Content -Path "$TestDrive\a.exe" -Value 'one'
+        $one = Get-RtFileIdentity @("$TestDrive\a.exe", "$TestDrive\missing.exe")
+        $one | Should -Match '^[0-9a-f]{16}$'
+        Set-Content -Path "$TestDrive\a.exe" -Value 'two'
+        Get-RtFileIdentity @("$TestDrive\a.exe") | Should -Not -Be $one
+        Get-RtFileIdentity @("$TestDrive\missing.exe") | Should -Be ''
+    }
+}
+
+Describe 'ConvertFrom-RtVmInventory' {
+    It 'returns the recorded ids, including none' {
+        $ids = ConvertFrom-RtVmInventory '{"recorded":"x","ids":["6f1c2a1e-0000-4000-8000-000000000001","6F1C2A1E-0000-4000-8000-000000000002"]}'
+        $ids.Count | Should -Be 2
+        $ids[1] | Should -Be '6f1c2a1e-0000-4000-8000-000000000002'
+        $none = ConvertFrom-RtVmInventory '{"ids":[]}'
+        $null -eq $none | Should -BeFalse
+        @($none).Count | Should -Be 0
+    }
+    It 'refuses an inventory that proves nothing' {
+        foreach ($json in '', 'not json', '{}', '{"recorded":"x"}', '{"ids":null}', '{"ids":"6f1c2a1e-0000-4000-8000-000000000001"}', '{"ids":["vm1"]}', '{"ids":[1]}', 'null') {
+            $null -eq (ConvertFrom-RtVmInventory $json) | Should -BeTrue -Because $json
+        }
+    }
+}
+
+Describe 'quoting' {
+    It 'quotes PowerShell literals with every single-quote form doubled' {
+        ConvertTo-RtPsLiteral 'C:\a b\$x`y' | Should -Be "'C:\a b\`$x``y'"
+        ConvertTo-RtPsLiteral "C:\it's" | Should -Be "'C:\it''s'"
+        $typo = [string][char]0x2019
+        ConvertTo-RtPsLiteral "C:\it${typo}s" | Should -Be "'C:\it$typo${typo}s'"
+        $parsed = [scriptblock]::Create("Write-Output $(ConvertTo-RtPsLiteral "C:\it${typo}s and 'more'")").Invoke()
+        $parsed | Should -Be "C:\it${typo}s and 'more'"
+    }
+    It 'quotes YAML scalars' {
+        ConvertTo-RtYamlString "C:\x 'y': #z" | Should -Be "'C:\x ''y'': #z'"
     }
 }

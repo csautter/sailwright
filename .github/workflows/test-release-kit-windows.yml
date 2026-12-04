@@ -89,6 +89,6 @@ jobs:
           $config.Output.Verbosity = "Detailed"
 
           $result = Invoke-Pester -Configuration $config
-          if ($result.FailedCount -gt 0) {
-              throw "$($result.FailedCount) Pester test(s) failed."
+          if ($result.Result -ne "Passed" -or $result.FailedCount -gt 0) {
+              throw "Pester result $($result.Result): $($result.FailedCount) failed test(s), $($result.FailedBlocksCount) failed block(s), $($result.FailedContainersCount) failed container(s)."
           }

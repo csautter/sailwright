@@ -161,7 +161,7 @@ Each phase writes `test/release/out/<host>-<date>/<phase>/`:
   all lie in the run directory (CL-05, elevated shell), and VM disks in the run's
   `tmp` (CL-06). With `RT_CLEANUP_APPLY=1` it stops those processes, turns off and
   removes those VMs by id, and deletes `tmp` once a complete Hyper-V inventory
-  shows that no VM uses it. A VM in the run directory without a recorded inventory
+  (including checkpoint disks and parent disks) shows that no VM uses it. A VM in the run directory without a recorded inventory
   is reported for removal by hand. The default app data and an app data outside the
   run directory (also with `RT_APPDATA=reuse`) are shared and never cleaned.
   `RT_CLEANUP_SOURCE=<run dir>` cleans the leftovers of an earlier run directory
@@ -172,8 +172,9 @@ Each phase writes `test/release/out/<host>-<date>/<phase>/`:
   next to `RT_RUN_DIR` or absolute paths) writes one `report.md` into `RT_RUN_DIR`:
   the last run of each phase counts, earlier runs are listed as superseded, and
   the current run comes last. Every summary records its provenance (product tree
-  of the checkout, without `test/` and `docs/`, and `RT_TARGET`); summaries of
-  another provenance, or from an older kit, are listed as not counted.
+  of the checkout, without `test/` and `docs/`, and `RT_TARGET`) and the hash of
+  the binaries under test; summaries of another provenance or binary, or from an
+  older kit, are listed as not counted.
 - For the manual approval checks (GW-30), `gateway-manual.ps1` starts a gateway
   from `dist\` in the foreground with a new state directory outside the checkout,
   pins the binary, warns about another `sailwright-gateway` on `PATH` and prints

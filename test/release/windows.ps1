@@ -72,7 +72,10 @@ if ($tree.Count) {
     $sha = [Security.Cryptography.SHA256]::Create()
     $ProductTree = (-join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($tree -join "`n")) | ForEach-Object { $_.ToString('x2') })).Substring(0, 16)
 }
-$script:RtProvenance = { "product $ProductTree, target $Target" }
+# Without a product tree nothing can be matched, so the summaries say 'none'.
+$script:RtProvenance = { if ($ProductTree) { "product $ProductTree, target $Target" } else { '' } }
+# The binaries under test, read when a phase completes (the kit phase builds them).
+$script:RtBinary = { Get-RtFileIdentity @($Bin, $Gw) }
 
 # Test-TargetBuilt tells whether the app data dir AppDir holds a usable build
 # artifact of the target (complete, or unverified from an older version). 'default'
@@ -172,8 +175,6 @@ function Save-VmInventory {
     } catch { Write-RtNote "Get-VM failed, no VM inventory recorded: $($_.Exception.Message)" }
 }
 
-# ConvertTo-YamlString quotes a value as a single-quoted YAML scalar.
-function ConvertTo-YamlString([string]$Value) { "'" + $Value.Replace("'", "''") + "'" }
 
 # ---------------------------------------------------------------- preflight
 function Invoke-PhasePreflight {
@@ -510,7 +511,7 @@ function Start-RtGateway([string]$Mode, [string]$Log) {
     $agent = Get-RtGatewayAgent
     New-Item -ItemType Directory -Force -Path $state, $agent | Out-Null
     # Quoted YAML scalars in UTF-8 without BOM keep any directory name intact.
-    [IO.File]::WriteAllText("$state\gateway.yaml", "state_isolation: shared`nagent_dir: $(ConvertTo-YamlString $agent)`nlisten: $(ConvertTo-YamlString "127.0.0.1:$GatewayPort")`n", (New-Object Text.UTF8Encoding $false))
+    [IO.File]::WriteAllText("$state\gateway.yaml", "state_isolation: shared`nagent_dir: $(ConvertTo-RtYamlString $agent)`nlisten: $(ConvertTo-RtYamlString "127.0.0.1:$GatewayPort")`n", (New-Object Text.UTF8Encoding $false))
     $gwArgs = @('--state-dir', "`"$state`"", 'serve', '--config', "`"$state\gateway.yaml`"", '--binary', "`"$Bin`"")
     # Without a terminal the binary cannot be confirmed interactively, so pin its hash.
     if ($Mode -ne '--bypass-approvals') { $gwArgs += @('--binary-sha256', (Get-FileHash -Algorithm SHA256 -LiteralPath $Bin).Hash.ToLowerInvariant()) }
@@ -603,9 +604,8 @@ if (`$opened -lt 1 -or `$opened -ne `$closed.Count -or `$moved -lt 1) { throw 't
             Sw GW-24 'cleanup CLI VM' (@('destroy') + $TargetArgs)
             Stop-RtGateway
         } else { Add-RtFail GW-20 'gateway starts with --no-approvals' "see $log" }
-        $q = { param($v) "'" + $v.Replace("'", "''") + "'" }
-        $appArg = " -BinDir $(& $q $BinDir) -Port $(& $q $GatewayPort)" + $(if ($AppData -ne 'default') { " -AppData $(& $q $AppData)" } else { '' })
-        Add-RtManual GW-30 'approval console: CLI-created VM via MCP vm_info' "In an elevated terminal run 'test\release\gateway-manual.ps1$appArg' (new empty state dir, no bypass, binaries from $BinDir) and set the printed variables in a second terminal. Create the VM with the CLI. Ask the agent to call vm_info for ${Target}: the console shows vm_access_decision with VM_NOT_CREATED_BY_GATEWAY ('was not created by this gateway'); type approve <id>; tunnels work. Destroy/recreate with the CLI (once with list_targets between, once without): the tunnel answers 'VM was recreated outside this gateway' until vm_info is approved again. -Legacy repeats it with a legacy isolated state dir."
+        $appArg = " -BinDir $(ConvertTo-RtPsLiteral $BinDir) -Port $(ConvertTo-RtPsLiteral $GatewayPort)" + $(if ($AppData -ne 'default') { " -AppData $(ConvertTo-RtPsLiteral $AppData)" } else { '' })
+        Add-RtManual GW-30 'approval console: CLI-created VM via MCP vm_info' "In an elevated PowerShell in $Repo run: & .\test\release\gateway-manual.ps1$appArg (new empty state dir, no bypass, binaries from $BinDir) and set the printed variables in a second terminal. Create the VM with the CLI. Ask the agent to call vm_info for ${Target}: the console shows vm_access_decision with VM_NOT_CREATED_BY_GATEWAY ('was not created by this gateway'); type approve <id>; tunnels work. Destroy/recreate with the CLI (once with list_targets between, once without): the tunnel answers 'VM was recreated outside this gateway' until vm_info is approved again. -Legacy repeats it with a legacy isolated state dir."
     } finally {
         Complete-RtGateway
         Remove-Item Env:SAILWRIGHT_GATEWAY_DIR, Env:SAILWRIGHT_GATEWAY_URL -ErrorAction SilentlyContinue
@@ -625,6 +625,8 @@ function Invoke-PhaseCleanup {
         Invoke-RtCheck -Id "CL-01-$mode" -Desc "no managed VM left ($mode app data)" -File $Bin -Arguments @('destroy', 'list', '--json') -Env $envs `
             -Json { param($d) -not ($d.targets | Where-Object { $_.fields.state -ne 'missing' }) }
     }
+    # CL-01 points TEMP into the run again; keep CL-06's result true.
+    if ($script:TempRemoved -eq $RunTemp -and (Test-Path -LiteralPath $RunTemp) -and -not @(Get-ChildItem -Force -LiteralPath $RunTemp).Count) { Remove-Item -LiteralPath $RunTemp }
     Invoke-RtScript CL-02 'no kit gateway left' "Get-CimInstance Win32_Process | Where-Object { `$_.CommandLine -like '*$($RunDir -replace "'", "''")*' } | Select-Object ProcessId,CommandLine" -NoMatch @('sailwright-gateway')
     Invoke-RtScript CL-03 'run directory size (delete appdata after reporting)' "'{0:N1} GB' -f ((Get-ChildItem -Recurse -File '$RunDir' -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1GB)" -AnyExit
     Complete-RtPhase
@@ -643,11 +645,33 @@ function Resolve-CleanupSource {
 
 # Get-HyperVInventory lists all Hyper-V VMs with the paths of their files. It
 # throws when the inventory is incomplete.
+# The paths cover the configuration, checkpoint and paging locations, the disks
+# of the VM and of each checkpoint, and every parent of a differencing disk.
 function Get-HyperVInventory {
     @(Get-VM -ErrorAction Stop | ForEach-Object {
-            [pscustomobject]@{ Id = $_.Id.Guid; Name = $_.Name; CreationTime = $_.CreationTime
-                Paths = @($_.ConfigurationLocation, $_.CheckpointFileLocation, $_.SmartPagingFilePath) + @(Get-VMHardDiskDrive -VM $_ -ErrorAction Stop | ForEach-Object Path) }
+            $vm = $_
+            $disks = @(Get-VMHardDiskDrive -VM $vm -ErrorAction Stop | ForEach-Object Path) +
+                @(Get-VMSnapshot -VM $vm -ErrorAction Stop | ForEach-Object { Get-VMHardDiskDrive -VMSnapshot $_ -ErrorAction Stop | ForEach-Object Path })
+            [pscustomobject]@{ Id = $vm.Id.Guid; Name = $vm.Name; CreationTime = $vm.CreationTime
+                Paths = @($vm.ConfigurationLocation, $vm.CheckpointFileLocation, $vm.SmartPagingFilePath) + @(Get-DiskChain $disks) }
         })
+}
+
+# Get-DiskChain returns Disks with all parents of differencing disks. It throws
+# when a disk cannot be read, so an incomplete chain keeps the storage.
+function Get-DiskChain([string[]]$Disks) {
+    $seen = @{}
+    $queue = New-Object System.Collections.Generic.Queue[string]
+    foreach ($disk in $Disks) { if ($disk) { $queue.Enqueue($disk) } }
+    while ($queue.Count) {
+        $disk = $queue.Dequeue()
+        if ($seen.ContainsKey($disk.ToLowerInvariant())) { continue }
+        $seen[$disk.ToLowerInvariant()] = $true
+        $disk
+        if (-not (Test-Path -LiteralPath $disk)) { continue }
+        $parent = (Get-VHD -Path $disk -ErrorAction Stop).ParentPath
+        if ($parent) { $queue.Enqueue($parent) }
+    }
 }
 
 # Invoke-RunLeftovers finds what an aborted build or VM check of the source run
@@ -678,6 +702,10 @@ function Invoke-RunLeftovers {
         else {
             $failed = @()
             foreach ($p in $procs) {
+                # The process id may have been reused since the query: kill only the
+                # same id with the same start time.
+                $same = @(Get-CimInstance Win32_Process -Filter "ProcessId = $($p.ProcessId)" -ErrorAction Stop | Where-Object { $_.CreationDate -eq $p.CreationDate })
+                if (-not $same.Count) { continue }
                 $out = & taskkill.exe /PID $p.ProcessId /T /F 2>&1
                 # 128: the process ended on its own in the meantime.
                 if ($LASTEXITCODE -notin 0, 128) { $failed += "$($p.Name) $($p.ProcessId): $out" }
@@ -698,7 +726,7 @@ function Invoke-RunLeftovers {
     $inventoryFile = Join-Path $source 'vm-inventory-before.json'
     $before = $null
     if (Test-Path -LiteralPath $inventoryFile) {
-        try { $before = @((Get-Content -Raw -LiteralPath $inventoryFile | ConvertFrom-Json).ids) } catch { $before = $null }
+        $before = ConvertFrom-RtVmInventory (Get-Content -Raw -LiteralPath $inventoryFile -ErrorAction SilentlyContinue)
     }
     if (-not (Test-Elevated)) { Add-RtSkip CL-05 'no Hyper-V VM of the run left' 'needs an elevated shell for Get-VM' }
     else {
@@ -739,7 +767,7 @@ function Invoke-RunLeftovers {
         Add-RtSkip CL-06 'run TEMP removed' "kept ${sourceTemp}: only a complete elevated Hyper-V inventory without a VM using it allows deleting it"
     } else {
         Remove-Item -Recurse -Force -LiteralPath $sourceTemp -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $sourceTemp) { Add-RtFail CL-06 'run TEMP removed' "$sourceTemp still exists (a file is in use?)" } else { Add-RtPass CL-06 'run TEMP removed' $sourceTemp }
+        if (Test-Path -LiteralPath $sourceTemp) { Add-RtFail CL-06 'run TEMP removed' "$sourceTemp still exists (a file is in use?)" } else { Add-RtPass CL-06 'run TEMP removed' $sourceTemp; $script:TempRemoved = $sourceTemp }
     }
 }
 
@@ -765,9 +793,10 @@ function Invoke-PhaseReport {
     $report = Join-Path $RunDir 'report.md'
     $runs = @(Resolve-ReportRuns)
     $provenance = & $script:RtProvenance
-    $entries = @(Select-RtPhaseSummaries $runs $provenance)
+    $binary = & $script:RtBinary
+    $entries = @(Select-RtPhaseSummaries $runs $provenance $binary)
     $current = @($entries | Where-Object { $_.Counted -and -not $_.Superseded } | Sort-Object { $i = [array]::IndexOf($PhaseOrder, $_.Phase); if ($i -lt 0) { 99 } else { $i } })
-    $lines = @("# Release test report: $(Get-Setting RT_PLAN 'unspecified') on $(Get-RtHost)", '', "- commit: $(& git -C $Repo rev-parse HEAD)", "- binary version: $Version", "- target: $Target", "- provenance: $(& $script:RtProvenance)", "- app data: $AppData", '')
+    $lines = @("# Release test report: $(Get-Setting RT_PLAN 'unspecified') on $(Get-RtHost)", '', "- commit: $(& git -C $Repo rev-parse HEAD)", "- binary version: $Version", "- target: $Target", "- provenance: $(Get-RtOrNone $script:RtProvenance)", "- binary: $(Get-RtOrNone $script:RtBinary)", "- app data: $AppData", '')
     if ($runs.Count -gt 1) {
         $lines += @('## Runs', '', 'The last run of a phase counts; earlier runs of it are listed as superseded.', '', '| Phase | Run | Superseded runs |', '| --- | --- | --- |')
         foreach ($e in $current) {
