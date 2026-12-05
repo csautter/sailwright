@@ -284,3 +284,8 @@ test-devcontainer-scripts:
 	bash .devcontainer/tests/github-auth.sh
 	bash .devcontainer/tests/opencode-policy.sh
 	bash scripts/orca-vm/tests/run.sh
+
+# Benchmark harness core: stdlib-only unit tests with simulated adapters.
+.PHONY: test-bench
+test-bench:
+	python3 -m unittest discover -s scripts/bench -t .

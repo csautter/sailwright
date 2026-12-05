@@ -92,3 +92,6 @@ tf.plan.*
 /scripts/orca-vm/local.env
 /scripts/orca-vm/.ssh/
 docs/reviews/
+
+# Benchmark runs kept in the checkout (SAILWRIGHT_BENCH_DIR=.bench)
+/.bench/

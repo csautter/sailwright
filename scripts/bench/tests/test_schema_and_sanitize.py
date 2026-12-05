@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import socket
+import unittest
+
+from scripts.bench.sanitize import Sanitizer
+from scripts.bench.schema import (
+    ANNOTATIONS,
+    KEYWORDS,
+    SchemaError,
+    check_schema,
+    result_schema,
+    validate,
+)
+from scripts.bench.tests.fake_adapters import PLANTED_HOME, PLANTED_HOST, PLANTED_USER
+
+
+class ValidatorTest(unittest.TestCase):
+    def test_types(self) -> None:
+        self.assertEqual(validate(1, {"type": "integer"}), [])
+        self.assertTrue(validate(True, {"type": "integer"}))
+        self.assertTrue(validate(1.5, {"type": "integer"}))
+        self.assertEqual(validate(1.5, {"type": "number"}), [])
+        self.assertTrue(validate(False, {"type": "number"}))
+        self.assertEqual(validate(None, {"type": ["integer", "null"]}), [])
+        self.assertTrue(validate("x", {"type": ["integer", "null"]}))
+
+    def test_object_keywords(self) -> None:
+        schema = {
+            "type": "object",
+            "required": ["a"],
+            "additionalProperties": False,
+            "properties": {"a": {"type": "string", "pattern": "^x+$"}, "b": {"minimum": 2}},
+        }
+        self.assertEqual(validate({"a": "xx", "b": 3}, schema), [])
+        self.assertTrue(validate({"b": 3}, schema))
+        self.assertTrue(validate({"a": "y"}, schema))
+        self.assertTrue(validate({"a": "x", "b": 1}, schema))
+        self.assertTrue(validate({"a": "x", "c": 1}, schema))
+        typed_extra = {"type": "object", "additionalProperties": {"type": "string"}}
+        self.assertEqual(validate({"k": "v"}, typed_extra), [])
+        self.assertTrue(validate({"k": 1}, typed_extra))
+
+    def test_items_enum_const(self) -> None:
+        self.assertTrue(validate([1, "a"], {"type": "array", "items": {"type": "integer"}}))
+        self.assertTrue(validate("c", {"enum": ["a", "b"]}))
+        self.assertEqual(validate(1, {"const": 1}), [])
+        self.assertTrue(validate(True, {"const": 1}))
+
+    def test_result_schema_uses_only_the_supported_subset(self) -> None:
+        schema = result_schema()
+        check_schema(schema)
+        with self.assertRaises(SchemaError):
+            check_schema({"type": "object", "oneOf": []})
+
+        def walk(node: dict) -> None:
+            self.assertLessEqual(set(node), KEYWORDS | ANNOTATIONS)
+            for sub in node.get("properties", {}).values():
+                walk(sub)
+            if isinstance(node.get("additionalProperties"), dict):
+                walk(node["additionalProperties"])
+            if "items" in node:
+                walk(node["items"])
+
+        walk(schema)
+
+    def test_schema_version_and_required_fields(self) -> None:
+        schema = result_schema()
+        self.assertEqual(schema["properties"]["schema_version"], {"const": 1, "description": schema["properties"]["schema_version"]["description"]})
+        for key in (
+            "schema_version", "study", "subject", "host", "environment", "accelerator", "variant",
+            "metrics", "validity", "run_id", "repetition", "git_commit", "exit_code", "raw_log",
+            "n_reps", "single_sample",
+        ):
+            self.assertIn(key, schema["required"])
+        self.assertEqual(schema["properties"]["environment"], {"enum": ["host", "container"]})
+
+
+class SanitizerTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.s = Sanitizer(hostnames=[PLANTED_HOST], usernames=[PLANTED_USER], home_dirs=[PLANTED_HOME])
+
+    def test_scrubs_identifiers(self) -> None:
+        cases = {
+            "pushed to 203.0.113.7 ok": "pushed to <ip> ok",
+            "listen [2001:db8::1]:8080": "listen [<ip>]:8080",
+            "link fe80::1%eth0 up": "link <ip> up",
+            "mapped ::ffff:203.0.113.7.": "mapped <ip>.",
+            "mac 52:54:00:12:34:56": "mac <mac>",
+            "built on bench-host-example today": "built on <host> today",
+            "BENCH-HOST-EXAMPLE.example.lan": "<host>",
+            "nas.local share": "<host> share",
+            "user exampleuser@<host>": "user <user>@<host>",
+            "cache in /home/exampleuser/.cache/x": "cache in <home>/.cache/x",
+            "file /var/tmp/sailwright/out.img missing": "file <path> missing",
+            "see ~/images/disk.qcow2": "see <path>",
+            "at C:\\Users\\someone\\disk.vhdx": "at <path>",
+            "share \\\\server\\images\\a.iso": "share <path>",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(self.s.text(raw), expected)
+
+    def test_keeps_harmless_text(self) -> None:
+        for text in (
+            "1.11.2", "QEMU emulator version 9.2.0", "12:03:37", "2026-12-05T12:03:37Z",
+            "50 MB/s", "and/or", "https://example.com/docs", "sha256:" + "a" * 64, "kvm", "10.0.22631.1",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.s.text(text), text)
+
+    def test_nested_values_and_keys(self) -> None:
+        out = self.s.sanitize({"bench-host-example": ["203.0.113.7", {"p": "/home/exampleuser"}], "n": 3, "b": True})
+        self.assertEqual(out, {"<host>": ["<ip>", {"p": "<home>"}], "n": 3, "b": True})
+
+    def test_local_host_defaults_include_this_machine(self) -> None:
+        hostname = socket.gethostname()
+        s = Sanitizer.for_local_host()
+        if len(hostname) >= 3:
+            self.assertNotIn(hostname, s.text(f"running on {hostname}"))
+
+
+if __name__ == "__main__":
+    unittest.main()
