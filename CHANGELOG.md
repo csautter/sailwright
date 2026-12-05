@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.32.0](https://github.com/csautter/sailwright/compare/v0.31.0...v0.32.0) (2026-12-05)
+
+
+### Added
+
+* **gateway:** accept Windows drive paths as agent workspace paths ([32694fe](https://github.com/csautter/sailwright/commit/32694fe2522f62522085f08ee4201b7c6b756045))
+* **gateway:** listen before the target listings finish ([216bfb0](https://github.com/csautter/sailwright/commit/216bfb08a23a0345fbf3e3cf45d01da2508aeec8))
+
+
+### Fixed
+
+* **deploy:** give only read-only inspection for unmanaged Hyper-V VMs ([3418ae0](https://github.com/csautter/sailwright/commit/3418ae0384a0e8e410dedf56177f69c59c071694))
+* **deploy:** keep destroy list notes safe for unclear Hyper-V owners ([31a6497](https://github.com/csautter/sailwright/commit/31a64976657bbd70b7f83cce366435306192cd06))
+* **deploy:** match Hyper-V VM files by id before a manual removal ([b05072d](https://github.com/csautter/sailwright/commit/b05072dbc43df1a8a4b3127a49166eed8137c41e))
+* **deploy:** show Hyper-V VMs of another app data dir as owned elsewhere ([76aa792](https://github.com/csautter/sailwright/commit/76aa79231498bd42f3e4a64f0a1a4ae54758da50))
+* **deploy:** show Hyper-V VMs of another app data dir as owned elsewhere ([a809449](https://github.com/csautter/sailwright/commit/a80944985a9e6b06c9185ea15d000a1ef5f88c6e))
+* **gateway:** address follow-up review of startup readiness ([7b7f322](https://github.com/csautter/sailwright/commit/7b7f3224a3eac5502957990a2ca0d2526366f711))
+* **gateway:** address review findings on background target loading ([fc4fcc2](https://github.com/csautter/sailwright/commit/fc4fcc2cc534e01b315337c5f0d7f8e6f8cec8f1))
+* **gateway:** address third review of startup readiness ([39d564c](https://github.com/csautter/sailwright/commit/39d564c1a7687693fca631e8b5d96cb6c93a8044))
+* **gateway:** listen before the target listings finish ([4402168](https://github.com/csautter/sailwright/commit/44021685789d476f9e8486e426fb568c3ecc426b))
+* **gateway:** offer no paste command for arguments PowerShell 5.1 cannot pass ([6777f34](https://github.com/csautter/sailwright/commit/6777f344d505e8b312a127bb26d2cca2969a2fbd))
+* **gateway:** pick the deepest workspace and quote all non-plain Windows arguments ([9a8595d](https://github.com/csautter/sailwright/commit/9a8595d4bad2bd16c15572deec31e5b9f8f15243))
+* **gateway:** tighten Windows agent path matching and operator command quoting ([00fca6e](https://github.com/csautter/sailwright/commit/00fca6e2c3779b08673135df38fef1f789790946))
+* **utm:** attach the Windows 11 amd64 disk on the controller it was installed on ([58c1f46](https://github.com/csautter/sailwright/commit/58c1f465a115de6d34ba246a587b376873ccc194))
+* **utm:** attach the Windows 11 amd64 disk on the controller it was installed on ([1bcedfd](https://github.com/csautter/sailwright/commit/1bcedfdb8b8487fee3cc0fc30c2ea0e16a65212c))
+
+
+### Changed
+
+* **deploy:** share one vagrant box list per VM listing ([f5aa9e1](https://github.com/csautter/sailwright/commit/f5aa9e12b44b805e5e8e77c1d37c90b5b2cce26a))
+
+
+### CI
+
+* **release-kit:** pick the PowerShell per matrix entry through the job default shell ([0d3820e](https://github.com/csautter/sailwright/commit/0d3820ebcc89cea9fde4ef4e29e60e154b45b1aa))
+* **release-kit:** set up the NuGet provider only under Windows PowerShell 5.1 ([797db34](https://github.com/csautter/sailwright/commit/797db345dfd91fed8d3d3f590cd66e641797d4d5))
+
 ## [0.31.0](https://github.com/csautter/sailwright/compare/v0.30.0...v0.31.0) (2026-12-03)
 
 
