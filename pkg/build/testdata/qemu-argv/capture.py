@@ -76,11 +76,15 @@ LEGACY_EXPORT = ('var.arch == "amd64" ? ['
 EXPRESSIONS = {
     'legacy': ('jsonencode({qemuargs = local.qemu_args[var.arch], source = {' + LEGACY_SOURCE + '}, '
                'export_commands = ' + LEGACY_EXPORT + '})'),
+    # The template routes its source attributes and export commands through locals.
+    'current': ('jsonencode({qemuargs = local.qemu_args[var.arch], source = local.qemu_source, '
+                'export_commands = local.qcow2_export_commands})'),
 }
 
 
-def case_vars(case, scratch=None):
+def case_vars(case, scratch=None, extra=()):
     variables = dict(CASES['common'], **case['vars'])
+    variables.update(extra)
     if scratch is not None:
         for name in CASES['scratch_path_vars']:
             variables[name] = str(scratch) + variables[name]
@@ -99,9 +103,9 @@ def clean_env(**extra):
     return env
 
 
-def evaluate_inputs(root, case, expression, work):
+def evaluate_inputs(root, case, expression, work, extra):
     env = clean_env(PACKER_PLUGIN_PATH=str(work / 'plugins'), PACKER_CONFIG_DIR=str(work / 'config'))
-    result = subprocess.run(['packer', 'console', *var_flags(case_vars(case)), CASES['template']],
+    result = subprocess.run(['packer', 'console', *var_flags(case_vars(case, extra=extra)), CASES['template']],
                             input=expression + '\n', cwd=root, env=env, capture_output=True, text=True)
     if result.returncode != 0 or not result.stdout.strip():
         raise RuntimeError(f'packer console failed for {case["name"]}:\n{result.stdout}{result.stderr}')
@@ -137,7 +141,7 @@ def install_plugin(plugin_dir, work):
                    stdout=subprocess.DEVNULL)
 
 
-def capture_plugin(root, case, plugin_dir, timeout):
+def capture_plugin(root, case, plugin_dir, timeout, extra):
     with tempfile.TemporaryDirectory(prefix='sw-qemu-argv-') as directory:
         scratch = Path(directory)
         bin_dir = scratch / 'bin'
@@ -157,7 +161,7 @@ def capture_plugin(root, case, plugin_dir, timeout):
                         TMPDIR=str(scratch / 'tmp'), PACKER_PLUGIN_PATH=str(plugin_dir),
                         PACKER_CONFIG_DIR=str(scratch / 'config'),
                         PACKER_CACHE_DIR=str(scratch / 'packer_cache'), QEMU_ARGV_CAPTURE=str(argv_file))
-        command = ['packer', 'build', '-color=false', *var_flags(case_vars(case, scratch)), CASES['template']]
+        command = ['packer', 'build', '-color=false', *var_flags(case_vars(case, scratch, extra)), CASES['template']]
         with log_path.open('w') as log:
             process = subprocess.Popen(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
                                        start_new_session=True)
@@ -206,18 +210,23 @@ def main():
     parser.add_argument('--out', type=Path, help='output directory (default: the committed fixtures)')
     parser.add_argument('--check', action='store_true', help='compare with --out instead of writing')
     parser.add_argument('--case', action='append', help='limit to these case names')
-    parser.add_argument('--expression', choices=sorted(EXPRESSIONS), default='legacy',
+    parser.add_argument('--expression', choices=sorted(EXPRESSIONS), default='current',
                         help='inputs: how the template exposes its source attributes')
     plugin = parser.add_mutually_exclusive_group()
     plugin.add_argument('--plugin-dir', type=Path, help='plugin: existing PACKER_PLUGIN_PATH to use (no download)')
     plugin.add_argument('--install', action='store_true',
                         help=f'plugin: install {PLUGIN_SOURCE} {PLUGIN_VERSION} into a temporary directory')
+    parser.add_argument('--var', action='append', default=[], metavar='NAME=VALUE',
+                        help='extra template variable for every case, e.g. perf_tcg_thread=single (needs --out)')
     parser.add_argument('--timeout', type=float, default=120, help='plugin: seconds to wait for each argv')
     args = parser.parse_args()
 
     cases = [case for case in CASES['cases'] if not args.case or case['name'] in args.case]
     if args.case and len(cases) != len(set(args.case)):
         parser.error(f'unknown case in {args.case}')
+    if args.var and not args.out:
+        parser.error('--var changes the argv: write to --out, never over the golden fixtures')
+    extra = dict(item.split('=', 1) for item in args.var)
     out_dir = args.out or HERE / args.layer
     root = args.root.resolve()
     ok = True
@@ -225,7 +234,7 @@ def main():
         work = Path(directory)
         if args.layer == 'inputs':
             for case in cases:
-                ok &= emit(out_dir, case['name'], evaluate_inputs(root, case, EXPRESSIONS[args.expression], work), args.check)
+                ok &= emit(out_dir, case['name'], evaluate_inputs(root, case, EXPRESSIONS[args.expression], work, extra), args.check)
         else:
             if args.plugin_dir:
                 plugin_dir = args.plugin_dir.resolve()
@@ -237,7 +246,7 @@ def main():
             if not shutil.which('qemu-img'):
                 parser.error('plugin needs qemu-img on PATH for the scratch disk')
             for case in cases:
-                ok &= emit(out_dir, case['name'], capture_plugin(root, case, plugin_dir, args.timeout), args.check)
+                ok &= emit(out_dir, case['name'], capture_plugin(root, case, plugin_dir, args.timeout, extra), args.check)
     return 0 if ok else 1
 
 

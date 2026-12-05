@@ -32,3 +32,25 @@ helper stops Packer. Real `qemu-img` creates a sparse scratch disk inside a
 temporary directory that is removed afterwards.
 
 Add `--check` to compare instead of writing.
+
+## Checking the current template
+
+The template routes its plugin attributes through `local.qemu_source` and its
+export commands through `local.qcow2_export_commands`; `--expression current`
+(the default) evaluates those, `--expression legacy` the copies of the
+expressions used at `c3c72fc`.
+
+```bash
+# Layer 1, also run by go test (skips when packer is not on PATH)
+go test ./pkg/build -count=1 -run 'TestUbuntuQemuTemplateInputsMatchGolden|TestUbuntuQemuPerf'
+python3 pkg/build/testdata/qemu-argv/capture.py inputs --check
+
+# Layer 2, opt-in: downloads the pinned plugin into a temporary directory
+SAILWRIGHT_QEMU_ARGV_PLUGIN=1 go test ./pkg/build -count=1 -run TestQemuPluginArgvMatchesGolden
+```
+
+Without `SAILWRIGHT_QEMU_ARGV_PLUGIN=1` the Layer 2 test runs only when QEMU
+plugin v1.1.8 is already installed (`SAILWRIGHT_QEMU_ARGV_PLUGIN_DIR`,
+`PACKER_PLUGIN_PATH` or the default Packer plugin directories) and never
+downloads anything. To inspect a switch, write to a scratch directory:
+`capture.py plugin --install --out "$(mktemp -d)" --var perf_tcg_thread=single`.

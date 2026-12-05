@@ -121,6 +121,152 @@ variable "arm64_machine" {
   description = "QEMU -machine value for ARM64 guests. sailwright build sets it through PKR_VAR_arm64_machine from the machines the installed QEMU supports. Empty uses virt-10.0 on macOS and virt elsewhere."
 }
 
+# VM performance switches. Every default reproduces the argv of the template
+# before these switches existed (golden fixtures in pkg/build/testdata/qemu-argv).
+# Set them through PKR_VAR_perf_*; README.md lists the values.
+
+variable "perf_amd64_disk_interface" {
+  type        = string
+  default     = "ide"
+  description = "amd64 disk interface: ide, virtio-scsi or virtio."
+  validation {
+    condition     = contains(["ide", "virtio-scsi", "virtio"], var.perf_amd64_disk_interface)
+    error_message = "The variable perf_amd64_disk_interface must be 'ide', 'virtio-scsi' or 'virtio'."
+  }
+}
+
+variable "perf_disk_cache" {
+  type        = string
+  default     = ""
+  description = "Disk cache mode. Empty keeps the plugin default writeback on amd64 and no cache= option on arm64."
+  validation {
+    condition     = contains(["", "writeback", "writethrough", "none", "unsafe", "directsync"], var.perf_disk_cache)
+    error_message = "The variable perf_disk_cache must be empty, 'writeback', 'writethrough', 'none', 'unsafe' or 'directsync'."
+  }
+}
+
+variable "perf_disk_discard" {
+  type        = string
+  default     = ""
+  description = "Disk discard mode. Empty keeps ignore on amd64 and unmap on arm64."
+  validation {
+    condition     = contains(["", "unmap", "ignore"], var.perf_disk_discard)
+    error_message = "The variable perf_disk_discard must be empty, 'unmap' or 'ignore'."
+  }
+}
+
+variable "perf_disk_detect_zeroes" {
+  type        = string
+  default     = ""
+  description = "Disk detect-zeroes mode. Empty keeps off on amd64 and unmap on arm64."
+  validation {
+    condition     = contains(["", "off", "on", "unmap"], var.perf_disk_detect_zeroes)
+    error_message = "The variable perf_disk_detect_zeroes must be empty, 'off', 'on' or 'unmap'."
+  }
+}
+
+variable "perf_disk_aio" {
+  type        = string
+  default     = ""
+  description = "arm64 disk aio mode. Empty adds no aio= option. The QEMU plugin has no aio setting, so amd64 ignores it."
+  validation {
+    condition     = contains(["", "threads", "native", "io_uring"], var.perf_disk_aio)
+    error_message = "The variable perf_disk_aio must be empty, 'threads', 'native' or 'io_uring'."
+  }
+}
+
+variable "perf_amd64_net_device" {
+  type        = string
+  default     = "e1000"
+  description = "amd64 network device model."
+  validation {
+    condition     = contains(["e1000", "virtio-net", "virtio-net-pci"], var.perf_amd64_net_device)
+    error_message = "The variable perf_amd64_net_device must be 'e1000', 'virtio-net' or 'virtio-net-pci'."
+  }
+}
+
+variable "perf_amd64_tcg_cpu_model" {
+  type        = string
+  default     = "Skylake-Client"
+  description = "amd64 CPU model under TCG. KVM keeps host."
+  validation {
+    condition     = var.perf_amd64_tcg_cpu_model != ""
+    error_message = "The variable perf_amd64_tcg_cpu_model must not be empty."
+  }
+}
+
+variable "perf_arm64_tcg_cpu_model" {
+  type        = string
+  default     = "max,sve=off,sme=off,pauth-impdef=on"
+  description = "arm64 CPU model under TCG. KVM and HVF keep host."
+  validation {
+    condition     = var.perf_arm64_tcg_cpu_model != ""
+    error_message = "The variable perf_arm64_tcg_cpu_model must not be empty."
+  }
+}
+
+variable "perf_tcg_thread" {
+  type        = string
+  default     = "multi"
+  description = "TCG thread mode under software emulation."
+  validation {
+    condition     = contains(["multi", "single"], var.perf_tcg_thread)
+    error_message = "The variable perf_tcg_thread must be 'multi' or 'single'."
+  }
+}
+
+variable "perf_tcg_tb_size" {
+  type        = number
+  default     = 0
+  description = "TCG translation block cache size in MiB. 0 keeps 1024 (512 for arm64 on macOS CI)."
+  validation {
+    condition     = var.perf_tcg_tb_size >= 0 && floor(var.perf_tcg_tb_size) == var.perf_tcg_tb_size
+    error_message = "The variable perf_tcg_tb_size must be a non-negative whole number."
+  }
+}
+
+variable "perf_tcg_cpus" {
+  type        = number
+  default     = 0
+  description = "vCPU count under TCG. 0 uses cpus. KVM and HVF always use cpus."
+  validation {
+    condition     = var.perf_tcg_cpus >= 0 && floor(var.perf_tcg_cpus) == var.perf_tcg_cpus
+    error_message = "The variable perf_tcg_cpus must be a non-negative whole number."
+  }
+}
+
+variable "perf_arm64_machine_options" {
+  type        = string
+  default     = ""
+  description = "Options appended to the effective arm64 -machine value, each starting with a comma, e.g. ,gic-version=3."
+  validation {
+    condition     = can(regex("^(,[^,]+)*$", var.perf_arm64_machine_options))
+    error_message = "The variable perf_arm64_machine_options must be empty or a list of options that each start with a comma."
+  }
+}
+
+variable "perf_arm64_efi_code" {
+  type        = string
+  default     = ""
+  description = "arm64 UEFI code firmware. Empty uses the AAVMF no-secboot code in cache_dir."
+}
+
+variable "perf_arm64_efi_vars" {
+  type        = string
+  default     = ""
+  description = "arm64 UEFI vars template. Empty uses the AAVMF vars in cache_dir."
+}
+
+variable "perf_export_method" {
+  type        = string
+  default     = "cp"
+  description = "How the amd64 post-processor moves the disk into the cache: cp, mv or reflink (cp --reflink=auto)."
+  validation {
+    condition     = contains(["cp", "mv", "reflink"], var.perf_export_method)
+    error_message = "The variable perf_export_method must be 'cp', 'mv' or 'reflink'."
+  }
+}
+
 locals {
   iso_url             = var.iso_url
   ubuntu_iso_checksum = var.iso_checksum
@@ -129,28 +275,54 @@ locals {
   host_is_darwin      = var.host_os == "darwin"
   host_same_arch      = var.host_arch == var.arch
 
+  tcg_cpus = var.perf_tcg_cpus > 0 ? var.perf_tcg_cpus : var.cpus
+
   amd64_can_use_native_acceleration = local.host_is_linux && local.host_same_arch && var.use_hardware_acceleration
-  amd64_accel                       = local.amd64_can_use_native_acceleration ? "kvm" : "tcg,thread=multi,tb-size=1024"
-  amd64_cpu_model                   = local.amd64_can_use_native_acceleration ? "host" : "Skylake-Client"
+  amd64_tcg_tb_size                 = var.perf_tcg_tb_size > 0 ? var.perf_tcg_tb_size : 1024
+  amd64_accel                       = local.amd64_can_use_native_acceleration ? "kvm" : "tcg,thread=${var.perf_tcg_thread},tb-size=${local.amd64_tcg_tb_size}"
+  amd64_cpu_model                   = local.amd64_can_use_native_acceleration ? "host" : var.perf_amd64_tcg_cpu_model
+  amd64_cpus                        = local.amd64_can_use_native_acceleration ? var.cpus : local.tcg_cpus
 
   arm64_can_use_linux_acceleration  = local.host_is_linux && local.host_same_arch && var.use_hardware_acceleration
   arm64_can_use_darwin_acceleration = local.host_is_darwin && local.host_same_arch && var.use_hardware_acceleration && !var.is_ci
   arm64_can_use_native_acceleration = local.arm64_can_use_linux_acceleration || local.arm64_can_use_darwin_acceleration
   arm64_native_accel                = local.host_is_darwin ? "hvf" : "kvm"
-  arm64_software_accel              = local.host_is_darwin && var.is_ci ? "tcg,thread=multi,tb-size=512" : "tcg,thread=multi,tb-size=1024"
-  arm64_fallback_cpu_model          = "max,sve=off,sme=off,pauth-impdef=on"
-  arm64_efi_code                    = "${local.cache_directory}/qemu-uefi/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd"
-  arm64_efi_vars                    = "${local.cache_directory}/qemu-uefi/usr/share/AAVMF/AAVMF_VARS.fd"
+  arm64_default_tcg_tb_size         = local.host_is_darwin && var.is_ci ? 512 : 1024
+  arm64_tcg_tb_size                 = var.perf_tcg_tb_size > 0 ? var.perf_tcg_tb_size : local.arm64_default_tcg_tb_size
+  arm64_software_accel              = "tcg,thread=${var.perf_tcg_thread},tb-size=${local.arm64_tcg_tb_size}"
+  arm64_fallback_cpu_model          = var.perf_arm64_tcg_cpu_model
+  arm64_efi_code                    = var.perf_arm64_efi_code != "" ? var.perf_arm64_efi_code : "${local.cache_directory}/qemu-uefi/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd"
+  arm64_efi_vars                    = var.perf_arm64_efi_vars != "" ? var.perf_arm64_efi_vars : "${local.cache_directory}/qemu-uefi/usr/share/AAVMF/AAVMF_VARS.fd"
 
   arm64_accel     = local.arm64_can_use_native_acceleration ? local.arm64_native_accel : local.arm64_software_accel
   arm64_cpu_model = local.arm64_can_use_native_acceleration ? "host" : local.arm64_fallback_cpu_model
+  arm64_cpus      = local.arm64_can_use_native_acceleration ? var.cpus : local.tcg_cpus
   # Homebrew QEMU 11.x with HVF hangs in the Debian AAVMF 2025.02 firmware on
   # the unversioned virt machine (virt-11.x). sailwright build passes virt-10.0
   # whenever QEMU has it and virt otherwise (QEMU 8.2 on Ubuntu 24.04). Without
   # that, macOS keeps the pin and other hosts use virt.
   arm64_machine_default = local.host_is_darwin ? "virt-10.0,highmem=on" : "virt,highmem=on"
   arm64_machine         = var.arm64_machine != "" ? var.arm64_machine : local.arm64_machine_default
+  arm64_qemu_machine    = "${local.arm64_machine}${var.perf_arm64_machine_options}"
   qemu_display          = local.host_is_darwin && !var.headless ? "cocoa" : "none"
+
+  # amd64 disks are attached by the QEMU plugin; empty switches keep its defaults.
+  amd64_disk_cache         = var.perf_disk_cache != "" ? var.perf_disk_cache : "writeback"
+  amd64_disk_discard       = var.perf_disk_discard != "" ? var.perf_disk_discard : "ignore"
+  amd64_disk_detect_zeroes = var.perf_disk_detect_zeroes != "" ? var.perf_disk_detect_zeroes : "off"
+  # The amd64 qemuargs replace the plugin's -device list, so virtio-scsi needs its
+  # controller and disk device here. The plugin names its first disk drive0.
+  amd64_disk_devices = var.perf_amd64_disk_interface == "virtio-scsi" ? [
+    ["-device", "virtio-scsi-pci,id=scsi0"],
+    ["-device", "scsi-hd,bus=scsi0.0,drive=drive0"],
+  ] : []
+  # arm64 attaches its disk through qemuargs.
+  arm64_disk_options = join("", [
+    ",discard=${var.perf_disk_discard != "" ? var.perf_disk_discard : "unmap"}",
+    ",detect-zeroes=${var.perf_disk_detect_zeroes != "" ? var.perf_disk_detect_zeroes : "unmap"}",
+    var.perf_disk_cache != "" ? ",cache=${var.perf_disk_cache}" : "",
+    var.perf_disk_aio != "" ? ",aio=${var.perf_disk_aio}" : "",
+  ])
 
   boot_command = {
     "amd64" = [
@@ -170,27 +342,27 @@ locals {
   }
 
   qemu_args = {
-    "amd64" = [
+    "amd64" = concat([
       ["-netdev", "user,id=user.0,hostfwd=tcp:127.0.0.1:{{ .SSHHostPort }}-:22"],
       ["-machine", "q35,vmport=off,i8042=off,hpet=off"],
       ["-accel", local.amd64_accel],
-      ["-smp", "cpus=${var.cpus},cores=${var.cpus},sockets=1,threads=1"],
+      ["-smp", "cpus=${local.amd64_cpus},cores=${local.amd64_cpus},sockets=1,threads=1"],
       ["-global", "PIIX4_PM.disable_s3=1"],
       ["-global", "ICH-LPC.disable_s3=1"],
       ["-device", "qemu-xhci"],
       ["-device", "usb-kbd"],
       ["-device", "usb-tablet"],
       ["-device", "usb-mouse"],
-    ]
+    ], local.amd64_disk_devices)
     "arm64" = [
       ["-accel", local.arm64_accel],
       ["-netdev", "user,id=user.0,hostfwd=tcp:127.0.0.1:{{ .SSHHostPort }}-:22"],
-      ["-machine", local.arm64_machine],
+      ["-machine", local.arm64_qemu_machine],
       ["-cpu", local.arm64_cpu_model],
       ["-drive", "file=${local.arm64_efi_code},if=pflash,unit=0,format=raw,readonly=on"],
       ["-drive", "file={{ .OutputDir }}/efivars.fd,if=pflash,unit=1,format=raw"],
       ["-device", "ramfb"],
-      ["-smp", "cpus=${var.cpus},cores=${var.cpus},sockets=1,threads=1"],
+      ["-smp", "cpus=${local.arm64_cpus},cores=${local.arm64_cpus},sockets=1,threads=1"],
       ["-device", "qemu-xhci"],
       ["-device", "usb-kbd"],
       ["-device", "usb-tablet"],
@@ -198,7 +370,7 @@ locals {
       ["-device", "virtio-blk-pci,drive=cdrom,bootindex=1"],
       ["-drive", "if=none,id=cdrom,media=cdrom,file=${local.iso_url},readonly=true"],
       ["-device", "virtio-blk-pci,drive=disk,serial=deadbeef,bootindex=0"],
-      ["-drive", "if=none,media=disk,id=disk,format=qcow2,file.filename=${local.ubuntu_qcow2},discard=unmap,detect-zeroes=unmap"],
+      ["-drive", "if=none,media=disk,id=disk,format=qcow2,file.filename=${local.ubuntu_qcow2}${local.arm64_disk_options}"],
       ["-drive", "if=none,id=cidata,format=raw,file=${path.root}/cloud-init/qemu-${var.ubuntu_type}/cidata.iso,readonly=true"],
       ["-device", "virtio-blk-pci,drive=cidata"],
     ]
@@ -215,6 +387,58 @@ locals {
     ["openssh-server", "linux-virtual", "linux-tools-virtual", "linux-cloud-tools-common", "net-tools", "qemu-guest-agent", "spice-vdagent"],
     var.ubuntu_type == "server" ? ["linux-tools-generic"] : []
   ))
+  # Every source "qemu" attribute that shapes the QEMU argv. The source block reads
+  # them from here so tests can evaluate exactly what the plugin receives.
+  qemu_source = {
+    qemu_binary        = var.arch == "amd64" ? "qemu-system-x86_64" : "qemu-system-aarch64"
+    vm_name            = "linux-ubuntu-${var.ubuntu_type}-packer-${var.arch}"
+    headless           = var.headless
+    output_directory   = local.output_directory
+    qmp_socket_path    = var.qmp_socket_path
+    iso_url            = local.iso_url
+    iso_checksum       = local.ubuntu_iso_checksum
+    memory             = var.memory
+    cpu_model          = var.arch == "amd64" ? local.amd64_cpu_model : local.arm64_cpu_model
+    disk_size          = "64G"
+    disk_interface     = var.arch == "amd64" ? var.perf_amd64_disk_interface : "ide"
+    disk_cache         = var.arch == "amd64" ? local.amd64_disk_cache : "writeback"
+    disk_discard       = var.arch == "amd64" ? local.amd64_disk_discard : "ignore"
+    disk_detect_zeroes = var.arch == "amd64" ? local.amd64_disk_detect_zeroes : "off"
+    format             = "qcow2"
+    display            = local.qemu_display
+    net_device         = var.arch == "amd64" ? var.perf_amd64_net_device : "virtio-net-pci"
+    efi_boot           = var.arch == "arm64"
+    efi_firmware_code  = var.arch == "arm64" ? local.arm64_efi_code : ""
+    efi_firmware_vars  = var.arch == "arm64" ? local.arm64_efi_vars : ""
+    efi_drop_efivars   = var.arch == "arm64"
+    cd_label           = "cidata"
+    cd_files = [
+      "${path.root}/cloud-init/qemu-${var.ubuntu_type}/meta-data",
+      "${path.root}/cloud-init/qemu-${var.ubuntu_type}/user-data"
+    ]
+    vnc_bind_address = "127.0.0.1"
+    vnc_port_min     = var.vnc_port
+    vnc_port_max     = var.vnc_port
+    vnc_use_password = true
+  }
+
+  # reflink clones the disk where the file system supports it (btrfs, XFS) and
+  # copies it otherwise; it needs GNU cp. mv is safe because the wrappers delete
+  # the Packer output directory after the build.
+  qcow2_export_command = {
+    cp      = "cp \"${local.output_directory}\"/linux-ubuntu-${var.ubuntu_type}-packer-* \"${local.ubuntu_qcow2}\""
+    mv      = "mv \"${local.output_directory}\"/linux-ubuntu-${var.ubuntu_type}-packer-* \"${local.ubuntu_qcow2}\""
+    reflink = "cp --reflink=auto \"${local.output_directory}\"/linux-ubuntu-${var.ubuntu_type}-packer-* \"${local.ubuntu_qcow2}\""
+  }[var.perf_export_method]
+  qcow2_export_commands = var.arch == "amd64" ? [
+    "echo 'Exporting QCOW2 image...'",
+    "mkdir -p \"$(dirname \"${local.ubuntu_qcow2}\")\"",
+    local.qcow2_export_command,
+    "echo 'Export completed.'"
+    ] : [
+    "echo 'No export needed for arm64 architecture.'"
+  ]
+
   desktop_packages = compact(concat(
     ["ubuntu-desktop-minimal", "gdm3", "network-manager"],
     var.arch == "amd64" ? ["xserver-xorg-video-qxl"] : []
@@ -222,35 +446,35 @@ locals {
 }
 
 source "qemu" "ubuntu" {
-  qemu_binary       = var.arch == "amd64" ? "qemu-system-x86_64" : "qemu-system-aarch64"
-  vm_name           = "linux-ubuntu-${var.ubuntu_type}-packer-${var.arch}"
-  headless          = var.headless
-  output_directory  = local.output_directory
-  qmp_socket_path   = var.qmp_socket_path
-  iso_url           = local.iso_url
-  iso_checksum      = local.ubuntu_iso_checksum
-  memory            = var.memory
-  cpu_model         = var.arch == "amd64" ? local.amd64_cpu_model : local.arm64_cpu_model
-  disk_size         = "64G"
-  disk_interface    = "ide"
-  format            = "qcow2"
-  display           = local.qemu_display
-  net_device        = var.arch == "amd64" ? "e1000" : "virtio-net-pci"
-  efi_boot          = var.arch == "arm64"
-  efi_firmware_code = var.arch == "arm64" ? local.arm64_efi_code : ""
-  efi_firmware_vars = var.arch == "arm64" ? local.arm64_efi_vars : ""
-  efi_drop_efivars  = var.arch == "arm64"
+  qemu_binary        = local.qemu_source.qemu_binary
+  vm_name            = local.qemu_source.vm_name
+  headless           = local.qemu_source.headless
+  output_directory   = local.qemu_source.output_directory
+  qmp_socket_path    = local.qemu_source.qmp_socket_path
+  iso_url            = local.qemu_source.iso_url
+  iso_checksum       = local.qemu_source.iso_checksum
+  memory             = local.qemu_source.memory
+  cpu_model          = local.qemu_source.cpu_model
+  disk_size          = local.qemu_source.disk_size
+  disk_interface     = local.qemu_source.disk_interface
+  disk_cache         = local.qemu_source.disk_cache
+  disk_discard       = local.qemu_source.disk_discard
+  disk_detect_zeroes = local.qemu_source.disk_detect_zeroes
+  format             = local.qemu_source.format
+  display            = local.qemu_source.display
+  net_device         = local.qemu_source.net_device
+  efi_boot           = local.qemu_source.efi_boot
+  efi_firmware_code  = local.qemu_source.efi_firmware_code
+  efi_firmware_vars  = local.qemu_source.efi_firmware_vars
+  efi_drop_efivars   = local.qemu_source.efi_drop_efivars
 
-  cd_label = "cidata"
-  cd_files = [
-    "${path.root}/cloud-init/qemu-${var.ubuntu_type}/meta-data",
-    "${path.root}/cloud-init/qemu-${var.ubuntu_type}/user-data"
-  ]
+  cd_label = local.qemu_source.cd_label
+  cd_files = local.qemu_source.cd_files
 
-  vnc_bind_address = "127.0.0.1"
-  vnc_port_min     = var.vnc_port
-  vnc_port_max     = var.vnc_port
-  vnc_use_password = true
+  vnc_bind_address = local.qemu_source.vnc_bind_address
+  vnc_port_min     = local.qemu_source.vnc_port_min
+  vnc_port_max     = local.qemu_source.vnc_port_max
+  vnc_use_password = local.qemu_source.vnc_use_password
   vnc_password     = "packer"
 
   communicator = "ssh"
@@ -315,13 +539,6 @@ build {
   }
 
   post-processor "shell-local" {
-    inline = var.arch == "amd64" ? [
-      "echo 'Exporting QCOW2 image...'",
-      "mkdir -p \"$(dirname \"${local.ubuntu_qcow2}\")\"",
-      "cp \"${local.output_directory}\"/linux-ubuntu-${var.ubuntu_type}-packer-* \"${local.ubuntu_qcow2}\"",
-      "echo 'Export completed.'"
-      ] : [
-      "echo 'No export needed for arm64 architecture.'"
-    ]
+    inline = local.qcow2_export_commands
   }
 }
