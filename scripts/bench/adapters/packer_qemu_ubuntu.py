@@ -28,7 +28,11 @@ Every run also gets ``--headless``, ``--build-output-dir <run dir>/packer-output
 ``--artifact-output-path <run dir>/<image>.qcow2``,
 ``DEV_ALCHEMY_PACKER_MACHINE_READABLE=1`` and ``PKR_VAR_perf_validate=true``.
 Inherited ``PKR_VAR_perf_*`` and ``DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION``
-variables are removed so the shell environment cannot change a variant.
+variables are removed so the shell environment cannot change a variant. The
+dry-run preview renders the same removals (``env -u``) and assignments, from
+the same code, so replaying it in any shell runs the same variant. Paths are
+made absolute in the caller's working directory before the wrapper starts in
+the repository root.
 
 Phase boundaries (machine-readable timestamps, whole seconds). Each boundary
 is the first matching line unless noted; a phase without both boundaries, or
@@ -55,8 +59,15 @@ make a run invalid: ``packer.build`` fails only on ``Build '<name>' errored
 after``, a non-zero ``error-count`` or a missing ``finished after`` line. Time between phases
 (provisioner ``pause_before``, the validation provisioner) only counts in
 ``total``. Servers emit an ``apt_desktop`` pair around the skip message;
-``apt_desktop`` is optional, every other phase is required by the
-``phases.complete`` check.
+``apt_desktop`` is optional for servers and required for desktops, every other
+phase is always required by the ``phases.complete`` check, which also fails a
+``total`` that is not positive. The edition comes from the raw log: the
+wrapper's ``-var ubuntu_type=`` in its ``packer build`` trace, else the
+adapter's ``SW_BENCH_ADAPTER expect ubuntu_type=`` header line.
+
+The ``accelerator`` of a record is the wrapper's decision found in the log
+(``unknown`` without one); the requested accelerator stays in the variant's
+switches and in the ``accelerator`` check.
 """
 
 from __future__ import annotations
@@ -134,6 +145,7 @@ _BUILD_ERRORED = re.compile(r"Build '[^']+' errored after")
 _MARKER = re.compile(r"(?:^|\s)SW_BENCH_PHASE ([a-z_]+) (start|end)\s*$")
 _CHECK = re.compile(r"(?:^|\s)SW_BENCH_CHECK ([A-Za-z0-9_.-]+) (pass|fail)(?: (.*))?$")
 _HEADER_EXPECT = re.compile(r"^" + HEADER_PREFIX + r" expect accelerator=([a-z]+)\s*$", re.MULTILINE)
+_HEADER_EDITION = re.compile(r"^" + HEADER_PREFIX + r" expect ubuntu_type=([a-z]+)\s*$", re.MULTILINE)
 _TRACE_BUILD = re.compile(r"^\++ packer build\b.*$", re.MULTILINE)
 _FORCE_MSG = re.compile(r"forcing software emulation|falling back to software emulation")
 _KVM_MSG = re.compile(r"KVM acceleration probe succeeded")
@@ -210,6 +222,16 @@ def detect_accelerator(log_text: str) -> str | None:
     return None
 
 
+def detect_edition(log_text: str) -> str | None:
+    """server or desktop: the wrapper's ``-var ubuntu_type=`` in its ``packer build`` trace, else the adapter header."""
+    for trace in reversed(_TRACE_BUILD.findall(log_text)):
+        m = re.search(r"(?:^|\s)'?ubuntu_type=([a-z]+)", trace)
+        if m and m.group(1) in UBUNTU_TYPES:
+            return m.group(1)
+    expected = _HEADER_EDITION.findall(log_text)
+    return expected[-1] if expected and expected[-1] in UBUNTU_TYPES else None
+
+
 def parse_log(log_text: str) -> ParsedLog:
     """Phases, checks and metrics of one raw log. Pure function of the text."""
     parsed = ParsedLog()
@@ -254,12 +276,17 @@ def parse_log(log_text: str) -> ParsedLog:
     add(_span("export", post, finished))
     add(_span("total", lines[0][0] if lines else None, _first(events, _BUILD_FINISHED)))
 
+    problems = []
+    if "total" in phases and phases["total"].duration_s <= 0:
+        problems.append(f"total not positive ({phases.pop('total').duration_s:.0f} s)")
     parsed.phases = [phases[n] for n in PHASE_ORDER if n in phases]
 
-    missing = [n for n in PHASE_ORDER if n not in phases and n not in OPTIONAL_PHASES]
-    parsed.checks.append(
-        Check("phases.complete", not missing, "missing: " + ", ".join(missing) if missing else "all required phases found")
-    )
+    optional = OPTIONAL_PHASES if detect_edition(log_text) != "desktop" else frozenset()
+    # A non-positive total is reported once, as such, not also as missing.
+    missing = [n for n in PHASE_ORDER if n not in phases and n not in optional and not (n == "total" and problems)]
+    if missing:
+        problems.insert(0, "missing: " + ", ".join(missing))
+    parsed.checks.append(Check("phases.complete", not problems, "; ".join(problems) if problems else "all required phases found"))
 
     # Guest stderr also arrives as ui,error (apt warnings, a retried attempt), so
     # only Packer's own build result decides: "errored after", or no "finished after".
@@ -310,8 +337,15 @@ def _after_version(output: str | None) -> str | None:
     return m.group(1).strip() if m else None
 
 
-def collect_tool_versions(run: Runner = _run_version_command) -> dict[str, str]:
-    """QEMU, qemu-img, Packer and the Packer QEMU plugin versions from cheap version commands."""
+def collect_tool_versions(run: Runner = _run_version_command, template: str | Path | None = None) -> dict[str, str]:
+    """QEMU, qemu-img, Packer and the Packer QEMU plugin versions from cheap version commands.
+
+    The plugin version is the one Packer selects for the template:
+    ``packer plugins required <template>`` lists the installed binaries that
+    satisfy the template's constraint, the selected one first. Nothing is
+    reported when the plugin cache holds no matching binary yet (run
+    ``packer init`` on the template once before a session).
+    """
     versions: dict[str, str] = {}
     for tool in ("qemu-system-x86_64", "qemu-system-aarch64", "qemu-img"):
         value = _after_version(run([tool, "--version"]))
@@ -321,10 +355,11 @@ def collect_tool_versions(run: Runner = _run_version_command) -> dict[str, str]:
     m = re.search(r"\bv?(\d+\.\d+\.\d+\S*)", packer.splitlines()[0]) if packer else None
     if m:
         versions["packer"] = "v" + m.group(1)
-    plugins = run(["packer", "plugins", "installed"])
-    found = sorted(set(re.findall(r"packer-plugin-qemu_(v\d+\.\d+\.\d+[^_\s]*)", plugins or "")))
+    template = str(template if template is not None else REPO_ROOT / TEMPLATE)
+    plugins = run(["packer", "plugins", "required", template])
+    found = re.findall(r"packer-plugin-qemu_(v\d+\.\d+\.\d+[^_\s]*)", plugins or "")
     if found:
-        versions["packer-plugin-qemu"] = ", ".join(found)
+        versions["packer-plugin-qemu"] = found[0]
     return versions
 
 
@@ -405,11 +440,20 @@ class PackerQemuUbuntu(Adapter):
     # ---- running
 
     @staticmethod
-    def artifact_path(ctx: RunContext) -> Path:
+    def run_dir(ctx: RunContext) -> Path:
+        """The run directory made absolute in the caller's working directory.
+
+        The wrapper runs in the repository root, so a relative bench root would
+        otherwise point it somewhere else than the core's checks and cleanup.
+        """
+        return Path(os.path.abspath(ctx.run_dir))
+
+    @classmethod
+    def artifact_path(cls, ctx: RunContext) -> Path:
         args = list(ctx.invocation.args)
         arch = args[args.index("--arch") + 1] if "--arch" in args else "unknown"
         ubuntu_type = args[args.index("--ubuntu-type") + 1] if "--ubuntu-type" in args else "server"
-        return ctx.run_dir / f"qemu-ubuntu-{ubuntu_type}-packer-{arch}.qcow2"
+        return cls.run_dir(ctx) / f"qemu-ubuntu-{ubuntu_type}-packer-{arch}.qcow2"
 
     def command(self, ctx: RunContext) -> list[str]:
         return [
@@ -418,22 +462,36 @@ class PackerQemuUbuntu(Adapter):
             *ctx.invocation.args,
             "--headless",
             "--build-output-dir",
-            str(ctx.run_dir / OUTPUT_SUBDIR),
+            str(self.run_dir(ctx) / OUTPUT_SUBDIR),
             "--artifact-output-path",
             str(self.artifact_path(ctx)),
         ]
 
+    @staticmethod
+    def env_changes(ctx: RunContext, base: Mapping[str, str] | None = None) -> tuple[list[str], dict[str, str]]:
+        """``(removed names, assignments)`` that turn the caller's environment into the run's.
+
+        Removed are every template ``perf_*`` variable, the force-TCG flag and
+        any other inherited ``PKR_VAR_perf_*`` name, unless the run assigns it.
+        Only names are taken from ``base``, never values.
+        """
+        base = os.environ if base is None else base
+        assigned = {**FORCED_ENV, **ctx.invocation.env}
+        names = {f"PKR_VAR_{n}" for n in PERF_SWITCHES} | {"PKR_VAR_perf_validate", FORCE_TCG_ENV}
+        names |= {k for k in base if k.startswith("PKR_VAR_perf_")}
+        return sorted(names - assigned.keys()), dict(sorted(assigned.items()))
+
     def run_env(self, ctx: RunContext, base: Mapping[str, str] | None = None) -> dict[str, str]:
         base = os.environ if base is None else base
-        env = {k: v for k, v in base.items() if not k.startswith("PKR_VAR_perf_") and k != FORCE_TCG_ENV}
-        env.update(FORCED_ENV)
-        env.update(ctx.invocation.env)
+        removed, assigned = self.env_changes(ctx, base)
+        env = {k: v for k, v in base.items() if k not in removed}
+        env.update(assigned)
         return env
 
-    def describe(self, ctx: RunContext) -> str:
-        added = {**FORCED_ENV, **ctx.invocation.env}
-        env = " ".join(f"{k}={shlex.quote(v)}" for k, v in sorted(added.items()))
-        return f"(cd {shlex.quote(str(REPO_ROOT))} && {env} {shlex.join(self.command(ctx))})"
+    def describe(self, ctx: RunContext, base: Mapping[str, str] | None = None) -> str:
+        removed, assigned = self.env_changes(ctx, base)
+        words = ["env", *(w for name in removed for w in ("-u", name)), *(f"{k}={v}" for k, v in assigned.items())]
+        return f"(cd {shlex.quote(str(REPO_ROOT))} && {shlex.join(words)} {shlex.join(self.command(ctx))})"
 
     @staticmethod
     def _expected(ctx: RunContext) -> str:
@@ -447,6 +505,7 @@ class PackerQemuUbuntu(Adapter):
         timeout = int(os.environ.get(TIMEOUT_ENV) or DEFAULT_TIMEOUT_S)
         with ctx.log_path.open("a", encoding="utf-8") as fh:
             fh.write(f"{HEADER_PREFIX} expect accelerator={self._expected(ctx)}\n")
+            fh.write(f"{HEADER_PREFIX} expect ubuntu_type={ctx.switches.get('ubuntu_type', 'server')}\n")
             fh.write(f"{HEADER_PREFIX} command {self.describe(ctx)}\n")
             fh.flush()
             proc = subprocess.Popen(
@@ -463,6 +522,12 @@ class PackerQemuUbuntu(Adapter):
             except subprocess.TimeoutExpired:
                 code = _stop(proc)
                 fh.write(f"{HEADER_PREFIX} timeout after {timeout} s, process group stopped\n")
+            except BaseException as exc:
+                # Ctrl-C or any other unwinding: the wrapper runs in its own
+                # session, so it would outlive the benchmark otherwise.
+                _stop(proc)
+                fh.write(f"{HEADER_PREFIX} interrupted ({type(exc).__name__}), process group stopped\n")
+                raise
         try:
             self._detected = detect_accelerator(ctx.log_path.read_text(encoding="utf-8", errors="replace"))
         except OSError:
@@ -499,10 +564,8 @@ class PackerQemuUbuntu(Adapter):
         )
 
     def accelerator(self, switches: Mapping[str, Any]) -> str:
-        if self._detected:
-            return self._detected
-        requested = switches.get("accelerator")
-        return requested if requested in ("kvm", "tcg") else "unknown"
+        """The wrapper's decision from the run's log; ``unknown`` without one (the request stays in the variant)."""
+        return self._detected or "unknown"
 
     def tool_versions(self) -> Mapping[str, str]:
         return collect_tool_versions(self._run_command)

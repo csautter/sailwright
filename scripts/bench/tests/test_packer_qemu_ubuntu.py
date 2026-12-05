@@ -9,11 +9,17 @@ a real log.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
+import signal
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -29,6 +35,10 @@ BASELINE_MATRIX = REPO_ROOT / "docs" / "benchmarks" / "qemu-linux-build" / "matr
 
 def fixture(name: str) -> str:
     return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def _ts_of(text: str, needle: str) -> str:
+    return next(l.split(",", 1)[0] for l in text.splitlines() if needle in l and re.match(r"^\d{10},", l))
 
 
 def phases(parsed) -> dict[str, float]:
@@ -118,6 +128,50 @@ class ParserTest(unittest.TestCase):
         text = text.replace("use_hardware_acceleration=true", "use_hardware_acceleration=false")
         parsed = pq.parse_log(text)
         self.assertEqual(checks(parsed)["accelerator"], (False, "expected kvm, wrapper chose tcg"))
+
+    def test_desktop_without_apt_desktop_markers_is_incomplete(self) -> None:
+        text = fixture("amd64-kvm-desktop.txt")
+        self.assertEqual(pq.detect_edition(text), "desktop")
+        cut = "\n".join(l for l in text.splitlines() if "SW_BENCH_PHASE apt_desktop" not in l) + "\n"
+        parsed = pq.parse_log(cut)
+        self.assertEqual(checks(parsed)["phases.complete"], (False, "missing: apt_desktop"))
+        # Only a start marker: the phase is not complete either.
+        half = "\n".join(l for l in text.splitlines() if "SW_BENCH_PHASE apt_desktop end" not in l) + "\n"
+        self.assertEqual(checks(pq.parse_log(half))["phases.complete"], (False, "missing: apt_desktop"))
+
+    def test_desktop_edition_from_the_adapter_header_without_a_trace(self) -> None:
+        text = fixture("amd64-kvm-desktop.txt")
+        lines = [l for l in text.splitlines() if not l.startswith("+ packer build") and "SW_BENCH_PHASE apt_desktop" not in l]
+        self.assertIsNone(pq.detect_edition("\n".join(lines)))
+        with_header = "SW_BENCH_ADAPTER expect ubuntu_type=desktop\n" + "\n".join(lines) + "\n"
+        self.assertEqual(pq.detect_edition(with_header), "desktop")
+        self.assertEqual(checks(pq.parse_log(with_header))["phases.complete"], (False, "missing: apt_desktop"))
+        self.assertEqual(pq.detect_edition(fixture("amd64-kvm-server.txt")), "server")
+
+    def test_non_positive_total_is_invalid(self) -> None:
+        text = re.sub(r"(?m)^\d{10},", "1764930000,", fixture("amd64-kvm-server.txt"))
+        parsed = pq.parse_log(text)
+        self.assertNotIn("total", phases(parsed))
+        self.assertEqual(checks(parsed)["phases.complete"], (False, "total not positive (0 s)"))
+        self.assertIn("phases.complete", failed(parsed))
+
+    def test_same_second_subphases_stay_valid(self) -> None:
+        # A server's apt_desktop skip and an export that finishes in the same
+        # second are legitimate zero-length phases at whole-second resolution.
+        text = fixture("amd64-kvm-server.txt")
+        text = re.sub(r"(?m)^\d{10}(,,ui,(?:say|message),.*SW_BENCH_PHASE apt_desktop end)", lambda m: _ts_of(text, "SW_BENCH_PHASE apt_desktop start") + m.group(1), text)
+        finished = _ts_of(text, "Running post-processor:")
+        text = re.sub(r"(?m)^\d{10}(,,ui,say,Build 'qemu\.ubuntu' finished after)", lambda m: finished + m.group(1), text)
+        parsed = pq.parse_log(text)
+        self.assertEqual(phases(parsed)["apt_desktop"], 0.0)
+        self.assertEqual(phases(parsed)["export"], 0.0)
+        self.assertGreater(phases(parsed)["total"], 0)
+        self.assertEqual(failed(parsed), [])
+
+    def test_decision_that_differs_from_the_request(self) -> None:
+        # A tcg request whose wrapper trace shows a native KVM build.
+        text = fixture("arm64-tcg-server.txt").replace("SW_BENCH_ADAPTER expect accelerator=tcg", "SW_BENCH_ADAPTER expect accelerator=kvm")
+        self.assertEqual(checks(pq.parse_log(text))["accelerator"], (False, "expected kvm, wrapper chose tcg"))
 
     def test_failed_build(self) -> None:
         parsed = pq.parse_log(fixture("amd64-failed-ssh-timeout.txt"))
@@ -267,6 +321,44 @@ class TranslateTest(unittest.TestCase):
             self.assertIn("PKR_VAR_perf_disk_cache=none", described)
             self.assertIn("--build-output-dir " + str(run_dir / "packer-output"), described)
 
+    def test_replaying_the_preview_gives_the_child_the_same_environment(self) -> None:
+        """The dry-run text, run in a shell with stale overrides, sets what run() sets."""
+        dump = [sys.executable, "-c", "import json, os, sys; json.dump({k: v for k, v in os.environ.items() if k.startswith(('PKR_VAR_', 'DEV_ALCHEMY_'))}, open(sys.argv[1], 'w'))"]
+        stale = {
+            "DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION": "1",
+            "PKR_VAR_perf_batch_apt": "true",
+            "PKR_VAR_perf_disk_cache": "stale-value",
+            "PKR_VAR_perf_not_in_the_template": "x",
+            "PKR_VAR_perf_validate": "false",
+        }
+        for switches in ({"arch": "amd64", "accelerator": "kvm"}, {"arch": "arm64", "accelerator": "tcg", "perf_disk_cache": "none"}):
+            with self.subTest(switches=switches), tempfile.TemporaryDirectory() as tmp:
+                run_dir = Path(tmp)
+                ctx = context(run_dir, switches, self.adapter)
+                ctx.log_path.touch()
+                env = {**os.environ, **stale}
+                with mock.patch.dict(os.environ, stale):
+                    with mock.patch.object(self.adapter, "command", return_value=[*dump, str(run_dir / "real.json")]):
+                        self.adapter.run(ctx)
+                    with mock.patch.object(self.adapter, "command", return_value=[*dump, str(run_dir / "replay.json")]):
+                        shown = self.adapter.describe(ctx)
+                subprocess.run(["bash", "-c", shown], env=env, check=True)
+                real = json.loads((run_dir / "real.json").read_text())
+                replay = json.loads((run_dir / "replay.json").read_text())
+                self.assertEqual(replay, real)
+                self.assertEqual(real["PKR_VAR_perf_validate"], "true")
+                self.assertNotIn("PKR_VAR_perf_batch_apt", real)
+                self.assertNotIn("PKR_VAR_perf_not_in_the_template", real)
+                if switches["accelerator"] == "kvm":
+                    self.assertNotIn("DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION", real)
+                    self.assertNotIn("PKR_VAR_perf_disk_cache", real)
+                else:
+                    self.assertEqual(real["DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION"], "1")
+                    self.assertEqual(real["PKR_VAR_perf_disk_cache"], "none")
+                # Only names of inherited variables appear, never their values or unrelated ones.
+                self.assertNotIn("stale-value", shown)
+                self.assertNotIn("PATH=", shown)
+
 
 class RunTest(unittest.TestCase):
     """run() with a stand-in wrapper: no Packer, no VM."""
@@ -282,13 +374,61 @@ class RunTest(unittest.TestCase):
                 code = adapter.run(ctx)
             self.assertEqual(code, 0)
             log = ctx.log_path.read_text()
-            self.assertTrue(log.startswith("SW_BENCH_ADAPTER expect accelerator=tcg\nSW_BENCH_ADAPTER command "))
+            self.assertTrue(log.startswith("SW_BENCH_ADAPTER expect accelerator=tcg\nSW_BENCH_ADAPTER expect ubuntu_type=server\nSW_BENCH_ADAPTER command "))
             self.assertEqual(adapter.accelerator(ctx.switches), "tcg")
             self.assertEqual(adapter.parse(log).phases[-1].name, "total")
             # translate() for the next run forgets the detected accelerator.
             adapter.translate({"arch": "amd64", "accelerator": "kvm"})
-            self.assertEqual(adapter.accelerator({"arch": "amd64", "accelerator": "kvm"}), "kvm")
-            self.assertEqual(adapter.accelerator({"arch": "amd64"}), "unknown")
+            self.assertEqual(adapter.accelerator({"arch": "amd64", "accelerator": "kvm"}), "unknown")
+
+    def test_pre_launch_failure_reports_an_unknown_accelerator(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            adapter = pq.PackerQemuUbuntu()
+            ctx = context(run_dir, {"arch": "amd64", "accelerator": "kvm"}, adapter)
+            ctx.log_path.touch()
+            fake = ["bash", "-c", "echo 'packer: command not found' >&2; exit 127"]
+            with mock.patch.object(adapter, "command", return_value=fake):
+                self.assertEqual(adapter.run(ctx), 127)
+            self.assertEqual(adapter.accelerator(ctx.switches), "unknown")
+            # The request stays in the expected-accelerator check, which fails.
+            parsed = adapter.parse(ctx.log_path.read_text())
+            self.assertEqual(checks(parsed)["accelerator"], (False, "expected kvm, wrapper chose unknown"))
+
+    def test_decision_differing_from_the_request_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            adapter = pq.PackerQemuUbuntu()
+            ctx = context(run_dir, {"arch": "amd64", "accelerator": "kvm"}, adapter)
+            ctx.log_path.touch()
+            fake = ["bash", "-c", "echo 'KVM acceleration is unavailable or incomplete on this host; falling back to software emulation.'"]
+            with mock.patch.object(adapter, "command", return_value=fake):
+                adapter.run(ctx)
+            self.assertEqual(adapter.accelerator(ctx.switches), "tcg")
+            self.assertEqual(checks(adapter.parse(ctx.log_path.read_text()))["accelerator"], (False, "expected kvm, wrapper chose tcg"))
+
+    def test_interrupt_stops_the_process_group_and_keeps_the_log(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            adapter = pq.PackerQemuUbuntu()
+            ctx = context(run_dir, {"arch": "amd64"}, adapter)
+            ctx.log_path.touch()
+            marker = run_dir / "still-running"
+            # The wrapper and a grandchild (like packer under bash) in one group.
+            fake = ["bash", "-c", f"echo started; (sleep 2; touch {marker}) & wait"]
+            timer = threading.Timer(0.5, lambda: os.kill(os.getpid(), signal.SIGINT))
+            with mock.patch.object(adapter, "command", return_value=fake):
+                timer.start()
+                try:
+                    with self.assertRaises(KeyboardInterrupt):
+                        adapter.run(ctx)
+                finally:
+                    timer.cancel()
+            time.sleep(2.5)
+            self.assertFalse(marker.exists(), "the wrapper's process group outlived the interrupt")
+            log = ctx.log_path.read_text()
+            self.assertIn("started", log)
+            self.assertIn("interrupted (KeyboardInterrupt), process group stopped", log)
 
     def test_timeout_stops_the_process_group(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -334,9 +474,9 @@ class DescriptionTest(unittest.TestCase):
             ("qemu-system-aarch64", "--version"): None,
             ("qemu-img", "--version"): "qemu-img version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1)\n",
             ("packer", "version"): "Packer v1.16.3\n",
-            ("packer", "plugins", "installed"): "/plugins/github.com/hashicorp/qemu/packer-plugin-qemu_v1.1.8_x5.0_linux_amd64\n",
+            ("packer", "plugins", "required", "t.pkr.hcl"): "github.com/hashicorp/qemu >= 1.1.0\n/plugins/github.com/hashicorp/qemu/packer-plugin-qemu_v1.1.8_x5.0_linux_amd64\n",
         }
-        versions = pq.collect_tool_versions(lambda argv: outputs.get(tuple(argv)))
+        versions = pq.collect_tool_versions(lambda argv: outputs.get(tuple(argv)), template="t.pkr.hcl")
         self.assertEqual(
             versions,
             {
@@ -347,6 +487,26 @@ class DescriptionTest(unittest.TestCase):
             },
         )
         self.assertEqual(pq.collect_tool_versions(lambda argv: None), {})
+
+    def test_plugin_version_is_the_one_selected_for_the_template(self) -> None:
+        calls = []
+        required = (
+            "github.com/hashicorp/qemu >= 1.1.0\n"
+            "/plugins/github.com/hashicorp/qemu/packer-plugin-qemu_v1.1.10_x5.0_linux_amd64\n"
+            "/plugins/github.com/hashicorp/qemu/packer-plugin-qemu_v1.1.8_x5.0_linux_amd64\n"
+            "/plugins/github.com/hashicorp/qemu/packer-plugin-qemu_v1.1.9_x5.0_linux_amd64\n"
+        )
+
+        def run(argv):
+            calls.append(tuple(argv))
+            return required if argv[:3] == ["packer", "plugins", "required"] else None
+
+        versions = pq.collect_tool_versions(run)
+        self.assertEqual(versions, {"packer-plugin-qemu": "v1.1.10"})
+        self.assertIn(("packer", "plugins", "required", str(REPO_ROOT / pq.TEMPLATE)), calls)
+        self.assertNotIn(("packer", "plugins", "installed"), calls)
+        # No installed binary satisfies the template yet: nothing is reported.
+        self.assertEqual(pq.collect_tool_versions(lambda argv: "github.com/hashicorp/qemu >= 1.1.0\n" if "required" in argv else None), {})
 
 
 class BaselineMatrixTest(unittest.TestCase):
@@ -383,6 +543,56 @@ class BaselineMatrixTest(unittest.TestCase):
                 self.assertIn("DEV_ALCHEMY_PACKER_MACHINE_READABLE=1 ", line)
                 self.assertIn("PKR_VAR_perf_validate=true ", line)
                 self.assertIn("--build-output-dir " + str(bench_dir / "dry-run" / "runs"), line)
+
+    def test_relative_bench_root_from_another_directory(self) -> None:
+        """The wrapper writes where the core checks, measures and cleans up."""
+        from scripts.bench import bench
+        from scripts.bench.core import load_results
+
+        with tempfile.TemporaryDirectory() as tmp:
+            caller = Path(tmp).resolve()
+            seen = caller / "seen.txt"
+            wrapper = caller / "stand-in-wrapper.sh"
+            wrapper.write_text(
+                "#!/usr/bin/env bash\n"
+                'while [ $# -gt 0 ]; do case "$1" in --artifact-output-path) out="$2"; shift;; --build-output-dir) dir="$2"; shift;; esac; shift; done\n'
+                f'printf "%s\\n%s\\n%s\\n" "$PWD" "$dir" "$out" > {seen}\n'
+                'mkdir -p "$dir"; head -c 8192 /dev/zero > "$out"\n',
+                encoding="utf-8",
+            )
+            matrix = caller / "matrix.json"
+            matrix.write_text(json.dumps({"adapter": "packer_qemu_ubuntu", "variants": [{"name": "v", "switches": {"arch": "amd64"}}]}))
+            previous = os.getcwd()
+            os.chdir(caller)
+            try:
+                with mock.patch.object(pq, "WRAPPER", str(wrapper)), mock.patch.object(pq.PackerQemuUbuntu, "tool_versions", return_value={}), contextlib.redirect_stdout(io.StringIO()):
+                    preview = io.StringIO()
+                    with contextlib.redirect_stdout(preview):
+                        bench.main(["--bench-dir", "bench", "run", "--matrix", "matrix.json", "--reps", "1", "--seed", "1", "--dry-run"])
+                    bench.main(["--bench-dir", "bench", "run", "--matrix", "matrix.json", "--reps", "1", "--seed", "1"])
+            finally:
+                os.chdir(previous)
+            cwd, out_dir, image = seen.read_text().splitlines()
+            self.assertEqual(Path(cwd), REPO_ROOT)
+            self.assertTrue(Path(image).is_relative_to(caller / "bench"), image)
+            self.assertTrue(Path(out_dir).is_relative_to(caller / "bench"), out_dir)
+            self.assertIn("--artifact-output-path " + str(caller / "bench" / "dry-run" / "runs"), preview.getvalue())
+            self.assertFalse((REPO_ROOT / "bench").exists())
+            (session,) = [p for p in (caller / "bench").iterdir() if p.is_dir()]
+            (record,) = load_results(session / "results.jsonl")
+            run_checks = {c["name"]: c["passed"] for c in record["validity"]["checks"]}
+            self.assertTrue(run_checks["artifact.exists"])
+            self.assertIn("artifact_size", [m["name"] for m in record["metrics"]])
+            self.assertFalse(Path(image).exists(), "the core's cleanup removed the image the wrapper wrote")
+
+    def test_documented_commands_are_valid_shell(self) -> None:
+        readme = (BASELINE_MATRIX.parent / "README.md").read_text(encoding="utf-8")
+        blocks = re.findall(r"^```bash\n(.*?)^```", readme, re.MULTILINE | re.DOTALL)
+        self.assertTrue(any("bench plot" in b for b in blocks))
+        for block in blocks:
+            with self.subTest(block=block):
+                result = subprocess.run(["bash", "-n"], input=block, capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_matrix_is_plain_json(self) -> None:
         data = json.loads(BASELINE_MATRIX.read_text())
