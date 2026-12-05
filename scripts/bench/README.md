@@ -2,17 +2,20 @@
 
 A small, stdlib-only (Python 3.11+) harness for repeatable benchmark studies.
 The core knows nothing about a build tool, hypervisor or guest OS: every
-study plugs in as an **adapter**. Tests use simulated adapters only.
+study plugs in as an **adapter**. Core tests use simulated adapters; adapter
+tests use fixture logs. Studies and their results are described in
+[docs/benchmarks](../../docs/benchmarks/README.md).
 
 ## Commands
 
 Run from the repository root:
 
 ```bash
-python3 -m scripts.bench.bench run --matrix matrix.json --reps 5 [--adapter NAME] [--seed S] [--no-cleanup]
+python3 -m scripts.bench.bench run --matrix matrix.json --reps 5 [--adapter NAME] [--seed S] [--no-cleanup] [--dry-run]
 python3 -m scripts.bench.bench reparse --session SESSION [--adapter NAME]
-python3 -m scripts.bench.bench plot --session SESSION
-make test-bench   # unit tests
+.venv-bench/bin/python -m scripts.bench.bench plot --session SESSION [--out DIR] [--baseline NAME] [--waterfall-order A,B]
+python3 -m scripts.bench.bench plot --session SESSION --summary-only
+make test-bench   # unit tests (graph tests skip without matplotlib)
 ```
 
 `--bench-dir DIR` (before the subcommand) overrides the output root. Without
@@ -71,6 +74,11 @@ and exits with:
 | 1 | the matrix completed, but at least one run is invalid |
 | 2 | usage or harness error (bad matrix, unknown adapter, unwritable bench directory, adapter that fails to import or construct, ...); printed as `bench: error: ...` without a traceback; set `SAILWRIGHT_BENCH_DEBUG=1` to also print the traceback of an unexpected error |
 
+`--dry-run` prints, for every planned run in order, the command and
+environment the adapter would use (its `describe()`), with run directories
+under the placeholder session `dry-run`. It runs nothing and creates no
+files.
+
 The core sets no time limit on a run: **adapters own their timeouts** and
 must stop a hanging tool themselves. Interrupting `run` (Ctrl-C) stops the
 matrix and leaves the current run directory uncleaned; the lines already
@@ -91,8 +99,41 @@ copied unchanged and reported, so no line is lost.
 
 ### `plot`
 
-Extension point only: it reads `results.jsonl` (nothing else), validates it,
-and prints a per-variant count of valid runs. Charts come later.
+Reads only `results.jsonl` (validated) and writes into `--out` (default: the
+session directory):
+
+| File | Content |
+|------|---------|
+| `summary.md` | per group: median, min, max, n, speedup and artifact size per variant, phase medians, invalid runs; n = 1 flagged as a single measurement |
+| `phases-<host>.svg` | per host: stacked median phase durations per variant, `other` for time outside the named phases, min–max whiskers of the total when n ≥ 2 |
+| `ablation.svg` | speedup of every non-baseline variant against its group's baseline, sorted |
+| `waterfall-<group>.svg` | per group: median time of each variant as steps from the first, in `--waterfall-order` (default: baseline first, then by name) |
+| `heatmap.svg` | median time per host (and environment) and variant |
+| `artifact-size.svg` | median allocated artifact size per variant |
+
+Statistics use valid runs only. A *group* is host label, environment,
+subject (os, arch, edition) and accelerator. The baseline of a group is the
+variant named by `--baseline`, by default `baseline` or `baseline-*`. The
+headline time is the `total` phase, or `wall_time` for runs without one;
+speedup is baseline median / variant median.
+
+`summary.md` needs only the standard library (`--summary-only`). The graphs
+need matplotlib, which the core and the adapters never import. Install it
+only into a virtual environment in the checkout (ignored by git), never
+globally:
+
+```bash
+python3 -m venv .venv-bench
+.venv-bench/bin/pip install matplotlib==3.11.2
+```
+
+Without matplotlib, `plot` still writes `summary.md`, then exits with 2 and
+this hint. Output is deterministic for a given matplotlib version: fixed
+fonts with text kept as text (`svg.fonttype: none`), a fixed `svg.hashsalt`,
+no date or creator metadata, vector shapes only and stable ordering, so a
+regenerated SVG changes only when the data does. The SVGs are
+self-contained (no scripts, external references or embedded rasters) and
+render on GitHub.
 
 ## Adapters
 
@@ -111,6 +152,7 @@ kind of study) and is decorated with `@register_adapter`:
 | `accelerator(switches)` | `kvm`, `hvf`, `tcg`, `whpx`, ... |
 | `tool_versions()` | Host tool versions, called once per session; tool names are identifiers (`^[A-Za-z0-9][A-Za-z0-9._+-]{0,95}$`), invalid entries are dropped and reported |
 | `keep_files(ctx)` | Run-dir paths to keep besides the raw log (default: none) |
+| `describe(ctx)` | What `run(ctx)` would execute, for `run --dry-run` (default: invocation env and args); must not run or create anything |
 
 Phases and log formats belong to the adapter; the core only sees a list of
 named phases with timings and stores each as a `phase_duration` metric.
@@ -123,6 +165,27 @@ Selecting an adapter needs no core change: `--adapter NAME` looks up the
 registry and, if absent, imports `scripts/bench/adapters/NAME.py`; an
 importable `package.module:ClassName` path works too. The test-only fakes in
 `tests/fake_adapters.py` register from the test package.
+
+### Available adapters
+
+| Adapter | Study | Documentation |
+|---------|-------|---------------|
+| `packer_qemu_ubuntu` | `qemu-linux-build` | [QEMU Linux build study](../../docs/benchmarks/qemu-linux-build/README.md); switch mapping and phase boundaries also in the module docstring of `adapters/packer_qemu_ubuntu.py` |
+
+### Adding an adapter
+
+1. Add `adapters/<name>.py` with an `Adapter` subclass, `name = "<name>"`,
+   a `study`, and `@register_adapter`. Keep `parse` a pure function of the
+   log text, and stop hanging tools in `run` yourself.
+2. Reject unknown or malformed switches in `translate`, and implement
+   `describe` if `run` adds anything (paths, fixed flags) to the invocation,
+   so `run --dry-run` shows the exact command.
+3. Add fixture logs under `tests/fixtures/<name>/` and tests for every phase
+   boundary, check and switch kind. Fixtures must not hold real host or user
+   names, home paths or addresses outside the documentation ranges. Name
+   them `*.txt`: `*.log` is ignored by git.
+4. Document the study in `docs/benchmarks/<study>/README.md` and list the
+   adapter above.
 
 ## Result schema
 
@@ -194,11 +257,15 @@ context marks it as a version: a `v`/`V` prefix (`v1.2.3.4`), a preceding
 `ver=1.2.3.4`), or a pre-release/build suffix: `-rc1`, `-alpha`, `-beta2`,
 `-pre`, `-dev`, `-snapshot`, `-build3`, `-<digits>`, `+anything` or
 `~anything` (`1.2.3.4-rc1`, `1.2.3.4+build5`). Other suffixes do not count:
-`10.0.0.5-eth0` becomes `<ip>-eth0`. Any other dotted quad whose parts are
+`10.0.0.5-eth0` becomes `<ip>-eth0`, and a numeric suffix or port marks an
+address, not a version: `10.0.0.5-22` becomes `<ip>-22`, `192.168.1.1:22`
+becomes `<ip>:22`. Versions with three parts or fewer are never addresses,
+so `1.11.2-1`, `8.2.2+ds-0ubuntu1` and `v1.1.8` survive. Any other dotted quad whose parts are
 all at most 255 is redacted as an address, for privacy: `swtpm 0.10.1.4`
 becomes `swtpm <ip>`. The limit cuts both ways: an address written as
-`version 10.0.0.5` or with a release-like suffix (`10.0.0.5-rc`,
-`10.0.0.5-1`) is kept, and a bare four-part version is lost, so adapters
+`version 10.0.0.5` or with a release-like suffix (`10.0.0.5-rc1`,
+`10.0.0.5+x`) is kept, and a bare or Debian-revision four-part version
+(`1.2.3.4`, `1.2.3.4-1`) is lost, so adapters
 should report versions with a `v` prefix or the tool's own `version`
 wording.
 
