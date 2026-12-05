@@ -11,8 +11,6 @@ KVM acceleration probe succeeded; using hardware acceleration.
 + is_truthy 1
 + packer_build_flags+=(-machine-readable)
 + packer build -machine-readable -var host_os=linux -var host_arch=amd64 -var use_hardware_acceleration=true -var cache_dir=/cache -var build_output_dir=/bench/run/packer-output -var qmp_socket_path=/tmp/sw-qmp.abc123/qmp.sock -var artifact_output_path=/bench/run/qemu-ubuntu-desktop-packer-amd64.qcow2 -var iso_url=/cache/linux/ubuntu.iso -var iso_checksum=sha256:00 -var ubuntu_type=desktop -var headless=true -var vnc_port=5901 -var arch=amd64 -var cpus=4 -var memory=4096 build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl
-1764930000,,ui,say,qemu.ubuntu: output will be in this color.
-1764930000,,ui,say,
 1764930001,,ui,say,==> qemu.ubuntu: Retrieving ISO
 1764930001,,ui,say,==> qemu.ubuntu: Trying /cache/linux/ubuntu.iso
 1764930002,,ui,say,==> qemu.ubuntu: Creating CD disk...

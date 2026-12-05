@@ -82,7 +82,7 @@ class ParserTest(unittest.TestCase):
                 "finalize": 4.0,
                 "shutdown": 29.0,
                 "export": 20.0,
-                "total": 681.0,
+                "total": 680.0,
             },
         )
         self.assertEqual([p.name for p in parsed.phases], list(pq.PHASE_ORDER))
@@ -90,6 +90,17 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(checks(parsed)["guest.kernel"][1], "running 6.8.0-90-generic (generic); next boot vmlinuz-6.8.0-90-generic")
         self.assertEqual(checks(parsed)["accelerator"], (True, "expected kvm, wrapper chose kvm"))
         self.assertEqual(pq.detect_accelerator(text), "kvm")
+
+    def test_fixture_totals_start_at_the_iso_retrieval_record(self) -> None:
+        for path in sorted(FIXTURES.glob("*.txt")):
+            with self.subTest(fixture=path.name):
+                text = fixture(path.name)
+                first = next(line for line in text.splitlines() if re.match(r"^\d{10},", line))
+                start, record = first.split(",", 1)
+                self.assertEqual(record, ",ui,say,==> qemu.ubuntu: Retrieving ISO")
+                if "Build 'qemu.ubuntu' finished after" in text:
+                    end = _ts_of(text, "Build 'qemu.ubuntu' finished after")
+                    self.assertEqual(phases(pq.parse_log(text))["total"], int(end) - int(start))
 
     def test_server_without_apt_desktop_markers_is_complete(self) -> None:
         parsed = pq.parse_log(fixture("arm64-tcg-server.txt"))
@@ -206,7 +217,7 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(sorted(failed(parsed)), ["guest.dns", "guest.systemd"])
         # The escaped comma in the detail is decoded.
         self.assertEqual(checks(parsed)["guest.systemd"][1], "degraded: failed units a.service, b.service")
-        self.assertEqual(phases(parsed)["total"], 681.0)
+        self.assertEqual(phases(parsed)["total"], 680.0)
 
     def test_truncated_log_and_unfinished_phase(self) -> None:
         text = fixture("amd64-kvm-server.txt")
