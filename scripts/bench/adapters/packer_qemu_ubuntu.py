@@ -77,6 +77,7 @@ import re
 import shlex
 import signal
 import subprocess
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -92,6 +93,7 @@ MACHINE_READABLE_ENV = "DEV_ALCHEMY_PACKER_MACHINE_READABLE"
 FORCE_TCG_ENV = "DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION"
 TIMEOUT_ENV = "SAILWRIGHT_BENCH_PACKER_TIMEOUT_S"
 DEFAULT_TIMEOUT_S = 8 * 3600
+STOP_GRACE_S = 60
 HEADER_PREFIX = "SW_BENCH_ADAPTER"
 
 ARCHES = ("amd64", "arm64")
@@ -572,15 +574,21 @@ class PackerQemuUbuntu(Adapter):
 
 
 def _stop(proc: subprocess.Popen) -> int:
-    """Terminate the wrapper's process group, then kill it if it does not exit within a minute."""
-    for sig, wait in ((signal.SIGTERM, 60), (signal.SIGKILL, 30)):
-        try:
-            os.killpg(proc.pid, sig)
-        except (ProcessLookupError, PermissionError):
-            break
-        try:
-            proc.wait(timeout=wait)
-            break
-        except subprocess.TimeoutExpired:
-            continue
+    """Give the wrapper's process group time to stop, then reap the wrapper."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        deadline = time.monotonic() + STOP_GRACE_S
+        while True:
+            # Reap the wrapper as soon as possible. Its descendants can keep
+            # the group alive after it exits.
+            proc.poll()
+            os.killpg(proc.pid, 0)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                os.killpg(proc.pid, signal.SIGKILL)
+                break
+            time.sleep(min(remaining, 0.1))
+    except ProcessLookupError:
+        pass  # The process group has exited.
+    proc.wait()
     return 124

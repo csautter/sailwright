@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -417,7 +418,7 @@ class RunTest(unittest.TestCase):
             # The wrapper and a grandchild (like packer under bash) in one group.
             fake = ["bash", "-c", f"echo started; (sleep 2; touch {marker}) & wait"]
             timer = threading.Timer(0.5, lambda: os.kill(os.getpid(), signal.SIGINT))
-            with mock.patch.object(adapter, "command", return_value=fake):
+            with mock.patch.object(adapter, "command", return_value=fake), mock.patch.object(pq, "STOP_GRACE_S", 0.2):
                 timer.start()
                 try:
                     with self.assertRaises(KeyboardInterrupt):
@@ -429,6 +430,37 @@ class RunTest(unittest.TestCase):
             log = ctx.log_path.read_text()
             self.assertIn("started", log)
             self.assertIn("interrupted (KeyboardInterrupt), process group stopped", log)
+
+    def test_stop_kills_a_term_ignoring_child_after_reaping_the_wrapper(self) -> None:
+        wrapper = (
+            "import os, signal\n"
+            "if os.fork() == 0:\n"
+            "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "    os.write(1, b'ready\\n')\n"
+            "    os.read(0, 1)\n"
+            "    os.write(1, b'child continued\\n')\n"
+            "else:\n"
+            "    signal.pause()\n"
+        )
+        with subprocess.Popen(
+            [sys.executable, "-c", wrapper], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True
+        ) as proc:
+            try:
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0], "child did not signal readiness")
+                self.assertEqual(proc.stdout.readline(), b"ready\n")
+                with mock.patch.object(pq, "STOP_GRACE_S", 0.2), mock.patch.object(os, "killpg", wraps=os.killpg) as killpg:
+                    self.assertEqual(pq._stop(proc), 124)
+                self.assertEqual(proc.returncode, -signal.SIGTERM)
+                with self.assertRaises(ChildProcessError):
+                    os.waitpid(proc.pid, os.WNOHANG)
+                killpg.assert_any_call(proc.pid, signal.SIGKILL)
+                # The wrapper and child share the pipe. EOF while the input
+                # is still open proves the blocked child lost its writer.
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0], "child still holds the pipe open")
+                self.assertEqual(proc.stdout.read(1), b"")
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
 
     def test_timeout_stops_the_process_group(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
