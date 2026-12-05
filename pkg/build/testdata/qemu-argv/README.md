@@ -1,0 +1,34 @@
+# Golden QEMU argv for the Ubuntu QEMU template
+
+Fixtures for `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl`, captured
+from the template at commit `c3c72fc`, before any VM performance switch
+existed. With every `perf_*` variable at its default the template must still
+produce exactly these bytes. Never regenerate them from a newer template to
+make a test pass.
+
+`cases.json` holds the matrix (amd64/arm64 x KVM or HVF/TCG x server/desktop,
+for `host_os=linux` and `host_os=darwin`) and the fixed placeholder inputs.
+TCG cases use a foreign `host_arch`.
+
+| Directory | Layer | Content |
+|-----------|-------|---------|
+| `inputs/` | 1, offline | `packer console` output: `qemuargs`, every `source "qemu"` attribute the plugin turns into argv (plugin defaults where the template sets none), and the QCOW2 export commands. |
+| `plugin/` | 2, plugin | Complete argv the QEMU plugin v1.1.8 passes to `qemu-system-*`, recorded by `qemu-shim.py`, with scratch paths removed, the SSH port and Packer temp names replaced by placeholders and options sorted (repeated options keep their order). |
+
+## Regenerating from `c3c72fc`
+
+```bash
+tmp=$(mktemp -d)
+git archive c3c72fc build/packer/linux/ubuntu | tar -x -C "$tmp"
+python3 pkg/build/testdata/qemu-argv/capture.py inputs --root "$tmp" --expression legacy
+python3 pkg/build/testdata/qemu-argv/capture.py plugin --root "$tmp" --install
+rm -rf "$tmp"
+```
+
+`--install` downloads the pinned QEMU plugin into a temporary directory;
+`--plugin-dir DIR` uses an existing plugin directory instead. Layer 2 never
+starts QEMU: a fake `qemu-system-*` records its argv and blocks until the
+helper stops Packer. Real `qemu-img` creates a sparse scratch disk inside a
+temporary directory that is removed afterwards.
+
+Add `--check` to compare instead of writing.
