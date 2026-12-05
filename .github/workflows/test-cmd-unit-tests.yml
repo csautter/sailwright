@@ -107,7 +107,20 @@ jobs:
       - name: Run guest security package tests
         run: go test ./pkg/credentials/... ./pkg/security/...
 
+      # The offline golden QEMU argv and perf switch tests in pkg/build evaluate
+      # the Ubuntu QEMU template with `packer console` (no plugin, no network).
+      # Windows keeps skipping them: the fixtures were captured and verified
+      # with Unix paths only.
+      - name: Set up Packer
+        if: runner.os != 'Windows'
+        uses: hashicorp/setup-packer@v3
+        with:
+          version: 1.16.3
+
       - name: Run build package tests
+        env:
+          # Fail instead of skipping the packer console tests when packer is missing.
+          SAILWRIGHT_REQUIRE_PACKER: ${{ runner.os != 'Windows' && '1' || '' }}
         run: go test ${{ runner.os == 'Linux' && '-race' || '' }} ./pkg/build/...
 
       - name: Run Unix release kit helper tests

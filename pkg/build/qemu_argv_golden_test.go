@@ -63,12 +63,19 @@ func (c qemuArgvCases) find(t *testing.T, name string) qemuArgvCase {
 	return qemuArgvCase{}
 }
 
+// requirePackerEnv makes a missing packer a failure instead of a skip; the unit
+// test CI job sets it where it installs Packer.
+const requirePackerEnv = "SAILWRIGHT_REQUIRE_PACKER"
+
 func requirePacker(t *testing.T) string {
 	t.Helper()
 
 	packer, err := exec.LookPath("packer")
 	if err != nil {
-		t.Skip("packer is not on PATH; the golden QEMU argv tests evaluate the template with `packer console`")
+		if os.Getenv(requirePackerEnv) == "1" {
+			t.Fatalf("packer is not on PATH and %s=1 requires it: the golden QEMU argv tests evaluate the template with `packer console`", requirePackerEnv)
+		}
+		t.Skip("packer is not on PATH; the golden QEMU argv tests evaluate the template with `packer console` (set " + requirePackerEnv + "=1 to fail instead)")
 	}
 	return packer
 }
