@@ -10,7 +10,13 @@ validates them against strict patterns instead.
 A dotted quad such as ``1.2.3.4`` is redacted as an IPv4 address unless its
 context marks it as a version: a ``v``/``V`` prefix, a preceding ``version``
 or ``ver`` word (optionally followed by ``=``, ``:`` or spaces), or a
-pre-release/build suffix such as ``-rc1``, ``+build`` or ``~beta``.
+pre-release/build suffix: ``-rc1``, ``-alpha``, ``-beta2``, ``-pre``,
+``-dev``, ``-snapshot``, ``-build3``, ``-<digits>``, ``+anything`` or
+``~anything``. ``10.0.0.5-eth0`` is redacted.
+
+Sanitizing is idempotent: a name never matches inside a placeholder, so a
+user called ``user`` or a host called ``host`` leaves ``<user>`` and
+``<host>`` intact, and ``text(text(x)) == text(x)``.
 """
 
 from __future__ import annotations
@@ -41,9 +47,12 @@ _WINDOWS_TAIL = r"(?: " + _WORD_CHARS + r"+[\\/]" + _PATH_CHARS + r"*)*"
 _IPV6_CANDIDATE = re.compile(r"(?<![\w.])(?=[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*:)[0-9A-Fa-f:.]+(?:%[\w.-]+)?")
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d)(?!\.\d)")
 _VERSION_PREFIX = re.compile(r"(?:(?<![A-Za-z0-9])[vV]|(?<![A-Za-z0-9])(?:version|ver)(?:\s*[=:]\s*|\s+))$", re.IGNORECASE)
-_VERSION_SUFFIX = re.compile(r"[-+~](?!\d+\.\d)[A-Za-z0-9]")
+_VERSION_SUFFIX = re.compile(
+    r"(?:-(?:rc|alpha|beta|pre|dev|snapshot|build)\d*(?![A-Za-z])|-\d+(?![\d.])|[+~](?!\d+\.\d)[A-Za-z0-9])",
+    re.IGNORECASE,
+)
 _MAC = re.compile(r"(?<![0-9A-Fa-f:-])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:-])")
-_FILE_URL = re.compile(r"(?i)\bfile://" + _PATH_CHARS + "*")
+_FILE_URL = re.compile(r"(?i)\bfile://" + _PATH_CHARS + "+")
 _WINDOWS_PATH = re.compile(r"(?<![\w])[A-Za-z]:[\\/]" + _PATH_CHARS + "*" + _WINDOWS_TAIL)
 _UNC_PATH = re.compile(r"(?<![\w\\])\\\\[^\s\\]+\\" + _PATH_CHARS + "*" + _WINDOWS_TAIL)
 _TILDE_PATH = re.compile(r"(?<![\w/])~[\w.-]*/" + _PATH_CHARS + "*" + _POSIX_TAIL)
@@ -62,7 +71,8 @@ def _word_pattern(words: Iterable[str]) -> re.Pattern[str] | None:
     if not unique:
         return None
     alternation = "|".join(re.escape(w) for w in unique)
-    return re.compile(rf"(?<![A-Za-z0-9])(?:{alternation})(?![A-Za-z0-9])", re.IGNORECASE)
+    # Never inside a placeholder: a user named "user" must not turn "<user>" into "<<user>>".
+    return re.compile(rf"(?<![A-Za-z0-9<])(?:{alternation})(?![A-Za-z0-9>])", re.IGNORECASE)
 
 
 def _replace_ipv6(match: re.Match[str]) -> str:
@@ -163,7 +173,8 @@ class Sanitizer:
             home_dirs=[*local_home_dirs(), *extra_home_dirs],
         )
 
-    def text(self, value: str) -> str:
+    def text(self, value: str, names: bool = True) -> str:
+        """Sanitize one string. ``names=False`` skips host/user name replacement only."""
         if self._homes is not None:
             value = self._homes.sub(HOME, value)
         value = _IPV6_CANDIDATE.sub(_replace_ipv6, value)
@@ -177,18 +188,18 @@ class Sanitizer:
         value = _COLON_PATH.sub(PATH, value)
         value = _POSIX_PATH.sub(PATH, value)
         value = _LOCAL_DOMAIN.sub(HOST, value)
-        if self._hosts is not None:
+        if names and self._hosts is not None:
             value = self._hosts.sub(HOST, value)
-        if self._users is not None:
+        if names and self._users is not None:
             value = self._users.sub(USER, value)
         return value
 
-    def sanitize(self, value: Any) -> Any:
+    def sanitize(self, value: Any, names: bool = True) -> Any:
         """Return a copy of ``value`` with every string (and dict key) sanitized."""
         if isinstance(value, str):
-            return self.text(value)
+            return self.text(value, names)
         if isinstance(value, dict):
-            return {self.text(str(k)): self.sanitize(v) for k, v in value.items()}
+            return {self.text(str(k), names): self.sanitize(v, names) for k, v in value.items()}
         if isinstance(value, (list, tuple)):
-            return [self.sanitize(v) for v in value]
+            return [self.sanitize(v, names) for v in value]
         return value

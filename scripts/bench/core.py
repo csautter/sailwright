@@ -231,15 +231,20 @@ def cleanup_run_dir(run_dir: Path, keep: Iterable[str]) -> list[str]:
 
     Symlinks are removed, never followed. A kept directory is kept whole.
     Returns the relative paths that were removed. A keep path that escapes the
-    run directory is ignored; everything else is still cleaned up, then
-    ``AdapterError`` names the rejected paths.
+    run directory (or lies on another drive) is ignored, and a kept path that
+    is a symlink is removed like any other file; everything else is still
+    cleaned up, then ``AdapterError`` names the rejected paths.
     """
     root = os.path.abspath(run_dir)
     keep_abs: set[str] = set()
     rejected: list[str] = []
     for rel in keep:
         candidate = os.path.normpath(os.path.join(root, rel))
-        if os.path.commonpath([root, candidate]) != root or candidate == root:
+        try:
+            inside = os.path.commonpath([root, candidate]) == root and candidate != root
+        except ValueError:  # another drive on Windows, or mixed absolute/relative
+            inside = False
+        if not inside or os.path.islink(candidate):
             rejected.append(str(rel))
             continue
         keep_abs.add(candidate)
@@ -263,7 +268,7 @@ def cleanup_run_dir(run_dir: Path, keep: Iterable[str]) -> list[str]:
     for name in sorted(os.listdir(root)):
         prune(os.path.join(root, name))
     if rejected:
-        raise AdapterError(f"keep paths escape the run directory and were ignored: {rejected!r}")
+        raise AdapterError(f"keep paths escape the run directory or are symlinks and were not kept: {rejected!r}")
     return removed
 
 
@@ -356,10 +361,13 @@ def sanitize_record(record: dict[str, Any], sanitizer: Sanitizer) -> dict[str, A
     Free text: subject ``os_version``/``edition``, host CPU model, OS and
     release, tool version values, switch values and check details. Ids,
     names, units and dict keys are identifiers: the schema validates them.
+    The subject descriptors come from the adapter, not from log content, so
+    they get path/address redaction but no host/user name replacement: a user
+    named ``ubuntu`` must not turn ``Ubuntu 24.04`` into ``<user> 24.04``.
     """
     out = dict(record)
     out["subject"] = {
-        k: sanitizer.sanitize(v) if k in SUBJECT_FREE_TEXT else v for k, v in record["subject"].items()
+        k: sanitizer.sanitize(v, names=False) if k in SUBJECT_FREE_TEXT else v for k, v in record["subject"].items()
     }
     host = dict(record["host"])
     for key in HOST_FREE_TEXT:
@@ -512,12 +520,12 @@ class Runner:
         checks: list[dict[str, Any]] = list(common["session_checks"])
         metrics: list[dict[str, Any]] = []
 
-        def guard(stage: str, fn: Callable[[], T], default: T) -> T:
+        def guard(stage: str, fn: Callable[[], T], default: T, source: str = "core") -> T:
             try:
                 return fn()
             except Exception as exc:  # noqa: BLE001 - recorded as a failed check
                 checks.append(
-                    {"name": f"adapter_error.{stage}", "passed": False, "detail": _exc_detail(exc), "source": "core"}
+                    {"name": f"adapter_error.{stage}", "passed": False, "detail": _exc_detail(exc), "source": source}
                 )
                 _append_log(log_path, f"bench core: adapter error in {stage}:\n{traceback.format_exc()}")
                 return default
@@ -547,7 +555,10 @@ class Runner:
             }
         )
 
-        log_metrics, log_checks = guard("parse", lambda: parsed_to_records(adapter.parse(_read_log(log_path))), ([], []))
+        # A parser crash is log-derived (source "log"): reparse with a fixed parser replaces it.
+        log_metrics, log_checks = guard(
+            "parse", lambda: parsed_to_records(adapter.parse(_read_log(log_path))), ([], []), source="log"
+        )
         metrics.extend(log_metrics)
         checks.extend(log_checks)
         run_checks, run_check_errors = guard(
@@ -803,7 +814,7 @@ def _reparse_line(line, lineno, session_dir, adapter_override, adapters, sanitiz
         adapters[name] = resolve_adapter(name)()
     adapter = adapters[name]
     log_path = session_dir / RUNS_DIR / record["run_id"] / record["raw_log"]
-    if not log_path.is_file():
+    if log_path.is_symlink() or not log_path.is_file():
         summary.notes.append(f"line {lineno}: raw log {record['raw_log']} missing, kept unchanged")
         return None
     try:

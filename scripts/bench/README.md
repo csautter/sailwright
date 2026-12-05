@@ -58,9 +58,9 @@ code or a failed check produces a result line with `validity.valid: false`.
 After the validity checks and the artifact size measurement, the run
 directory is cleaned up: only the raw log and the files the adapter lists in
 `keep_files()` remain (`--no-cleanup` keeps everything for debugging). A
-`keep_files()` entry that points outside the run directory is ignored and
-recorded as a failed `adapter_error.cleanup` check; the rest is still
-cleaned up.
+`keep_files()` entry that points outside the run directory (or to another
+drive) or that is a symlink is not kept and is recorded as a failed
+`adapter_error.cleanup` check; the rest is still cleaned up.
 
 The run finishes the whole matrix, prints a summary with the invalid run ids
 and exits with:
@@ -69,7 +69,7 @@ and exits with:
 |-----------|---------|
 | 0 | every run is valid |
 | 1 | the matrix completed, but at least one run is invalid |
-| 2 | usage or harness error (bad matrix, unknown adapter, ...) |
+| 2 | usage or harness error (bad matrix, unknown adapter, unwritable bench directory, adapter that fails to import or construct, ...); printed as `bench: error: ...` without a traceback |
 
 The core sets no time limit on a run: **adapters own their timeouts** and
 must stop a hanging tool themselves. Interrupting `run` (Ctrl-C) stops the
@@ -80,10 +80,12 @@ written stay valid.
 
 Rebuilds every line of a session from its stored raw log with the current
 parser (`--adapter` parses with another adapter, e.g. a newer parser).
-Metrics and checks with `source: "log"` are replaced; those with source
-`core` (harness measurements, exit code, adapter errors) and `run` (checks
-and artifact size taken before cleanup) are kept as recorded, and `validity`
-is recomputed. The previous file is kept as `results.jsonl.bak-<UTC stamp>`;
+Metrics and checks with `source: "log"` are replaced, including the
+`adapter_error.parse` check of a parser that crashed during the run, so a
+fixed parser heals such a run without rebuilding it. Those with source
+`core` (harness measurements, exit code, other adapter errors) and `run`
+(checks and artifact size taken before cleanup) are kept as recorded, and
+`validity` is recomputed. A raw log that is a symlink is not read. The previous file is kept as `results.jsonl.bak-<UTC stamp>`;
 lines that cannot be rebuilt (raw log missing, not JSON, schema mismatch) are
 copied unchanged and reported, so no line is lost.
 
@@ -161,10 +163,15 @@ A result line has two kinds of strings:
   `accelerator`, `variant.name`, switch names, tool names, subject `os`,
   `arch`, `builder` and `backend`, and metric, phase, check and unit names.
   A variant named like the local user (say `ubuntu`) stays `ubuntu`. Do not
-  put host or user names into identifiers.
+  put host or user names, paths or IP addresses into identifiers: they are
+  not screened (a variant named `10.0.0.5` stays `10.0.0.5`).
 - **Free text** passes through `sanitize.Sanitizer` before the line is
   written: check details, subject `os_version` and `edition`, the host CPU
-  model, OS and release, tool version strings and switch values.
+  model, OS and release, tool version strings and switch values. Subject
+  `os_version` and `edition` are descriptors the adapter sets, so they get
+  path, address and `*.local`-style name redaction but no local host or user
+  name replacement: with a user `ubuntu`, `Ubuntu 24.04` stays as it is.
+  Adapters must not put local host or user names there.
 
 The sanitizer turns home directories into `<home>` (as whole path components
 only), absolute POSIX, Windows, UNC, `~/` and `file://` paths into `<path>`
@@ -173,16 +180,26 @@ next word continues the path), IPv4/IPv6 addresses into `<ip>`, MAC
 addresses into `<mac>`, this machine's host names and `*.local`/`*.lan`/
 `*.internal`-style names into `<host>`, and user names into `<user>`. Names
 shorter than three characters are left alone; they stay protected only
-inside a home directory path.
+inside a home directory path. Name replacement is word based and case
+insensitive, so in other free text it also hits common words equal to a
+local name: with a user `root`, "root filesystem" in a check detail becomes
+"<user> filesystem". Sanitizing is idempotent: names never match inside a
+placeholder, so users or hosts named `user`, `host` or `home` leave
+`<user>`, `<host>` and `<home>` intact and `reparse` does not stack
+brackets.
 
 Four-part versions: a dotted quad such as `1.2.3.4` is kept only when its
 context marks it as a version: a `v`/`V` prefix (`v1.2.3.4`), a preceding
 `version` or `ver` word with optional `=`/`:` (`version 1.2.3.4`,
-`ver=1.2.3.4`), or a pre-release/build suffix (`1.2.3.4-rc1`, `+build5`,
-`~beta`). Any other dotted quad whose parts are all at most 255 is redacted
-as an address, for privacy: `swtpm 0.10.1.4` becomes `swtpm <ip>`. The
-limit cuts both ways: an address written as `version 10.0.0.5` is kept, and
-a bare four-part version is lost, so adapters should report versions with a
-`v` prefix or the tool's own `version` wording.
+`ver=1.2.3.4`), or a pre-release/build suffix: `-rc1`, `-alpha`, `-beta2`,
+`-pre`, `-dev`, `-snapshot`, `-build3`, `-<digits>`, `+anything` or
+`~anything` (`1.2.3.4-rc1`, `1.2.3.4+build5`). Other suffixes do not count:
+`10.0.0.5-eth0` becomes `<ip>-eth0`. Any other dotted quad whose parts are
+all at most 255 is redacted as an address, for privacy: `swtpm 0.10.1.4`
+becomes `swtpm <ip>`. The limit cuts both ways: an address written as
+`version 10.0.0.5` or with a release-like suffix (`10.0.0.5-rc`,
+`10.0.0.5-1`) is kept, and a bare four-part version is lost, so adapters
+should report versions with a `v` prefix or the tool's own `version`
+wording.
 
 Raw logs and `session.json` stay local and are not sanitized.

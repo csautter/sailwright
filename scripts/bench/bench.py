@@ -11,7 +11,9 @@ Usage (from the repository root):
 Exit codes: 0 when every run is valid (and for successful ``reparse`` and
 ``plot``); 1 when ``run`` completed the whole matrix but at least one run is
 invalid (the summary lists the failed run ids); 2 for usage and harness
-errors.
+errors, including unexpected ones (file system errors, an adapter that fails
+to import or construct), reported as ``bench: error: ...`` without a
+traceback.
 """
 
 from __future__ import annotations
@@ -107,6 +109,9 @@ def main(argv: list[str] | None = None) -> int:
         return handler(args, bench_dir)
     except (BenchError, AdapterError, ValueError) as exc:
         print(f"bench: error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - OSError, broken adapter import or constructor: harness error, never 1
+        print(f"bench: error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
 
 

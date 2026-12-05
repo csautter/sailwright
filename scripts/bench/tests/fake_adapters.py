@@ -37,9 +37,11 @@ class FakeBuildAdapter(Adapter):
     ``fake-metric <name> <value> <unit>``, ``fake-check <name> ok|bad <detail>``.
 
     Switch ``behaviour``: ok (default), exit3, raise, check_fail, bad_switch, bad_return,
-    bad_names (the log yields a metric and a check whose names break the schema).
+    bad_names (the log yields a metric and a check whose names break the schema),
+    parse_crash (the log holds a line this parser crashes on; the v2 parser handles it).
     Switch ``keep``: list of run-dir files to keep besides the raw log.
-    Switch ``os``: subject OS (default ``fakeos``).
+    Switch ``os``: subject OS (default ``fakeos``); ``os_version`` and ``edition``
+    set the subject descriptors (default ``1.0`` and ``server``).
     """
 
     name = "fake_build"
@@ -62,6 +64,8 @@ class FakeBuildAdapter(Adapter):
             log.write("fake-metric cache_hits 3 count\n")
             if behaviour == "bad_names":
                 log.write("fake-badmetric\nfake-badcheck\n")
+            if behaviour == "parse_crash":
+                log.write("fake-unparsable\n")
             if behaviour == "check_fail":
                 log.write("fake-check marker bad marker file missing\n")
             else:
@@ -78,6 +82,8 @@ class FakeBuildAdapter(Adapter):
     def parse(self, log_text: str) -> ParsedLog:
         parsed = ParsedLog()
         for line in log_text.splitlines():
+            if line == "fake-unparsable":
+                raise ValueError("simulated parser crash")
             parts = line.split(" ", 3)
             if parts[0] == "fake-phase" and len(parts) >= 3:
                 parsed.phases.append(Phase(parts[1], float(parts[2])))
@@ -103,7 +109,11 @@ class FakeBuildAdapter(Adapter):
 
     def subject(self, switches: Mapping[str, Any]) -> Subject:
         return Subject(
-            os=str(switches.get("os", "fakeos")), os_version="1.0", edition="server", arch="amd64", builder="fake-builder"
+            os=str(switches.get("os", "fakeos")),
+            os_version=str(switches.get("os_version", "1.0")),
+            edition=str(switches.get("edition", "server")),
+            arch="amd64",
+            builder="fake-builder",
         )
 
     def accelerator(self, switches: Mapping[str, Any]) -> str:
@@ -123,7 +133,8 @@ class FakeBuildV2Adapter(FakeBuildAdapter):
     name = "fake_build_v2"
 
     def parse(self, log_text: str) -> ParsedLog:
-        parsed = super().parse(log_text)
+        # The fixed parser skips the line the old one crashes on.
+        parsed = super().parse("\n".join(l for l in log_text.splitlines() if l != "fake-unparsable"))
         total = sum(p.duration_s for p in parsed.phases)
         parsed.metrics.append(Metric("phases_total", total, "s"))
         return parsed
@@ -145,7 +156,10 @@ class LeakyFakeAdapter(FakeBuildAdapter):
         return code
 
     def subject(self, switches: Mapping[str, Any]) -> Subject:
-        return Subject(os="fakeos", arch="amd64", edition=f"built-on-{PLANTED_HOST}", builder="fake-builder")
+        # Subject descriptors get path and address redaction, not name replacement.
+        return Subject(
+            os="fakeos", arch="amd64", edition=f"built in {PLANTED_HOME}/x via {PLANTED_IPV4}", builder="fake-builder"
+        )
 
     def tool_versions(self) -> Mapping[str, str]:
         return {

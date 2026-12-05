@@ -267,6 +267,28 @@ class EndToEndTest(TempDirTest):
         self.assertEqual([p.name for p in run_dir.iterdir()], ["raw.log"])
         self.assertTrue(outside.is_file())
 
+    def test_cleanup_drops_kept_symlinks_and_unusable_keep_entries(self) -> None:
+        run_dir = self.tmp / "run"
+        run_dir.mkdir()
+        outside = self.tmp / "outside.log"
+        outside.write_text("not ours")
+        (run_dir / "raw.log").symlink_to(outside)
+        (run_dir / "manifest.json").write_text("{}")
+        real_commonpath = os.path.commonpath
+
+        def commonpath(paths):
+            if any(p.endswith("other-drive") for p in paths):
+                raise ValueError("Paths don't have the same drive")
+            return real_commonpath(paths)
+
+        with mock.patch("scripts.bench.core.os.path.commonpath", side_effect=commonpath):
+            with self.assertRaises(AdapterError) as caught:
+                cleanup_run_dir(run_dir, ["raw.log", "manifest.json", "other-drive"])
+        self.assertIn("raw.log", str(caught.exception))
+        self.assertIn("other-drive", str(caught.exception))
+        self.assertEqual([p.name for p in run_dir.iterdir()], ["manifest.json"])
+        self.assertTrue(outside.is_file())
+
     def test_escaping_keep_entry_does_not_block_cleanup_in_a_run(self) -> None:
         summary, lines = self.run_matrix(FakeBuildAdapter, [Variant("a", {"keep": ["../x", "manifest.json"]})], reps=1)
         run_dir = summary.session_dir / "runs" / lines[0]["run_id"]
@@ -296,6 +318,19 @@ class EndToEndTest(TempDirTest):
         # Free text is still sanitized.
         ubuntu_x = next(l for l in lines if l["variant"]["name"] == "ubuntu_x")
         self.assertEqual(ubuntu_x["variant"]["switches"], {"note": "<user>"})
+
+    def test_subject_descriptors_keep_words_equal_to_user_or_host_names(self) -> None:
+        sanitizer = Sanitizer(hostnames=["ubuntu"], usernames=["ubuntu", "root"], home_dirs=["/root"])
+        runner = Runner(FakeBuildAdapter, self.tmp, sanitizer=sanitizer, host=FAKE_HOST, environment="host", commit=COMMIT)
+        switches = {"os_version": "Ubuntu 24.04.1 LTS", "edition": "root server at /root/x on 10.0.0.5"}
+        summary = runner.run(Matrix(variants=(Variant("a", switches),)), reps=1, seed=1)
+        line = read_lines(summary.results_path)[0]
+        self.assertEqual(validate_result(line), [])
+        self.assertEqual(line["subject"]["os_version"], "Ubuntu 24.04.1 LTS")
+        # Path and address redaction still apply; only name replacement is skipped.
+        self.assertEqual(line["subject"]["edition"], "root server at <home>/x on <ip>")
+        # Other free text still gets name replacement.
+        self.assertEqual(line["variant"]["switches"]["os_version"], "<host> 24.04.1 LTS")
 
     def test_bad_names_cost_one_record_not_the_run(self) -> None:
         _, lines = self.run_matrix(FakeBuildAdapter, [Variant("bad", {"behaviour": "bad_names"})], reps=1)
@@ -360,7 +395,7 @@ class EndToEndTest(TempDirTest):
         line = lines[0]
         self.assertEqual(validate_result(line), [])
         self.assertIn("<ip>", text)
-        self.assertIn("<host>", line["subject"]["edition"])
+        self.assertEqual(line["subject"]["edition"], "built in <home>/x via <ip>")
         self.assertIn("<home>", line["variant"]["switches"]["dir"])
         upload = next(c for c in line["validity"]["checks"] if c["name"] == "upload")
         self.assertNotIn(fake_adapters.PLANTED_IPV6, upload["detail"])
@@ -411,6 +446,57 @@ class ReparseTest(TempDirTest):
             result = reparse_session(summary.session_dir, sanitizer=Sanitizer.for_local_host())
         self.assertEqual(seen, [True])
         self.assertEqual(result.backup_path.read_text(encoding="utf-8"), before)
+
+    def test_reparse_heals_a_parser_crash(self) -> None:
+        summary = make_runner(FakeBuildAdapter, self.tmp).run(
+            Matrix(variants=(Variant("a", {"behaviour": "parse_crash"}),)), reps=1, seed=1
+        )
+        (before,) = read_lines(summary.results_path)
+        self.assertFalse(before["validity"]["valid"])
+        self.assertEqual(before["validity"]["failed_checks"], ["adapter_error.parse"])
+        crash = next(c for c in before["validity"]["checks"] if c["name"] == "adapter_error.parse")
+        self.assertEqual(crash["source"], "log")
+        self.assertNotIn("phase_duration", {m["name"] for m in before["metrics"]})
+
+        result = reparse_session(summary.session_dir, adapter_override="fake_build_v2", sanitizer=Sanitizer.for_local_host())
+        self.assertEqual((result.rebuilt, result.kept), (1, 0))
+        (after,) = read_lines(summary.results_path)
+        self.assertEqual(validate_result(after), [])
+        self.assertTrue(after["validity"]["valid"], after["validity"])
+        self.assertNotIn("adapter_error.parse", {c["name"] for c in after["validity"]["checks"]})
+        log_metrics = {m["name"] for m in after["metrics"] if m["source"] == "log"}
+        self.assertLessEqual({"phase_duration", "cache_hits", "phases_total"}, log_metrics)
+
+    def test_reparse_is_idempotent_with_placeholder_word_names(self) -> None:
+        sanitizer = Sanitizer(hostnames=["host"], usernames=["user", "home"], home_dirs=["/home/user"])
+        runner = Runner(FakeBuildAdapter, self.tmp, sanitizer=sanitizer, host=FAKE_HOST, environment="host", commit=COMMIT)
+        switches = {"note": "user home on host in /home/user/x", "behaviour": "check_fail"}
+        summary = runner.run(Matrix(variants=(Variant("a", switches),)), reps=1, seed=1)
+        (before,) = read_lines(summary.results_path)
+        self.assertEqual(before["variant"]["switches"]["note"], "<user> <user> on <host> in <home>/x")
+        reparse_session(summary.session_dir, sanitizer=sanitizer)
+        (first,) = read_lines(summary.results_path)
+        reparse_session(summary.session_dir, sanitizer=sanitizer)
+        (second,) = read_lines(summary.results_path)
+        first.pop("reparsed_at")
+        second.pop("reparsed_at")
+        self.assertEqual(first, second)
+        self.assertEqual(second["variant"], before["variant"])
+        self.assertEqual(second["host"], before["host"])
+        self.assertEqual(second["subject"], before["subject"])
+        key = lambda c: c["name"]  # noqa: E731
+        self.assertEqual(sorted(second["validity"]["checks"], key=key), sorted(before["validity"]["checks"], key=key))
+
+    def test_reparse_ignores_a_symlinked_raw_log(self) -> None:
+        summary = make_runner(FakeBuildAdapter, self.tmp).run(Matrix(variants=(Variant("a", {}),)), reps=1, seed=1)
+        (line,) = read_lines(summary.results_path)
+        log_path = summary.session_dir / "runs" / line["run_id"] / line["raw_log"]
+        target = self.tmp / "elsewhere.log"
+        target.write_text(log_path.read_text(encoding="utf-8"))
+        log_path.unlink()
+        log_path.symlink_to(target)
+        result = reparse_session(summary.session_dir, sanitizer=Sanitizer.for_local_host())
+        self.assertEqual((result.rebuilt, result.kept), (0, 1))
 
     def test_reparse_with_recorded_adapter_is_idempotent(self) -> None:
         summary = make_runner(FakeRuntimeAdapter, self.tmp).run(Matrix(variants=(Variant("a", {}),)), reps=2, seed=1)
@@ -503,6 +589,22 @@ class CliTest(TempDirTest):
         code, out = self.call("plot", "--session", str(lone))
         self.assertEqual(code, 0, out)
         self.assertIn("a: 2/2 valid runs", out)
+
+    def test_unexpected_harness_errors_exit_2_without_traceback(self) -> None:
+        matrix = self.tmp / "matrix.json"
+        matrix.write_text(json.dumps({"adapter": "fake_build", "variants": [{"name": "a"}]}))
+        blocker = self.tmp / "a-file"
+        blocker.write_text("not a directory")
+        code, out = self.call("--bench-dir", str(blocker / "sub"), "run", "--matrix", str(matrix), "--reps", "1")
+        self.assertEqual(code, 2, out)
+        self.assertIn("bench: error: ", out)
+        self.assertNotIn("Traceback", out)
+
+        with mock.patch.object(FakeBuildAdapter, "__init__", side_effect=RuntimeError("constructor broke")):
+            code, out = self.call("--bench-dir", str(self.tmp / "o"), "run", "--matrix", str(matrix), "--reps", "1")
+        self.assertEqual(code, 2, out)
+        self.assertIn("bench: error: RuntimeError: constructor broke", out)
+        self.assertNotIn("Traceback", out)
 
     def test_adapter_flag_overrides_matrix_and_errors_exit_2(self) -> None:
         matrix = self.tmp / "matrix.json"

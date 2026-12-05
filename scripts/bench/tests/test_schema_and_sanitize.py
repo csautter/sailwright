@@ -136,6 +136,47 @@ class SanitizerTest(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(self.s.text(raw), expected)
 
+    def test_version_suffix_must_look_like_a_release_tag(self) -> None:
+        for text in ("1.2.3.4-beta", "1.2.3.4-alpha2", "1.2.3.4-dev", "10.0.22631.1-1", "1.2.3.4+anything", "1.2.3.4~x"):
+            with self.subTest(text=text):
+                self.assertEqual(self.s.text(text), text)
+        cases = {"10.0.0.5-eth0": "<ip>-eth0", "10.0.0.5-devel": "<ip>-devel", "10.0.0.5-br0 up": "<ip>-br0 up"}
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(self.s.text(raw), expected)
+
+    def test_names_equal_to_placeholder_words_are_stable(self) -> None:
+        s = Sanitizer(hostnames=["host", "path"], usernames=["user", "home", "jdoe"], home_dirs=["/home/user"])
+        cases = {
+            "run by user jdoe": "run by <user> <user>",
+            "built on host": "built on <host>",
+            "<home>/x": "<home>/x",
+            "cache in /home/user/.cache": "cache in <home>/.cache",
+            "file:///var/x and path": "file://<path> and <host>",
+            "at 10.0.0.5 mac 52:54:00:12:34:56": "at <ip> mac <mac>",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                once = s.text(raw)
+                self.assertEqual(once, expected)
+                self.assertEqual(s.text(once), once)
+
+    def test_sanitizing_twice_changes_nothing(self) -> None:
+        s = Sanitizer(hostnames=["host", PLANTED_HOST], usernames=["user", "home", PLANTED_USER], home_dirs=[PLANTED_HOME])
+        for raw in (
+            "user exampleuser@bench-host-example in /home/exampleuser/x", "file:///var/lib/x", "-I/usr/include",
+            "C:\\Users\\Some User\\AppData", "listen [2001:db8::1]:22", "10.0.0.5-eth0", "v1.2.3.4-rc1", "nas.local",
+        ):
+            with self.subTest(raw=raw):
+                once = s.text(raw)
+                self.assertEqual(s.text(once), once)
+
+    def test_names_false_skips_only_name_replacement(self) -> None:
+        s = Sanitizer(hostnames=["ubuntu"], usernames=["ubuntu", "root"], home_dirs=["/root"])
+        self.assertEqual(s.text("Ubuntu 24.04.1 LTS"), "<host> 24.04.1 LTS")
+        self.assertEqual(s.text("Ubuntu 24.04.1 LTS", names=False), "Ubuntu 24.04.1 LTS")
+        self.assertEqual(s.text("root at /root/x via 10.0.0.5", names=False), "root at <home>/x via <ip>")
+
     def test_paths_after_flags_colons_and_file_urls(self) -> None:
         cases = {
             "cc -I/usr/include x.c": "cc -I<path> x.c",
