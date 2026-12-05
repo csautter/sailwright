@@ -153,11 +153,12 @@ Prerequisites, checked once before a measurement:
   version:
   `packer init build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl`.
 
-Keep run directories in the checkout (ignored by git) and check the exact
-commands first:
+The devcontainer sets `SAILWRIGHT_BENCH_DIR` to the dedicated benchmark
+volume. It keeps benchmark disk I/O off the container's overlay filesystem.
+Check the commands first with the configured output root.
+[Shared caches and benchmark data](../../../.devcontainer/README.md#shared-caches-and-benchmark-data)
 
 ```bash
-export SAILWRIGHT_BENCH_DIR=.bench
 python3 -m scripts.bench.bench run \
   --matrix docs/benchmarks/qemu-linux-build/matrix-baseline.json --reps 1 --dry-run
 ```
@@ -169,12 +170,19 @@ desktop with KVM and arm64 server with TCG, every `perf_*` switch at its
 default, once each (n = 1):
 
 ```bash
-SAILWRIGHT_BENCH_DIR=.bench python3 -m scripts.bench.bench run \
+python3 -m scripts.bench.bench run \
   --matrix docs/benchmarks/qemu-linux-build/matrix-baseline.json --reps 1
 ```
 
 Exit code 0 means every run is valid, 1 that at least one is invalid (the
 output lists them), 2 a usage or harness error.
+
+### Checkout-local runs
+
+For checkout-local runs, pass `--bench-dir .bench` before `run` or set
+`SAILWRIGHT_BENCH_DIR=.bench`. The checkout's `.bench` directory is ignored
+by git. Use the devcontainer volume for results collected with the baseline
+method above.
 
 ### Publishing and regenerating the graphs
 
