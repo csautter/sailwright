@@ -29,20 +29,27 @@ func TestUbuntuQemuSourceBlockGuardRejectsArgvBypasses(t *testing.T) {
 	}
 	anchor := "  vnc_password     = \"packer\"\n"
 	sources := "  sources = [\"source.qemu.ubuntu\"]\n"
+	qemuargs := "  qemuargs         = local.qemu_args[var.arch]\n"
 	for _, tc := range []struct {
 		name, mutated, want string
 	}{
 		// Round 1.
 		{"communicator literal", mutateUbuntuQemuTemplate(t, template,
-			"communicator = local.qemu_argv_templating.communicator", `communicator = "none"`), "communicator"},
-		{"deeper indented attribute", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"      machine_type = \"pc\"\n"), "machine_type"},
-		{"tab indented attribute", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"\tskip_nat_mapping = true\n"), "skip_nat_mapping"},
-		{"unindented attribute", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"net_bridge = \"br0\"\n"), "net_bridge"},
+			"communicator = local.qemu_argv_templating.communicator", `communicator = "none"`), "attribute communicator must keep its evaluated local"},
+		{"deeper indented attribute", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"      machine_type = \"pc\"\n"), "not on the allow-list: machine_type"},
+		{"tab indented attribute", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"\tskip_nat_mapping = true\n"), "not on the allow-list: skip_nat_mapping"},
+		{"unindented attribute", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"net_bridge = \"br0\"\n"), "not on the allow-list: net_bridge"},
 		{"multi-line attribute", mutateUbuntuQemuTemplate(t, template, anchor,
-			anchor+"    ssh_host_port_min = (\n      2222\n    )\n"), "ssh_host_port_min"},
-		{"nested block", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"  extra {\n    x = 1\n  }\n"), "extra {"},
+			anchor+"    ssh_host_port_min = (\n      2222\n    )\n"), "not on the allow-list: ssh_host_port_min"},
+		{"nested block", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"  extra {\n    x = 1\n  }\n"), "unexpected nested block extra"},
 		{"source attribute literal", mutateUbuntuQemuTemplate(t, template,
-			"net_device         = local.qemu_source.net_device", `net_device = "virtio-net"`), "net_device"},
+			"net_device         = local.qemu_source.net_device", `net_device = "virtio-net"`), "expected net_device = local.qemu_source.net_device"},
+		{"source attribute from another local", mutateUbuntuQemuTemplate(t, template,
+			"net_device         = local.qemu_source.net_device", `net_device = local.qemu_source.display`), "expected net_device = local.qemu_source.net_device"},
+		{"source attribute in parentheses", mutateUbuntuQemuTemplate(t, template,
+			"net_device         = local.qemu_source.net_device", `net_device = (local.qemu_source.net_device)`), "expected net_device = local.qemu_source.net_device"},
+		{"qemuargs for another architecture", mutateUbuntuQemuTemplate(t, template, qemuargs,
+			"  qemuargs = local.qemu_args[\"amd64\"]\n"), "attribute qemuargs must keep its evaluated local"},
 		// Round 2: a build-level source block adds fields to the bound source.
 		{"build-level source block", mutateUbuntuQemuTemplate(t, template, sources,
 			"  source \"source.qemu.ubuntu\" {\n    vga = \"qxl\"\n  }\n"), "exactly one source block"},
@@ -50,16 +57,38 @@ func TestUbuntuQemuSourceBlockGuardRejectsArgvBypasses(t *testing.T) {
 			sources+"source \"source.qemu.ubuntu\" {\n        vga = \"qxl\"\n}\n"), "exactly one source block"},
 		{"single-line build-level source block", mutateUbuntuQemuTemplate(t, template, sources,
 			sources+"\t\tsource \"source.qemu.ubuntu\" { vga = \"qxl\" }\n"), "exactly one source block"},
+		{"dynamic build-level source block", mutateUbuntuQemuTemplate(t, template, sources,
+			sources+"  dynamic \"source\" {\n    for_each = [1]\n    content {\n      vga = \"qxl\"\n    }\n  }\n"), "exactly one source block"},
+		{"source block nested in a provisioner", mutateUbuntuQemuTemplate(t, template, "    pause_before = \"5s\"\n",
+			"    pause_before = \"5s\"\n    source \"source.qemu.ubuntu\" {\n      vga = \"qxl\"\n    }\n"), "exactly one source block"},
 		{"second source", mutateUbuntuQemuTemplate(t, template, "\nbuild {\n",
 			"\nsource \"qemu\" \"other\" {\n  vga = \"qxl\"\n}\n\nbuild {\n"), "exactly one source block"},
 		{"extra sources entry", mutateUbuntuQemuTemplate(t, template, sources,
-			"  sources = [\"source.qemu.ubuntu\", \"source.qemu.other\"]\n"), "build block"},
-		{"second build block", template + "\nbuild {\n  name = \"other\"\n}\n", "build block"},
-		// Unknown top-level attributes fail by name, whatever their value.
+			"  sources = [\"source.qemu.ubuntu\", \"source.qemu.other\"]\n"), "sources = [\"source.qemu.ubuntu\"] exactly"},
+		{"sources from an expression", mutateUbuntuQemuTemplate(t, template, sources,
+			"  sources = [\"source.qemu.${\"ubuntu\"}\"]\n"), "sources = [\"source.qemu.ubuntu\"] exactly"},
+		{"second sources declaration", mutateUbuntuQemuTemplate(t, template, "    pause_before = \"5s\"\n",
+			"    pause_before = \"5s\"\n    sources      = [\"source.qemu.ubuntu\"]\n"), "exactly one sources declaration, found 2"},
+		{"second build block", template + "\nbuild {\n  name = \"other\"\n}\n", "exactly one top-level build block, found 2"},
+		{"build block name", mutateUbuntuQemuTemplate(t, template, sources, sources+"  name = \"other\"\n"), "build block attribute name"},
+		{"build-level hcp registry block", mutateUbuntuQemuTemplate(t, template, sources, sources+"  hcp_packer_registry {\n  }\n"), "build block child hcp_packer_registry"},
+		{"export post-processor", mutateUbuntuQemuTemplate(t, template, "    inline = local.qcow2_export_commands\n",
+			"    inline = [\"true\"]\n"), "export post-processor"},
+		{"unknown top-level block", template + "\ndata \"null\" \"x\" {\n}\n", "top-level block data"},
+		// Unknown attributes fail by name, whatever their value.
 		{"unknown attribute", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"  vga = \"qxl\"\n"), "not on the allow-list: vga"},
 		{"unknown attribute from qemu_source", mutateUbuntuQemuTemplate(t, template, anchor,
 			anchor+"  machine_type = local.qemu_source.machine_type\n"), "not on the allow-list: machine_type"},
 		{"missing attribute", mutateUbuntuQemuTemplate(t, template, "  headless           = local.qemu_source.headless\n", ""), "to set headless"},
+		{"attribute set twice", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"  vnc_password = \"other\"\n"), "failed to parse"},
+		{"unparsable template", template + "\nbuild {\n", "failed to parse"},
+		// Round 3: comments hide blocks and attributes from a text scan.
+		{"comment in build-level source label", mutateUbuntuQemuTemplate(t, template, sources,
+			sources+"\n  source /* additional display build */ \"source.qemu.ubuntu\" {\n    name = \"qxl\"\n    vga  = \"qxl\"\n  }\n"), "exactly one source block"},
+		{"closing brace in a block comment", mutateUbuntuQemuTemplate(t,
+			mutateUbuntuQemuTemplate(t, template, "  shutdown_command = ", qemuargs+"  shutdown_command = "),
+			"now'\"\n"+qemuargs+"}\n", "now'\" /* Display settings\n}\n*/\n  vga = \"qxl\"\n}\n"), "not on the allow-list: vga"},
+		{"attribute after a line comment brace", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"  # }\n  vga = \"qxl\"\n"), "not on the allow-list: vga"},
 	} {
 		problems := strings.Join(qemuTemplateShapeProblems(tc.mutated), "\n")
 		if !strings.Contains(problems, tc.want) {

@@ -195,7 +195,7 @@ func TestUbuntuQemuTemplateInputsMatchGolden(t *testing.T) {
 
 // The golden test evaluates local.qemu_source, local.qemu_args,
 // local.qemu_argv_templating and local.qcow2_export_commands; this check makes
-// sure the plugin receives exactly those values.
+// sure the plugin receives exactly those values (see qemu_template_guard_test.go).
 func TestUbuntuQemuSourceBlockUsesEvaluatedLocals(t *testing.T) {
 	t.Parallel()
 
@@ -216,124 +216,6 @@ func TestUbuntuQemuSourceBlockUsesEvaluatedLocals(t *testing.T) {
 	if !reflect.DeepEqual(allowed, goldenNames) {
 		t.Errorf("the qemu source argv allow-list %v differs from the golden source attributes %v", allowed, goldenNames)
 	}
-
-	postProcessor, ok := textBetween(template, "post-processor \"shell-local\" {\n", "\n  }")
-	if !ok || strings.TrimSpace(postProcessor) != "inline = local.qcow2_export_commands" {
-		t.Errorf("expected the export post-processor to run local.qcow2_export_commands, got %q", postProcessor)
-	}
-}
-
-// Allow-list of the attributes of the top-level qemu source block. Adding an
-// attribute to the template fails TestUbuntuQemuSourceBlockUsesEvaluatedLocals
-// until it is added here and, if it reaches the QEMU argv, to the offline
-// contract (local.qemu_source and the golden inputs) deliberately.
-var (
-	// Attributes the plugin turns into QEMU argv: each takes its value from
-	// local.qemu_source.<name>, which the golden inputs record.
-	qemuSourceArgvAttributes = []string{
-		"qemu_binary", "vm_name", "headless", "output_directory", "qmp_socket_path",
-		"iso_url", "iso_checksum", "memory", "cpu_model", "disk_size", "disk_interface",
-		"disk_cache", "disk_discard", "disk_detect_zeroes", "format", "display", "net_device",
-		"efi_boot", "efi_firmware_code", "efi_firmware_vars", "efi_drop_efivars",
-		"cd_label", "cd_files", "vnc_bind_address", "vnc_port_min", "vnc_port_max", "vnc_use_password",
-	}
-	// Argv attributes taken from other evaluated locals, with their only allowed value.
-	qemuSourceEvaluatedAttributes = map[string]string{
-		"qemuargs":     "local.qemu_args[var.arch]",
-		"communicator": "local.qemu_argv_templating.communicator",
-	}
-	// Attributes that never reach the QEMU argv; any single-line value.
-	qemuSourceOtherAttributes = []string{
-		"vnc_password", "ssh_username", "ssh_password", "ssh_timeout",
-		"boot_wait", "boot_command", "shutdown_command",
-	}
-)
-
-const (
-	qemuSourceBlockHeader = "source \"qemu\" \"ubuntu\" {"
-	qemuBuildSources      = "  sources = [\"source.qemu.ubuntu\"]"
-)
-
-var (
-	// A source block (or dynamic source block) at any nesting and indentation.
-	hclSourceBlock = regexp.MustCompile(`(?m)^[ \t]*(?:source[ \t]*["{]|dynamic[ \t]*"source")`)
-	hclBuildBlock  = regexp.MustCompile(`(?m)^[ \t]*build\b[^=\n]*\{`)
-	hclSourcesAttr = regexp.MustCompile(`(?m)^[ \t]*sources\b`)
-	// One single-line attribute at the top level of a packer fmt'ed block.
-	hclTopLevelAttribute = regexp.MustCompile(`^  ([A-Za-z_][A-Za-z0-9_-]*) *= *(\S.*)$`)
-)
-
-// qemuTemplateShapeProblems checks the Ubuntu QEMU template against a fixed
-// shape instead of interpreting HCL: one top-level source "qemu" "ubuntu"
-// block whose attributes are all on the allow-list above, no other source
-// block anywhere, and a single build block that binds it with the exact
-// expected sources declaration. Anything else is a problem.
-func qemuTemplateShapeProblems(template string) []string {
-	var problems []string
-
-	sourceBlocks := hclSourceBlock.FindAllString(template, -1)
-	if len(sourceBlocks) != 1 || sourceBlocks[0] != "source \"" || !strings.Contains(template, "\n"+qemuSourceBlockHeader+"\n") {
-		problems = append(problems, fmt.Sprintf("expected exactly one source block, the top-level %s, found %d: %q", qemuSourceBlockHeader, len(sourceBlocks), sourceBlocks))
-	}
-	builds := hclBuildBlock.FindAllString(template, -1)
-	if len(builds) != 1 || !strings.Contains(template, "\nbuild {\n"+qemuBuildSources+"\n") {
-		problems = append(problems, fmt.Sprintf("expected exactly one top-level build block starting with %s, found %q", strings.TrimSpace(qemuBuildSources), builds))
-	}
-	if count := len(hclSourcesAttr.FindAllString(template, -1)); count != 1 {
-		problems = append(problems, fmt.Sprintf("expected exactly one sources declaration, found %d", count))
-	}
-
-	body, ok := textBetween(template, "\n"+qemuSourceBlockHeader+"\n", "\n}\n")
-	if !ok {
-		return append(problems, "failed to locate the top-level qemu source block")
-	}
-	allowed := map[string]string{}
-	for _, name := range qemuSourceArgvAttributes {
-		allowed[name] = "local.qemu_source." + name
-	}
-	for name, value := range qemuSourceEvaluatedAttributes {
-		allowed[name] = value
-	}
-	for _, name := range qemuSourceOtherAttributes {
-		allowed[name] = ""
-	}
-	seen := map[string]bool{}
-	var unknown []string
-	for _, line := range strings.Split(body, "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		match := hclTopLevelAttribute.FindStringSubmatch(line)
-		if match == nil {
-			problems = append(problems, fmt.Sprintf("unexpected line in the qemu source block (only single-line attributes are allowed): %q", line))
-			continue
-		}
-		name, value := match[1], strings.TrimSpace(match[2])
-		want, known := allowed[name]
-		switch {
-		case !known:
-			unknown = append(unknown, name)
-		case seen[name]:
-			problems = append(problems, fmt.Sprintf("qemu source attribute %s is set twice", name))
-		case want != "" && value != want:
-			problems = append(problems, fmt.Sprintf("expected %s = %s in the qemu source block, got %q", name, want, value))
-		}
-		seen[name] = true
-	}
-	if len(unknown) > 0 {
-		problems = append(problems, fmt.Sprintf("qemu source attributes not on the allow-list: %s; add them to the allow-list and the offline argv contract deliberately", strings.Join(unknown, ", ")))
-	}
-	missing := []string{}
-	for name := range allowed {
-		if !seen[name] {
-			missing = append(missing, name)
-		}
-	}
-	sort.Strings(missing)
-	if len(missing) > 0 {
-		problems = append(problems, fmt.Sprintf("expected the qemu source block to set %s", strings.Join(missing, ", ")))
-	}
-	return problems
 }
 
 // qemuInputsEdit applies the expected change of one switch to golden inputs.

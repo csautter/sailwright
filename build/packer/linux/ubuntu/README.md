@@ -218,10 +218,12 @@ there too, with a message naming the required setting (Packer reports it as
 attributes go through `local.qemu_source`, the communicator through
 `local.qemu_argv_templating` and the export commands through
 `local.qcow2_export_commands`, so the tests evaluate exactly what the plugin
-receives. A test holds the template to that shape with an allow-list: one
-top-level `source "qemu" "ubuntu"` block, no other `source` block (also none
-inside `build`), `sources = ["source.qemu.ubuntu"]` as the build binding, and
-only allow-listed source attributes. A new source attribute fails it until it
+receives. A test parses the template with the HCL parser and holds it to that
+shape with an allow-list, so comments and formatting cannot hide a change: one
+top-level `source "qemu" "ubuntu"` block, no other `source` block at any depth
+(also none inside `build`), `sources = ["source.qemu.ubuntu"]` as the only
+build binding, and only allow-listed source attributes, each argv attribute
+reading its `local.qemu_source` value. A new source attribute fails it until it
 is added to the allow-list and, if it reaches the QEMU argv, to the offline
 contract.
 
