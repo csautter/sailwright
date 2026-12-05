@@ -24,25 +24,46 @@ func TestUbuntuQemuSourceBlockGuardRejectsArgvBypasses(t *testing.T) {
 	t.Parallel()
 
 	template := readRepoFile(t, ubuntuQemuTemplatePath)
-	golden := goldenQemuInputs(t, "linux-arm64-kvm-server")["source"].(map[string]any)
-	if problems := qemuSourceBlockProblems(template, golden); len(problems) != 0 {
+	if problems := qemuTemplateShapeProblems(template); len(problems) != 0 {
 		t.Fatalf("unexpected problems in the unmodified template: %v", problems)
 	}
 	anchor := "  vnc_password     = \"packer\"\n"
-	for name, mutated := range map[string]string{
-		"communicator literal": mutateUbuntuQemuTemplate(t, template,
-			"communicator = local.qemu_argv_templating.communicator", `communicator = "none"`),
-		"deeper indented attribute": mutateUbuntuQemuTemplate(t, template, anchor, anchor+"      machine_type = \"pc\"\n"),
-		"tab indented attribute":    mutateUbuntuQemuTemplate(t, template, anchor, anchor+"\tskip_nat_mapping = true\n"),
-		"unindented attribute":      mutateUbuntuQemuTemplate(t, template, anchor, anchor+"net_bridge = \"br0\"\n"),
-		"multi-line attribute": mutateUbuntuQemuTemplate(t, template, anchor,
-			anchor+"    ssh_host_port_min = (\n      2222\n    )\n"),
-		"nested block": mutateUbuntuQemuTemplate(t, template, anchor, anchor+"  extra {\n    x = 1\n  }\n"),
-		"source attribute literal": mutateUbuntuQemuTemplate(t, template,
-			"net_device         = local.qemu_source.net_device", `net_device = "virtio-net"`),
+	sources := "  sources = [\"source.qemu.ubuntu\"]\n"
+	for _, tc := range []struct {
+		name, mutated, want string
+	}{
+		// Round 1.
+		{"communicator literal", mutateUbuntuQemuTemplate(t, template,
+			"communicator = local.qemu_argv_templating.communicator", `communicator = "none"`), "communicator"},
+		{"deeper indented attribute", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"      machine_type = \"pc\"\n"), "machine_type"},
+		{"tab indented attribute", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"\tskip_nat_mapping = true\n"), "skip_nat_mapping"},
+		{"unindented attribute", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"net_bridge = \"br0\"\n"), "net_bridge"},
+		{"multi-line attribute", mutateUbuntuQemuTemplate(t, template, anchor,
+			anchor+"    ssh_host_port_min = (\n      2222\n    )\n"), "ssh_host_port_min"},
+		{"nested block", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"  extra {\n    x = 1\n  }\n"), "extra {"},
+		{"source attribute literal", mutateUbuntuQemuTemplate(t, template,
+			"net_device         = local.qemu_source.net_device", `net_device = "virtio-net"`), "net_device"},
+		// Round 2: a build-level source block adds fields to the bound source.
+		{"build-level source block", mutateUbuntuQemuTemplate(t, template, sources,
+			"  source \"source.qemu.ubuntu\" {\n    vga = \"qxl\"\n  }\n"), "exactly one source block"},
+		{"build-level source block next to sources", mutateUbuntuQemuTemplate(t, template, sources,
+			sources+"source \"source.qemu.ubuntu\" {\n        vga = \"qxl\"\n}\n"), "exactly one source block"},
+		{"single-line build-level source block", mutateUbuntuQemuTemplate(t, template, sources,
+			sources+"\t\tsource \"source.qemu.ubuntu\" { vga = \"qxl\" }\n"), "exactly one source block"},
+		{"second source", mutateUbuntuQemuTemplate(t, template, "\nbuild {\n",
+			"\nsource \"qemu\" \"other\" {\n  vga = \"qxl\"\n}\n\nbuild {\n"), "exactly one source block"},
+		{"extra sources entry", mutateUbuntuQemuTemplate(t, template, sources,
+			"  sources = [\"source.qemu.ubuntu\", \"source.qemu.other\"]\n"), "build block"},
+		{"second build block", template + "\nbuild {\n  name = \"other\"\n}\n", "build block"},
+		// Unknown top-level attributes fail by name, whatever their value.
+		{"unknown attribute", mutateUbuntuQemuTemplate(t, template, anchor, anchor+"  vga = \"qxl\"\n"), "not on the allow-list: vga"},
+		{"unknown attribute from qemu_source", mutateUbuntuQemuTemplate(t, template, anchor,
+			anchor+"  machine_type = local.qemu_source.machine_type\n"), "not on the allow-list: machine_type"},
+		{"missing attribute", mutateUbuntuQemuTemplate(t, template, "  headless           = local.qemu_source.headless\n", ""), "to set headless"},
 	} {
-		if problems := qemuSourceBlockProblems(mutated, golden); len(problems) == 0 {
-			t.Errorf("%s: expected the guard to reject the qemu source block", name)
+		problems := strings.Join(qemuTemplateShapeProblems(tc.mutated), "\n")
+		if !strings.Contains(problems, tc.want) {
+			t.Errorf("%s: expected the guard to reject the template with %q, got %q", tc.name, tc.want, problems)
 		}
 	}
 }

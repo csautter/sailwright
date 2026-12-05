@@ -218,7 +218,12 @@ there too, with a message naming the required setting (Packer reports it as
 attributes go through `local.qemu_source`, the communicator through
 `local.qemu_argv_templating` and the export commands through
 `local.qcow2_export_commands`, so the tests evaluate exactly what the plugin
-receives.
+receives. A test holds the template to that shape with an allow-list: one
+top-level `source "qemu" "ubuntu"` block, no other `source` block (also none
+inside `build`), `sources = ["source.qemu.ubuntu"]` as the build binding, and
+only allow-listed source attributes. A new source attribute fails it until it
+is added to the allow-list and, if it reaches the QEMU argv, to the offline
+contract.
 
 QEMU autoinstall uses the attached `cidata` seed plus the Packer boot command's
 `autoinstall ds=nocloud` kernel argument. The QEMU cloud-init seed intentionally
