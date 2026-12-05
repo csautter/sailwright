@@ -30,7 +30,14 @@ the cache (downloads are not measured). The harness:
 - captures the wrapper's stdout and stderr (including its `set -x` trace) as
   the raw log and parses phases and checks from it;
 - stops the wrapper's process group after 8 hours
-  (`SAILWRIGHT_BENCH_PACKER_TIMEOUT_S` overrides it) and records exit code 124.
+  (`SAILWRIGHT_BENCH_PACKER_TIMEOUT_S` overrides it) and records exit code 124,
+  and also when the benchmark is interrupted (Ctrl-C), keeping the raw log;
+- removes inherited `PKR_VAR_perf_*` and
+  `DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION` variables, so the shell cannot
+  change a variant. The dry run prints the same removals (`env -u`) and
+  assignments, so a copied command runs the same variant;
+- makes the run directory absolute in the caller's working directory, so a
+  relative `SAILWRIGHT_BENCH_DIR` or `--bench-dir` works from any directory.
 
 Variants run in a seeded, shuffled order so drift (thermal state, page
 cache, background load) does not line up with one variant.
@@ -80,7 +87,12 @@ noted; a phase without both boundaries is not reported.
 - A retried provisioner emits a new start marker; its phase spans every
   attempt, and the `phase_attempts` metric counts them.
 - Servers emit an `apt_desktop` pair around the skip message (about 0 s);
-  `apt_desktop` is the only optional phase.
+  `apt_desktop` is optional for servers and required for desktops. The
+  edition comes from the raw log (the wrapper's `-var ubuntu_type=` in its
+  `packer build` trace, else the adapter's `SW_BENCH_ADAPTER expect
+  ubuntu_type=` header), so `bench.py reparse` needs only the raw logs.
+- Phases that start and end in the same second (the server skip, the arm64
+  no-op export) are valid; a `total` that is not positive is not.
 - `shutdown` includes the builder's disk conversion; `export` is the copy (or
   move/reflink) of the qcow2 image, and on arm64 only the post-processor's
   no-op.
@@ -106,16 +118,21 @@ A run is valid only when every check passes:
 |-------|------------|
 | `exit_code` | the wrapper exits non-zero (124: timeout) |
 | `packer.build` | Packer prints `Build '...' errored after`, reports a non-zero `error-count`, or never prints `finished after`. Other `ui,error` lines are guest stderr (for example apt warnings) and only counted (`ui_error_lines`) |
-| `phases.complete` | a required phase is missing |
+| `phases.complete` | a required phase is missing (`apt_desktop` for desktops), or `total` is not positive |
 | `guest.<name>` | the validation provisioner prints `SW_BENCH_CHECK <name> fail <detail>` (kernel, systemd, network, dns, guest_agent, gdm3, renderer, apt_timers, dpkg_io, man_db, initramfs) |
 | `guest.validate` | the log holds no `SW_BENCH_CHECK` line at all |
-| `accelerator` | the variant asks for `kvm` or `tcg` and the wrapper chose the other one (for example a KVM fallback), read from its `set -x` trace of `packer build` |
+| `accelerator` | the variant asks for `kvm` or `tcg` and the wrapper chose the other one (for example a KVM fallback) or the log shows no decision (for example a failure before `packer build`), read from its `set -x` trace of `packer build` |
 | `artifact.exists` | no qcow2 image at the artifact path after the build |
 | `log.machine_readable` | the log holds no machine-readable line |
 
-The result line also records the accelerator the wrapper chose, the
-allocated qcow2 size (`st_blocks * 512`, like `du`, not the apparent size),
-and the versions of QEMU, `qemu-img`, Packer and the Packer QEMU plugin.
+The result line also records the accelerator the wrapper chose (`unknown`
+when the log shows no decision; the requested one stays in the variant's
+switches), the allocated qcow2 size (`st_blocks * 512`, like `du`, not the
+apparent size), and the versions of QEMU, `qemu-img`, Packer and the Packer
+QEMU plugin. The plugin version is the one Packer selects for the template
+(`packer plugins required`, first listed binary); it is missing when the
+plugin cache holds no matching plugin yet, so run `packer init` once first
+(see below).
 
 ## Running in the devcontainer
 
@@ -131,7 +148,10 @@ Prerequisites, checked once before a measurement:
   there;
 - nothing else builds in this checkout: the arm64 seed ISO is regenerated in
   the checkout for every build, and concurrent builds of the same target are
-  unsupported.
+  unsupported;
+- the Packer plugin cache holds the QEMU plugin, so the session records its
+  version:
+  `packer init build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl`.
 
 Keep run directories in the checkout (ignored by git) and check the exact
 commands first:
@@ -165,8 +185,9 @@ Copy only the sanitized `results.jsonl` of a session into
 ```bash
 python3 -m venv .venv-bench
 .venv-bench/bin/pip install matplotlib==3.11.2
-.venv-bench/bin/python -m scripts.bench.bench plot \
-  --session docs/benchmarks/qemu-linux-build/results/<session id>
+# Replace the example with the directory of the session you copied.
+session_dir="docs/benchmarks/qemu-linux-build/results/20261205T000000Z-baseline"
+.venv-bench/bin/python -m scripts.bench.bench plot --session "$session_dir"
 ```
 
 This writes `summary.md` and the SVG graphs next to `results.jsonl`.
