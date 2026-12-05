@@ -16,7 +16,9 @@ pre-release/build suffix: ``-rc1``, ``-alpha``, ``-beta2``, ``-pre``,
 
 Sanitizing is idempotent: a name never matches inside a placeholder, so a
 user called ``user`` or a host called ``host`` leaves ``<user>`` and
-``<host>`` intact, and ``text(text(x)) == text(x)``.
+``<host>`` intact, and ``text(text(x)) == text(x)``. Only the placeholders
+themselves are skipped: a real name next to an angle bracket, as in
+``<jdoe@buildbox>``, is still redacted.
 """
 
 from __future__ import annotations
@@ -66,13 +68,24 @@ _LOCAL_DOMAIN = re.compile(
 _MIN_NAME_LEN = 3
 
 
+# Existing placeholders are matched as their own alternative and kept as they
+# are, so a user named "user" never turns "<user>" into "<<user>>", while a
+# real name next to an angle bracket ("<jdoe@buildbox>") is still redacted.
+_PLACEHOLDER = r"<(?:user|host|home|path|ip|mac)>"
+
+
 def _word_pattern(words: Iterable[str]) -> re.Pattern[str] | None:
     unique = sorted({w for w in words if w and len(w) >= _MIN_NAME_LEN}, key=len, reverse=True)
     if not unique:
         return None
     alternation = "|".join(re.escape(w) for w in unique)
-    # Never inside a placeholder: a user named "user" must not turn "<user>" into "<<user>>".
-    return re.compile(rf"(?<![A-Za-z0-9<])(?:{alternation})(?![A-Za-z0-9>])", re.IGNORECASE)
+    return re.compile(
+        rf"(?P<placeholder>{_PLACEHOLDER})|(?<![A-Za-z0-9])(?:{alternation})(?![A-Za-z0-9])", re.IGNORECASE
+    )
+
+
+def _replace_words(pattern: re.Pattern[str], placeholder: str, value: str) -> str:
+    return pattern.sub(lambda m: m.group(0) if m.group("placeholder") else placeholder, value)
 
 
 def _replace_ipv6(match: re.Match[str]) -> str:
@@ -189,9 +202,9 @@ class Sanitizer:
         value = _POSIX_PATH.sub(PATH, value)
         value = _LOCAL_DOMAIN.sub(HOST, value)
         if names and self._hosts is not None:
-            value = self._hosts.sub(HOST, value)
+            value = _replace_words(self._hosts, HOST, value)
         if names and self._users is not None:
-            value = self._users.sub(USER, value)
+            value = _replace_words(self._users, USER, value)
         return value
 
     def sanitize(self, value: Any, names: bool = True) -> Any:

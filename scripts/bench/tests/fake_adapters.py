@@ -151,7 +151,8 @@ class LeakyFakeAdapter(FakeBuildAdapter):
         with ctx.log_path.open("a", encoding="utf-8") as log:
             log.write(
                 f"fake-check upload bad push to {PLANTED_IPV4} and [{PLANTED_IPV6}]:8080 "
-                f"from {PLANTED_HOST} as {PLANTED_USER} in {PLANTED_HOME}/images\n"
+                f"from {PLANTED_HOST} as {PLANTED_USER} in {PLANTED_HOME}/images "
+                f"author <{PLANTED_USER}@{PLANTED_HOST}> owner <{PLANTED_USER}>\n"
             )
         return code
 
@@ -163,7 +164,7 @@ class LeakyFakeAdapter(FakeBuildAdapter):
 
     def tool_versions(self) -> Mapping[str, str]:
         return {
-            "fake-builder": f"1.2.3 ({PLANTED_HOME}/bin/fake-builder, {PLANTED_USER}@{PLANTED_HOST})",
+            "fake-builder": f"1.2.3 ({PLANTED_HOME}/bin/fake-builder, <{PLANTED_USER}@{PLANTED_HOST}>)",
             "mirror": f"{PLANTED_HOST} http://{PLANTED_IPV4}/pkgs fe80::1%eth0 {PLANTED_IPV6}",
             "cache": "C:\\Users\\exampleuser\\cache /var/tmp/sailwright 52:54:00:12:34:56",
         }

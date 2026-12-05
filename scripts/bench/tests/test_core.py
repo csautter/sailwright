@@ -399,6 +399,9 @@ class EndToEndTest(TempDirTest):
         self.assertIn("<home>", line["variant"]["switches"]["dir"])
         upload = next(c for c in line["validity"]["checks"] if c["name"] == "upload")
         self.assertNotIn(fake_adapters.PLANTED_IPV6, upload["detail"])
+        # Names inside angle brackets (the usual author/mail form) are redacted too.
+        self.assertIn("author <<user>@<host>> owner <<user>>", upload["detail"])
+        self.assertIn("<<user>@<host>>", line["host"]["tool_versions"]["fake-builder"])
 
 
 class ReparseTest(TempDirTest):

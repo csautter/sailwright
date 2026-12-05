@@ -161,6 +161,23 @@ class SanitizerTest(unittest.TestCase):
                 self.assertEqual(once, expected)
                 self.assertEqual(s.text(once), once)
 
+    def test_names_next_to_angle_brackets_are_redacted(self) -> None:
+        s = Sanitizer(hostnames=["buildbox", "host"], usernames=["jdoe", "user", "home"])
+        cases = {
+            "Author: Jane <jdoe@buildbox>": "Author: Jane <<user>@<host>>",
+            "owner <jdoe>": "owner <<user>>",
+            "on <buildbox>": "on <<host>>",
+            "a<jdoe": "a<<user>",
+            "jdoe>": "<user>>",
+            "<JDOE@BUILDBOX>": "<<user>@<host>>",
+            "<user> <host> <HOME> <path> <ip> <mac>": "<user> <host> <HOME> <path> <ip> <mac>",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                once = s.text(raw)
+                self.assertEqual(once, expected)
+                self.assertEqual(s.text(once), once)
+
     def test_sanitizing_twice_changes_nothing(self) -> None:
         s = Sanitizer(hostnames=["host", PLANTED_HOST], usernames=["user", "home", PLANTED_USER], home_dirs=[PLANTED_HOME])
         for raw in (
