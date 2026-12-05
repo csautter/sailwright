@@ -240,16 +240,17 @@ checkout, remove the Orca containers using the volume, then run
 
 ### KVM passthrough and VM self-tests
 
-The devcontainer image includes architecture-specific QEMU, UEFI firmware,
-`swtpm`, libvirt user-session tooling, `virtinst`, `xorriso`, and the runtime
+The devcontainer image includes QEMU and UEFI firmware for both guest
+architectures, `swtpm`, libvirt user-session tooling, `virtinst`, `xorriso`, and the runtime
 helpers required by unmodified Sailwright builds and provisioning, and sets
 `DEV_ALCHEMY_LIBVIRT_URI=qemu:///session` by default (in both `Dockerfile` and
 `devcontainer.json`) so Linux and Windows VMs can run without `privileged` mode
 or a host libvirt socket:
 
-- **amd64 image:** `qemu-system-x86`, `ovmf`, plus the common packages below.
-- **arm64 image:** `qemu-system-arm`, `qemu-efi-aarch64`, plus the common
-  packages below.
+- **Both host architectures:** `qemu-system-x86`, `ovmf`, `qemu-system-arm`
+  and `qemu-efi-aarch64`. The native emulator runs guests with KVM; the other
+  one runs cross-architecture guests (arm64 on an amd64 host and vice versa)
+  under TCG emulation, for example in build benchmarks.
 - **Common packages:** `ipxe-qemu`, `libarchive-tools`, `libvirt-clients`,
   `libvirt-daemon`, `libvirt-daemon-driver-qemu`,
   `libvirt-daemon-driver-storage`, `passt`, `python3-winrm`,
@@ -287,8 +288,8 @@ blocking startup.
 
 Run `bash scripts/orca-vm/kvm-preflight.sh` inside the container before starting
 local KVM self-tests. It checks CPU architecture, `/dev/kvm` presence and r/w
-access, `DEV_ALCHEMY_LIBVIRT_URI`, and required VM binaries (`qemu-system-*`,
-`qemu-img`, `virsh`, `virt-install`, `passt`, `swtpm`, `xorriso`, `bsdtar`,
+access, `DEV_ALCHEMY_LIBVIRT_URI`, and required VM binaries (both
+`qemu-system-x86_64` and `qemu-system-aarch64`, `qemu-img`, `virsh`, `virt-install`, `passt`, `swtpm`, `xorriso`, `bsdtar`,
 `sshpass`):
 
 | Exit code | Meaning |
@@ -313,6 +314,22 @@ Docker/KVM host (Ubuntu AMD with rootless Docker or Apple M3+/M5 Colima with
 3. Recreate an Orca workspace / devcontainer on the KVM host, confirm
    `bash scripts/orca-vm/kvm-preflight.sh` exits `0`, and verify a real
    `qemu:///session` domain launch and Sailwright build/provision flow.
+
+### Shared caches and benchmark data
+
+`compose.yaml` mounts two named Docker volumes that every devcontainer and
+Orca workspace of this repository shares:
+
+| Volume | Mounted at | Purpose |
+|---|---|---|
+| `sailwright-linux-iso-cache` | `/root/.local/share/dev-alchemy/cache/linux` | Ubuntu installer ISOs, downloaded once instead of once per workspace. |
+| `sailwright-bench-data` | `/var/lib/sailwright-bench` (`SAILWRIGHT_BENCH_DIR`) | Build benchmark runs. A volume bypasses the container's overlay filesystem, so VM disk I/O is measured as on a host. |
+
+Run only one benchmark at a time across all workspaces: parallel builds share
+the host's CPU and disk and skew the results. Two workspaces that download the
+same ISO at the same moment can also interfere with each other. To reclaim the
+space, remove the containers that use a volume, then run
+`docker volume rm sailwright-linux-iso-cache sailwright-bench-data`.
 
 ## Extra personal mounts (optional)
 

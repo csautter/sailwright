@@ -187,20 +187,21 @@ ENV DEV_ALCHEMY_LIBVIRT_URI="qemu:///session"
 
 # Local VM tooling for KVM-accelerated Linux and Windows self-tests
 # (Packer QEMU builds, libvirt user-session domains, and Ansible provisioning).
-# Architecture-specific QEMU system emulators and UEFI firmware keep the image
-# footprint bounded; desktop GUI viewers (qemu-system-gui, virt-manager,
-# virt-viewer) remain omitted, while headless SPICE modules required by
-# Sailwright's libvirt domain XML and build/provision runtime helpers
-# (ipxe-qemu, libarchive-tools, sshpass, python3-winrm) are included.
-RUN arch="$(dpkg --print-architecture)" \
-    && case "${arch}" in \
-        amd64) vm_arch_pkgs="qemu-system-x86 ovmf" ;; \
-        arm64) vm_arch_pkgs="qemu-system-arm qemu-efi-aarch64" ;; \
-        *) echo "Unsupported VM tooling architecture: ${arch}" >&2; exit 1 ;; \
-    esac \
-    && apt-get update \
+# Both QEMU system emulators and their UEFI firmware are installed on every
+# host architecture: the native one runs guests with KVM, the other one runs
+# cross-architecture guests (arm64 on amd64 and vice versa) under TCG, which
+# build benchmarks measure as well. This matches the Linux host packages in
+# scripts/linux/sailwright-install-dependencies.sh. Desktop GUI viewers
+# (qemu-system-gui, virt-manager, virt-viewer) remain omitted, while headless
+# SPICE modules required by Sailwright's libvirt domain XML and
+# build/provision runtime helpers (ipxe-qemu, libarchive-tools, sshpass,
+# python3-winrm) are included.
+RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ${vm_arch_pkgs} \
+        ovmf \
+        qemu-efi-aarch64 \
+        qemu-system-arm \
+        qemu-system-x86 \
         ipxe-qemu \
         libarchive-tools \
         libvirt-clients \
