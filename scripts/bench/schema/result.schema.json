@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "result.schema.json",
+  "title": "Sailwright benchmark result line",
+  "description": "One line of results.jsonl: one run of one variant. Uses only the keyword subset implemented by scripts/bench/schema.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "session_id",
+    "timestamp",
+    "adapter",
+    "study",
+    "subject",
+    "host",
+    "environment",
+    "accelerator",
+    "variant",
+    "repetition",
+    "n_reps",
+    "single_sample",
+    "order_index",
+    "seed",
+    "git_commit",
+    "exit_code",
+    "raw_log",
+    "metrics",
+    "validity"
+  ],
+  "properties": {
+    "schema_version": {"const": 1, "description": "Bumped on incompatible changes to this schema."},
+    "run_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$"},
+    "session_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$"},
+    "timestamp": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$", "description": "UTC start time of the run."},
+    "reparsed_at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$", "description": "UTC time of the last reparse, if any."},
+    "adapter": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+    "study": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "Kind of benchmark, e.g. vm-build or vm-runtime."},
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["os", "arch"],
+      "properties": {
+        "os": {"type": "string"},
+        "os_version": {"type": "string"},
+        "edition": {"type": "string"},
+        "arch": {"type": "string"},
+        "builder": {"type": "string"},
+        "backend": {"type": "string"}
+      }
+    },
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "cpu_model", "cpu_cores", "ram_bytes", "os", "os_release", "tool_versions"],
+      "properties": {
+        "label": {"type": "string", "pattern": "^[a-z0-9]+-[a-z0-9_]+-[a-z0-9-]+$", "description": "Neutral label <os>-<arch>-<cpu>."},
+        "cpu_model": {"type": "string"},
+        "cpu_cores": {"type": ["integer", "null"], "minimum": 1},
+        "ram_bytes": {"type": ["integer", "null"], "minimum": 1},
+        "os": {"type": "string"},
+        "os_release": {"type": "string"},
+        "tool_versions": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
+    "environment": {"enum": ["host", "container"]},
+    "accelerator": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$", "description": "Open string: kvm, hvf, tcg, whpx, ... or unknown."},
+    "variant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "switches", "hash"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[A-Za-z0-9._<>-]{1,128}$"},
+        "switches": {"type": "object"},
+        "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "SHA-256 over canonical JSON of the switches as given in the matrix."}
+      }
+    },
+    "repetition": {"type": "integer", "minimum": 1},
+    "n_reps": {"type": "integer", "minimum": 1, "description": "Repetitions per variant in the session."},
+    "single_sample": {"type": "boolean", "description": "True when n_reps is 1: no spread statistics are possible."},
+    "order_index": {"type": "integer", "minimum": 0, "description": "Position of the run in the randomized session order."},
+    "seed": {"type": "integer", "minimum": 0, "description": "Seed of the randomized run order."},
+    "git_commit": {"type": "string", "pattern": "^([0-9a-f]{7,64}|unknown)$"},
+    "exit_code": {"type": ["integer", "null"], "description": "Null when the adapter did not return an exit code."},
+    "raw_log": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$", "description": "File name of the local raw log (no path)."},
+    "metrics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "value", "unit", "source"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[A-Za-z0-9._:<>-]{1,128}$"},
+          "value": {"type": "number"},
+          "unit": {"type": "string", "pattern": "^\\S+$"},
+          "phase": {"type": "string", "pattern": "^[A-Za-z0-9._:<>-]{1,128}$"},
+          "source": {"enum": ["core", "run", "log"], "description": "core: measured by the harness; run: adapter before cleanup; log: parsed from the raw log (rebuilt by reparse)."}
+        }
+      }
+    },
+    "validity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["valid", "failed_checks", "checks"],
+      "properties": {
+        "valid": {"type": "boolean"},
+        "failed_checks": {"type": "array", "items": {"type": "string"}},
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "passed", "detail", "source"],
+            "properties": {
+              "name": {"type": "string", "pattern": "^[A-Za-z0-9._:<>-]{1,128}$"},
+              "passed": {"type": "boolean"},
+              "detail": {"type": "string"},
+              "source": {"enum": ["core", "run", "log"]}
+            }
+          }
+        }
+      }
+    }
+  }
+}
