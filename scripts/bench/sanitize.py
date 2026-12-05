@@ -11,8 +11,10 @@ A dotted quad such as ``1.2.3.4`` is redacted as an IPv4 address unless its
 context marks it as a version: a ``v``/``V`` prefix, a preceding ``version``
 or ``ver`` word (optionally followed by ``=``, ``:`` or spaces), or a
 pre-release/build suffix: ``-rc1``, ``-alpha``, ``-beta2``, ``-pre``,
-``-dev``, ``-snapshot``, ``-build3``, ``-<digits>``, ``+anything`` or
-``~anything``. ``10.0.0.5-eth0`` is redacted.
+``-dev``, ``-snapshot``, ``-build3``, ``+anything`` or ``~anything``.
+``10.0.0.5-eth0``, ``10.0.0.5-22`` (an address with a port range or a
+Debian-style revision) and ``10.0.0.5:22`` are redacted. Versions with three
+parts or fewer (``1.11.2-1``, ``8.2.2+ds-0ubuntu1``) are never addresses.
 
 Sanitizing is idempotent: a name never matches inside a placeholder, so a
 user called ``user`` or a host called ``host`` leaves ``<user>`` and
@@ -50,7 +52,7 @@ _IPV6_CANDIDATE = re.compile(r"(?<![\w.])(?=[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*:)[0-9A
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d)(?!\.\d)")
 _VERSION_PREFIX = re.compile(r"(?:(?<![A-Za-z0-9])[vV]|(?<![A-Za-z0-9])(?:version|ver)(?:\s*[=:]\s*|\s+))$", re.IGNORECASE)
 _VERSION_SUFFIX = re.compile(
-    r"(?:-(?:rc|alpha|beta|pre|dev|snapshot|build)\d*(?![A-Za-z])|-\d+(?![\d.])|[+~](?!\d+\.\d)[A-Za-z0-9])",
+    r"(?:-(?:rc|alpha|beta|pre|dev|snapshot|build)\d*(?![A-Za-z])|[+~](?!\d+\.\d)[A-Za-z0-9])",
     re.IGNORECASE,
 )
 _MAC = re.compile(r"(?<![0-9A-Fa-f:-])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:-])")

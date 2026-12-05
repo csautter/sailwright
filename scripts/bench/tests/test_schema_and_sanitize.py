@@ -137,13 +137,34 @@ class SanitizerTest(unittest.TestCase):
                 self.assertEqual(self.s.text(raw), expected)
 
     def test_version_suffix_must_look_like_a_release_tag(self) -> None:
-        for text in ("1.2.3.4-beta", "1.2.3.4-alpha2", "1.2.3.4-dev", "10.0.22631.1-1", "1.2.3.4+anything", "1.2.3.4~x"):
+        for text in ("1.2.3.4-beta", "1.2.3.4-alpha2", "1.2.3.4-dev", "10.0.22631.1-1", "1.2.3.4+anything", "1.2.3.4~x", "v1.2.3.4-1"):
             with self.subTest(text=text):
                 self.assertEqual(self.s.text(text), text)
         cases = {"10.0.0.5-eth0": "<ip>-eth0", "10.0.0.5-devel": "<ip>-devel", "10.0.0.5-br0 up": "<ip>-br0 up"}
         for raw, expected in cases.items():
             with self.subTest(raw=raw):
                 self.assertEqual(self.s.text(raw), expected)
+
+    def test_addresses_with_numeric_or_port_suffixes_are_redacted(self) -> None:
+        cases = {
+            "10.0.0.5-22": "<ip>-22",
+            "192.168.1.1-2": "<ip>-2",
+            "range 192.0.2.1-254": "range <ip>-254",
+            "10.0.0.5:22": "<ip>:22",
+            "ssh 192.0.2.7:2222 up": "ssh <ip>:2222 up",
+            "10.0.0.5-22:8080": "<ip>-22:8080",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(self.s.text(raw), expected)
+
+    def test_tool_versions_survive(self) -> None:
+        for text in (
+            "1.11.2-1", "8.2.2+ds-0ubuntu1", "v1.1.8", "8.2.2 (Debian 1:8.2.2+ds-0ubuntu1)", "v1.16.3",
+            "qemu-img version 9.2.0", "1:8.2.2+ds-0ubuntu1.4", "2.0.1-3build1",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.s.text(text), text)
 
     def test_names_equal_to_placeholder_words_are_stable(self) -> None:
         s = Sanitizer(hostnames=["host", "path"], usernames=["user", "home", "jdoe"], home_dirs=["/home/user"])
