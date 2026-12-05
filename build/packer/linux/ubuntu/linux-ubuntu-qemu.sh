@@ -388,7 +388,13 @@ if [[ "$arch" == "arm64" ]]; then
 	bash "${packer_file%/*}/cloud-init/qemu-server/create-cidata.sh" "$packer_file" "$ubuntu_type" "${packer_args[@]}" || exit 1
 fi
 
-packer build "${packer_args[@]}" "$packer_file"
+# Opt-in for benchmark runs: machine-readable output with timestamps on every line.
+packer_build_flags=()
+if is_truthy "${DEV_ALCHEMY_PACKER_MACHINE_READABLE:-}"; then
+	packer_build_flags+=(-machine-readable)
+fi
+
+packer build "${packer_build_flags[@]}" "${packer_args[@]}" "$packer_file"
 packer_rc=$?
 # On success the artifact is in the cache and the output directory only holds Packer's
 # scratch files (for amd64 a full copy of the disk); on failure they are of no use either.
