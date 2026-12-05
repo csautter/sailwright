@@ -1,9 +1,16 @@
-"""Central sanitization of everything that goes into a result line.
+"""Central sanitization of the free-text fields of a result line.
 
 Removes host names, user names, home directories, absolute paths, IPv4/IPv6
-and MAC addresses from every string (dict keys included). The core applies
-``Sanitizer.sanitize`` to each complete result line before it is written, so
-adapter-supplied metadata, check details and tool versions are covered too.
+and MAC addresses from strings. The core applies it to every free-text field
+of a result line (check details, subject descriptions, host CPU model and OS
+release, tool versions, switch values) before the line is written.
+Identifier fields (ids, names, dict keys) are not rewritten: the core
+validates them against strict patterns instead.
+
+A dotted quad such as ``1.2.3.4`` is redacted as an IPv4 address unless its
+context marks it as a version: a ``v``/``V`` prefix, a preceding ``version``
+or ``ver`` word (optionally followed by ``=``, ``:`` or spaces), or a
+pre-release/build suffix such as ``-rc1``, ``+build`` or ``~beta``.
 """
 
 from __future__ import annotations
@@ -26,13 +33,23 @@ IP = "<ip>"
 MAC = "<mac>"
 
 _PATH_CHARS = r"[^\s'\"<>|;,()\[\]{}=]"
-_IPV6_CANDIDATE = re.compile(r"(?<![\w:.])(?=[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*:)[0-9A-Fa-f:.]+(?:%[\w.-]+)?")
+_WORD_CHARS = r"[^\s'\"<>|;,()\[\]{}=/\\]"
+# A path continues over a space when the next word is itself followed by a
+# separator ("/Users/Jane Doe/x", "C:\\Users\\Some User\\AppData").
+_POSIX_TAIL = r"(?: " + _WORD_CHARS + r"+/" + _PATH_CHARS + r"*)*"
+_WINDOWS_TAIL = r"(?: " + _WORD_CHARS + r"+[\\/]" + _PATH_CHARS + r"*)*"
+_IPV6_CANDIDATE = re.compile(r"(?<![\w.])(?=[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*:)[0-9A-Fa-f:.]+(?:%[\w.-]+)?")
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d)(?!\.\d)")
+_VERSION_PREFIX = re.compile(r"(?:(?<![A-Za-z0-9])[vV]|(?<![A-Za-z0-9])(?:version|ver)(?:\s*[=:]\s*|\s+))$", re.IGNORECASE)
+_VERSION_SUFFIX = re.compile(r"[-+~](?!\d+\.\d)[A-Za-z0-9]")
 _MAC = re.compile(r"(?<![0-9A-Fa-f:-])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:-])")
-_WINDOWS_PATH = re.compile(r"(?<![\w])[A-Za-z]:[\\/]" + _PATH_CHARS + "*")
-_UNC_PATH = re.compile(r"(?<![\w\\])\\\\[^\s\\]+\\" + _PATH_CHARS + "*")
-_TILDE_PATH = re.compile(r"(?<![\w/])~[\w.-]*/" + _PATH_CHARS + "*")
-_POSIX_PATH = re.compile(r"(?<![\w.:/~<>-])/" + _PATH_CHARS + "+")
+_FILE_URL = re.compile(r"(?i)\bfile://" + _PATH_CHARS + "*")
+_WINDOWS_PATH = re.compile(r"(?<![\w])[A-Za-z]:[\\/]" + _PATH_CHARS + "*" + _WINDOWS_TAIL)
+_UNC_PATH = re.compile(r"(?<![\w\\])\\\\[^\s\\]+\\" + _PATH_CHARS + "*" + _WINDOWS_TAIL)
+_TILDE_PATH = re.compile(r"(?<![\w/])~[\w.-]*/" + _PATH_CHARS + "*" + _POSIX_TAIL)
+_FLAG_PATH = re.compile(r"(?<![\w-])(-[A-Za-z])/" + _PATH_CHARS + "+" + _POSIX_TAIL)
+_COLON_PATH = re.compile(r"(?<=:)/(?!/)" + _PATH_CHARS + "+" + _POSIX_TAIL)
+_POSIX_PATH = re.compile(r"(?<![\w.:/~<>-])/" + _PATH_CHARS + "+" + _POSIX_TAIL)
 _LOCAL_DOMAIN = re.compile(
     r"(?<![\w.-])[\w-]+(?:\.[\w-]+)*\.(?:local|lan|internal|localdomain|home\.arpa|corp|intranet)(?![\w-])",
     re.IGNORECASE,
@@ -68,6 +85,9 @@ def _replace_ipv4(match: re.Match[str]) -> str:
     try:
         ipaddress.IPv4Address(token)
     except ValueError:
+        return token
+    text = match.string
+    if _VERSION_PREFIX.search(text, 0, match.start()) or _VERSION_SUFFIX.match(text, match.end()):
         return token
     return IP
 
@@ -120,6 +140,12 @@ class Sanitizer:
         home_dirs: Iterable[str] = (),
     ) -> None:
         self.home_dirs = sorted({h for h in home_dirs if h}, key=len, reverse=True)
+        # A home directory only matches as a whole path component: /root must not hit /rootfs.
+        self._homes = (
+            re.compile("(?:" + "|".join(re.escape(h) for h in self.home_dirs) + r")(?![A-Za-z0-9._-])")
+            if self.home_dirs
+            else None
+        )
         self._hosts = _word_pattern(hostnames)
         self._users = _word_pattern(usernames)
 
@@ -138,14 +164,17 @@ class Sanitizer:
         )
 
     def text(self, value: str) -> str:
-        for home in self.home_dirs:
-            value = value.replace(home, HOME)
+        if self._homes is not None:
+            value = self._homes.sub(HOME, value)
         value = _IPV6_CANDIDATE.sub(_replace_ipv6, value)
         value = _MAC.sub(MAC, value)
         value = _IPV4.sub(_replace_ipv4, value)
+        value = _FILE_URL.sub("file://" + PATH, value)
         value = _WINDOWS_PATH.sub(PATH, value)
         value = _UNC_PATH.sub(PATH, value)
         value = _TILDE_PATH.sub(PATH, value)
+        value = _FLAG_PATH.sub(lambda m: m.group(1) + PATH, value)
+        value = _COLON_PATH.sub(PATH, value)
         value = _POSIX_PATH.sub(PATH, value)
         value = _LOCAL_DOMAIN.sub(HOST, value)
         if self._hosts is not None:

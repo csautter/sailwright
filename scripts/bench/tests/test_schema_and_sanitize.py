@@ -40,6 +40,9 @@ class ValidatorTest(unittest.TestCase):
         typed_extra = {"type": "object", "additionalProperties": {"type": "string"}}
         self.assertEqual(validate({"k": "v"}, typed_extra), [])
         self.assertTrue(validate({"k": 1}, typed_extra))
+        named = {"type": "object", "propertyNames": {"pattern": "^[a-z]+$"}}
+        self.assertEqual(validate({"ok": 1}, named), [])
+        self.assertTrue(validate({"Not ok": 1}, named))
 
     def test_items_enum_const(self) -> None:
         self.assertTrue(validate([1, "a"], {"type": "array", "items": {"type": "integer"}}))
@@ -104,10 +107,64 @@ class SanitizerTest(unittest.TestCase):
     def test_keeps_harmless_text(self) -> None:
         for text in (
             "1.11.2", "QEMU emulator version 9.2.0", "12:03:37", "2026-12-05T12:03:37Z",
-            "50 MB/s", "and/or", "https://example.com/docs", "sha256:" + "a" * 64, "kvm", "10.0.22631.1",
+            "50 MB/s", "and/or", "tcp/ip", "https://example.com/docs", "sha256:" + "a" * 64, "kvm", "10.0.22631.1",
+            "std::vector", "ratio 3/4",
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.s.text(text), text)
+
+    def test_dotted_quads_marked_as_versions_are_kept(self) -> None:
+        for text in (
+            "v1.2.3.4", "V1.2.3.4", "version 1.2.3.4", "Version: 1.2.3.4", "ver=1.2.3.4",
+            "1.2.3.4-rc1", "1.2.3.4+build5", "1.2.3.4~beta", "tool v1.2.3.4-rc1",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.s.text(text), text)
+
+    def test_bare_dotted_quads_are_still_redacted(self) -> None:
+        cases = {
+            "1.2.3.4": "<ip>",
+            "swtpm 0.10.1.4": "swtpm <ip>",
+            "10.0.0.5": "<ip>",
+            "ip=10.0.0.5": "ip=<ip>",
+            "203.0.113.7.nip.io": "<ip>.nip.io",
+            "10.0.0.5:/export": "<ip>:<path>",
+            "10.0.0.5-10.0.0.9": "<ip>-<ip>",
+            "dev1.2.3.4": "dev<ip>",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(self.s.text(raw), expected)
+
+    def test_paths_after_flags_colons_and_file_urls(self) -> None:
+        cases = {
+            "cc -I/usr/include x.c": "cc -I<path> x.c",
+            "-o/tmp/out": "-o<path>",
+            "file:///var/lib/x": "file://<path>",
+            "open file:///home/otheruser/notes.txt": "open file://<path>",
+            "dir:/mnt/data": "dir:<path>",
+            "ip:2001:db8::1": "ip:<ip>",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(self.s.text(raw), expected)
+
+    def test_paths_with_spaces_are_redacted_whole(self) -> None:
+        cases = {
+            "at C:\\Users\\Some User\\AppData now": "at <path> now",
+            "in /Users/Jane Doe/x ok": "in <path> ok",
+            "see ~/My Images/disk.qcow2": "see <path>",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(self.s.text(raw), expected)
+
+    def test_home_dir_matches_whole_path_components_only(self) -> None:
+        s = Sanitizer(home_dirs=["/root", PLANTED_HOME])
+        self.assertEqual(s.text("/root/x and /root"), "<home>/x and <home>")
+        self.assertEqual(s.text("/rootfs/x"), "<path>")
+        self.assertEqual(s.text(f"{PLANTED_HOME}2/x"), "<path>")
+        self.assertNotIn("<home>", s.text(f"{PLANTED_HOME}2/x"))
 
     def test_nested_values_and_keys(self) -> None:
         out = self.s.sanitize({"bench-host-example": ["203.0.113.7", {"p": "/home/exampleuser"}], "n": 3, "b": True})

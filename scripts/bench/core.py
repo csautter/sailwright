@@ -1,8 +1,12 @@
 """Benchmark core: matrix loading, run order, run execution, results and reparse.
 
 The core is study agnostic. It never interprets log content: phases, checks
-and metrics come from the adapter. Every result line is sanitized centrally
-and validated against ``schema/result.schema.json`` before it is written.
+and metrics come from the adapter. Identifier fields (ids, names, dict keys)
+are validated against strict patterns; free-text fields are sanitized
+centrally. Every result line is validated against
+``schema/result.schema.json`` before it is written.
+
+The core sets no time limit on a run: adapters own their timeouts.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ import os
 import random
 import re
 import secrets
+import shutil
 import subprocess
 import time
 import traceback
@@ -30,6 +35,7 @@ from .adapter import (
     Invocation,
     Metric,
     ParsedLog,
+    Phase,
     RunContext,
     Subject,
     resolve_adapter,
@@ -43,7 +49,11 @@ BENCH_DIR_ENV = "SAILWRIGHT_BENCH_DIR"
 RESULTS_FILE = "results.jsonl"
 SESSION_FILE = "session.json"
 RUNS_DIR = "runs"
-NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,96}$")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,95}$")
+TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
+RECORD_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+UNIT_RE = re.compile(r"^\S{1,64}$")
 STUDY_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 ACCELERATOR_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -81,6 +91,7 @@ class SessionSummary:
     seed: int
     total: int = 0
     invalid: int = 0
+    failed_runs: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -129,6 +140,21 @@ def variant_hash(switches: Mapping[str, Any]) -> str:
     return "sha256:" + hashlib.sha256(canonical_json(dict(switches)).encode("utf-8")).hexdigest()
 
 
+def _check_finite(value: Any, where: str) -> None:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise BenchError(f"{where}: non-finite number {value!r} is not allowed")
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _check_finite(v, f"{where}.{k}")
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            _check_finite(v, f"{where}[{i}]")
+
+
+def _reject_constant(name: str) -> Any:
+    raise BenchError(f"matrix contains the non-finite number {name}")
+
+
 def parse_matrix(data: Any) -> Matrix:
     """Accept ``{"adapter"?, "study"?, "variants": [...]}`` or a bare list of variants."""
     if isinstance(data, list):
@@ -160,6 +186,10 @@ def parse_matrix(data: Any) -> Matrix:
             raise BenchError(f"duplicate variant name {name!r}")
         if not isinstance(switches, dict):
             raise BenchError(f"variant {name!r}: 'switches' must be an object")
+        for key in switches:
+            if not isinstance(key, str) or not NAME_RE.match(key):
+                raise BenchError(f"variant {name!r}: switch name {key!r} must match {NAME_RE.pattern}")
+        _check_finite(switches, f"variant {name!r} switches")
         extra = set(item) - {"name", "switches", "description"}
         if extra:
             raise BenchError(f"variant {name!r}: unknown keys {sorted(extra)}")
@@ -170,7 +200,7 @@ def parse_matrix(data: Any) -> Matrix:
 
 def load_matrix(path: Path) -> Matrix:
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(Path(path).read_text(encoding="utf-8"), parse_constant=_reject_constant)
     except (OSError, json.JSONDecodeError) as exc:
         raise BenchError(f"cannot read matrix: {exc}") from exc
     return parse_matrix(data)
@@ -200,14 +230,18 @@ def cleanup_run_dir(run_dir: Path, keep: Iterable[str]) -> list[str]:
     """Delete everything in ``run_dir`` except the given relative paths.
 
     Symlinks are removed, never followed. A kept directory is kept whole.
-    Returns the relative paths that were removed.
+    Returns the relative paths that were removed. A keep path that escapes the
+    run directory is ignored; everything else is still cleaned up, then
+    ``AdapterError`` names the rejected paths.
     """
     root = os.path.abspath(run_dir)
     keep_abs: set[str] = set()
+    rejected: list[str] = []
     for rel in keep:
         candidate = os.path.normpath(os.path.join(root, rel))
         if os.path.commonpath([root, candidate]) != root or candidate == root:
-            raise AdapterError(f"keep path escapes the run directory: {rel!r}")
+            rejected.append(str(rel))
+            continue
         keep_abs.add(candidate)
     removed: list[str] = []
 
@@ -228,19 +262,26 @@ def cleanup_run_dir(run_dir: Path, keep: Iterable[str]) -> list[str]:
 
     for name in sorted(os.listdir(root)):
         prune(os.path.join(root, name))
+    if rejected:
+        raise AdapterError(f"keep paths escape the run directory and were ignored: {rejected!r}")
     return removed
+
+
+def _identifier(value: Any, pattern: re.Pattern[str], what: str) -> str:
+    if not isinstance(value, str) or not pattern.match(value):
+        raise AdapterError(f"{what} must match {pattern.pattern}, got {value!r}")
+    return value
 
 
 def _metric(m: Any, source: str) -> dict[str, Any]:
     if not isinstance(m, Metric):
         raise AdapterError(f"expected Metric, got {type(m).__name__}")
+    name = _identifier(m.name, RECORD_NAME_RE, "metric name")
     if isinstance(m.value, bool) or not isinstance(m.value, (int, float)) or not math.isfinite(m.value):
-        raise AdapterError(f"metric {m.name!r} needs a finite number, got {m.value!r}")
-    if not isinstance(m.name, str) or not isinstance(m.unit, str) or not m.unit.strip():
-        raise AdapterError(f"metric {m.name!r} needs a string name and a non-empty unit")
-    out: dict[str, Any] = {"name": m.name, "value": m.value, "unit": m.unit}
+        raise AdapterError(f"metric {name!r} needs a finite number, got {m.value!r}")
+    out: dict[str, Any] = {"name": name, "value": m.value, "unit": _identifier(m.unit, UNIT_RE, f"metric {name!r} unit")}
     if m.phase is not None:
-        out["phase"] = str(m.phase)
+        out["phase"] = _identifier(m.phase, RECORD_NAME_RE, f"metric {name!r} phase")
     out["source"] = source
     return out
 
@@ -248,29 +289,89 @@ def _metric(m: Any, source: str) -> dict[str, Any]:
 def _check(c: Any, source: str) -> dict[str, Any]:
     if not isinstance(c, Check) or not isinstance(c.passed, bool):
         raise AdapterError(f"expected Check with a boolean 'passed', got {c!r}")
-    return {"name": str(c.name), "passed": c.passed, "detail": str(c.detail), "source": source}
+    name = _identifier(c.name, RECORD_NAME_RE, "check name")
+    return {"name": name, "passed": c.passed, "detail": str(c.detail), "source": source}
+
+
+def _convert_each(
+    items: Iterable[Any], convert: Callable[[Any], dict[str, Any]], error_check: str, source: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Convert items one by one; a malformed item becomes a failed check, the rest survive."""
+    good: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    for item in items:
+        try:
+            good.append(convert(item))
+        except Exception as exc:  # noqa: BLE001 - one bad item costs that item only
+            errors.append({"name": error_check, "passed": False, "detail": _exc_detail(exc), "source": source})
+    return good, errors
+
+
+def _phase_metric(phase: Any) -> dict[str, Any]:
+    if not isinstance(phase, Phase):
+        raise AdapterError(f"expected Phase, got {type(phase).__name__}")
+    return _metric(Metric(PHASE_METRIC, phase.duration_s, "s", phase=phase.name), "log")
 
 
 def parsed_to_records(parsed: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Convert an adapter's ParsedLog into result metrics and checks (source ``log``)."""
+    """Convert an adapter's ParsedLog into result metrics and checks (source ``log``).
+
+    A malformed phase, metric or check is dropped and reported as a failed
+    ``adapter_error.parse`` check; the other records are kept.
+    """
     if not isinstance(parsed, ParsedLog):
         raise AdapterError(f"parse() must return ParsedLog, got {type(parsed).__name__}")
-    metrics = []
-    for phase in parsed.phases:
-        metrics.append(_metric(Metric(PHASE_METRIC, phase.duration_s, "s", phase=phase.name), "log"))
-    metrics.extend(_metric(m, "log") for m in parsed.metrics)
-    checks = [_check(c, "log") for c in parsed.checks]
-    return metrics, checks
+    stage = "adapter_error.parse"
+    phases, phase_errors = _convert_each(parsed.phases, _phase_metric, stage, "log")
+    metrics, metric_errors = _convert_each(parsed.metrics, lambda m: _metric(m, "log"), stage, "log")
+    checks, check_errors = _convert_each(parsed.checks, lambda c: _check(c, "log"), stage, "log")
+    return phases + metrics, checks + phase_errors + metric_errors + check_errors
 
 
 def _subject(s: Any) -> dict[str, str]:
     if not isinstance(s, Subject):
         raise AdapterError(f"subject() must return Subject, got {type(s).__name__}")
-    out = {"os": str(s.os), "arch": str(s.arch)}
-    for key in ("os_version", "edition", "builder", "backend"):
+    out = {
+        "os": _identifier(s.os, TOKEN_RE, "subject os"),
+        "arch": _identifier(s.arch, TOKEN_RE, "subject arch"),
+    }
+    for key in ("os_version", "edition"):
         value = getattr(s, key)
         if value is not None:
             out[key] = str(value)
+    for key in ("builder", "backend"):
+        value = getattr(s, key)
+        if value is not None:
+            out[key] = _identifier(value, TOKEN_RE, f"subject {key}")
+    return out
+
+
+SUBJECT_FREE_TEXT = ("os_version", "edition")
+HOST_FREE_TEXT = ("cpu_model", "os", "os_release")
+
+
+def sanitize_record(record: dict[str, Any], sanitizer: Sanitizer) -> dict[str, Any]:
+    """Return a copy with every free-text field sanitized and identifiers left as they are.
+
+    Free text: subject ``os_version``/``edition``, host CPU model, OS and
+    release, tool version values, switch values and check details. Ids,
+    names, units and dict keys are identifiers: the schema validates them.
+    """
+    out = dict(record)
+    out["subject"] = {
+        k: sanitizer.sanitize(v) if k in SUBJECT_FREE_TEXT else v for k, v in record["subject"].items()
+    }
+    host = dict(record["host"])
+    for key in HOST_FREE_TEXT:
+        host[key] = sanitizer.sanitize(host[key])
+    host["tool_versions"] = {k: sanitizer.sanitize(v) for k, v in record["host"]["tool_versions"].items()}
+    out["host"] = host
+    variant = dict(record["variant"])
+    variant["switches"] = {k: sanitizer.sanitize(v) for k, v in record["variant"]["switches"].items()}
+    out["variant"] = variant
+    validity_ = dict(record["validity"])
+    validity_["checks"] = [{**c, "detail": sanitizer.sanitize(c["detail"])} for c in record["validity"]["checks"]]
+    out["validity"] = validity_
     return out
 
 
@@ -350,12 +451,24 @@ class Runner:
         session_checks: list[dict[str, Any]] = []
         tool_versions: dict[str, str] = {}
         try:
-            raw_versions = self.adapter.tool_versions()
-            tool_versions = {str(k): str(v) for k, v in dict(raw_versions).items()}
+            raw_versions = dict(self.adapter.tool_versions())
         except Exception as exc:  # noqa: BLE001 - adapter failures must not abort the session
+            raw_versions = {}
             session_checks.append(
                 {"name": "adapter_error.tool_versions", "passed": False, "detail": _exc_detail(exc), "source": "core"}
             )
+        for key, value in raw_versions.items():
+            if isinstance(key, str) and TOOL_NAME_RE.match(key):
+                tool_versions[key] = str(value)
+            else:
+                session_checks.append(
+                    {
+                        "name": "adapter_error.tool_versions",
+                        "passed": False,
+                        "detail": f"tool name must match {TOOL_NAME_RE.pattern}; entry dropped",
+                        "source": "core",
+                    }
+                )
 
         summary = SessionSummary(session_id=session_id, session_dir=session_dir, results_path=results_path, seed=seed)
         common = {
@@ -371,13 +484,19 @@ class Runner:
             try:
                 record = self._execute(session_dir, run_id, index, variant, rep, common)
             except Exception as exc:  # noqa: BLE001 - one broken run never aborts the matrix
-                record = self._fallback_record(run_id, index, variant, rep, common, exc)
-            with results_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, sort_keys=False, ensure_ascii=False) + "\n")
+                record = self._safe_fallback(run_id, index, variant, rep, common, exc)
+            if record is not None:
+                with results_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(record, sort_keys=False, ensure_ascii=False) + "\n")
             summary.total += 1
-            if not record["validity"]["valid"]:
+            valid = record is not None and record["validity"]["valid"]
+            if not valid:
                 summary.invalid += 1
-            state = "valid" if record["validity"]["valid"] else "INVALID " + ",".join(record["validity"]["failed_checks"])
+                summary.failed_runs.append(run_id)
+            if record is None:
+                state = "INVALID, no result line written"
+            else:
+                state = "valid" if valid else "INVALID " + ",".join(record["validity"]["failed_checks"])
             self.log(f"[{index + 1}/{len(order)}] {variant.name} rep {rep}: {state}")
         return summary
 
@@ -431,7 +550,13 @@ class Runner:
         log_metrics, log_checks = guard("parse", lambda: parsed_to_records(adapter.parse(_read_log(log_path))), ([], []))
         metrics.extend(log_metrics)
         checks.extend(log_checks)
-        checks.extend(guard("post_run_checks", lambda: [_check(c, "run") for c in adapter.post_run_checks(ctx)], []))
+        run_checks, run_check_errors = guard(
+            "post_run_checks",
+            lambda: _convert_each(adapter.post_run_checks(ctx), lambda c: _check(c, "run"), "adapter_error.post_run_checks", "core"),
+            ([], []),
+        )
+        checks.extend(run_checks)
+        checks.extend(run_check_errors)
         size = guard("artifact_size", lambda: adapter.artifact_size(ctx), None)
         if size is not None:
             metric = guard("artifact_size", lambda: _metric(Metric(ARTIFACT_METRIC, size, "bytes"), "run"), None)
@@ -496,7 +621,7 @@ class Runner:
         }
 
     def _finish(self, record: dict[str, Any]) -> dict[str, Any]:
-        clean = self.sanitizer.sanitize(record)
+        clean = sanitize_record(record, self.sanitizer)
         errors = validate_result(clean)
         if errors:
             raise BenchError("result line does not match the schema: " + "; ".join(errors[:5]))
@@ -522,6 +647,69 @@ class Runner:
             checks=checks,
         )
         return self._finish(record)
+
+    def _safe_fallback(self, run_id, index, variant, rep, common, exc) -> dict[str, Any] | None:
+        """Fallback line for a failed run; never raises. None only if no valid line can be built."""
+        try:
+            return self._fallback_record(run_id, index, variant, rep, common, exc)
+        except Exception as fallback_exc:  # noqa: BLE001 - the matrix must go on
+            try:
+                return self._minimal_record(run_id, index, variant, rep, common, exc, fallback_exc)
+            except Exception as minimal_exc:  # noqa: BLE001 - log and continue with the next run
+                self.log(f"bench core: no result line for {run_id}: {_exc_detail(minimal_exc)}")
+                return None
+
+    def _minimal_record(self, run_id, index, variant, rep, common, exc, fallback_exc) -> dict[str, Any] | None:
+        """A line with only harness-controlled values, for when even the fallback line was invalid."""
+
+        def detail(e: BaseException) -> str:
+            try:
+                return self.sanitizer.text(_exc_detail(e))
+            except Exception:  # noqa: BLE001
+                return type(e).__name__
+
+        record = {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": run_id,
+            "session_id": common["session_id"],
+            "timestamp": utc_now(),
+            "adapter": self.adapter_cls.name,
+            "study": common["study"],
+            "subject": {"os": "unknown", "arch": "unknown"},
+            "host": {
+                "label": "unknown-unknown-unknown",
+                "cpu_model": "unknown",
+                "cpu_cores": None,
+                "ram_bytes": None,
+                "os": "unknown",
+                "os_release": "unknown",
+                "tool_versions": {},
+            },
+            "environment": self.environment,
+            "accelerator": "unknown",
+            "variant": {"name": variant.name, "switches": {}, "hash": variant_hash({})},
+            "repetition": rep,
+            "n_reps": common["n_reps"],
+            "single_sample": common["n_reps"] == 1,
+            "order_index": index,
+            "seed": common["seed"],
+            "git_commit": self.commit if re.fullmatch(r"[0-9a-f]{7,64}", str(self.commit)) else "unknown",
+            "exit_code": None,
+            "raw_log": f"{run_id}.log",
+            "metrics": [],
+            "validity": validity(
+                [
+                    {"name": "core_error", "passed": False, "detail": detail(exc), "source": "core"},
+                    {"name": "core_error.fallback", "passed": False, "detail": detail(fallback_exc), "source": "core"},
+                    {"name": EXIT_CHECK, "passed": False, "detail": "no exit code", "source": "core"},
+                ]
+            ),
+        }
+        errors = validate_result(record)
+        if errors:
+            self.log(f"bench core: no result line for {run_id}: {errors[0]}")
+            return None
+        return record
 
 
 def _exc_detail(exc: BaseException) -> str:
@@ -595,7 +783,8 @@ def reparse_session(
 
     tmp = session_dir / f"{RESULTS_FILE}.tmp-{stamp}"
     tmp.write_text("".join(f"{l}\n" for l in out_lines), encoding="utf-8")
-    os.replace(results_path, backup)
+    # Copy, then replace atomically: results.jsonl exists at every moment.
+    shutil.copy2(results_path, backup)
     os.replace(tmp, results_path)
     return summary
 
@@ -627,7 +816,7 @@ def _reparse_line(line, lineno, session_dir, adapter_override, adapters, sanitiz
     checks = [c for c in record["validity"]["checks"] if c["source"] != "log"] + log_checks
     record["validity"] = validity(checks)
     record["reparsed_at"] = now
-    clean = sanitizer.sanitize(record)
+    clean = sanitize_record(record, sanitizer)
     errors = validate_result(clean)
     if errors:
         summary.notes.append(f"line {lineno}: rebuilt line does not match the schema ({errors[0]}), kept unchanged")

@@ -7,6 +7,11 @@ Usage (from the repository root):
     python3 -m scripts.bench.bench plot --session SESSION
 
 ``python3 scripts/bench/bench.py ...`` works as well.
+
+Exit codes: 0 when every run is valid (and for successful ``reparse`` and
+``plot``); 1 when ``run`` completed the whole matrix but at least one run is
+invalid (the summary lists the failed run ids); 2 for usage and harness
+errors.
 """
 
 from __future__ import annotations
@@ -66,8 +71,10 @@ def cmd_run(args: argparse.Namespace, bench_dir: Path) -> int:
     runner = Runner(resolve_adapter(adapter_spec), bench_dir, cleanup=not args.no_cleanup, log=print)
     summary = runner.run(matrix, args.reps, seed=args.seed)
     print(f"session {summary.session_id}: {summary.total} runs, {summary.invalid} invalid, seed {summary.seed}")
+    if summary.failed_runs:
+        print("invalid runs: " + ", ".join(summary.failed_runs))
     print(f"results: {summary.results_path}")
-    return 0
+    return 1 if summary.invalid else 0
 
 
 def cmd_reparse(args: argparse.Namespace, bench_dir: Path) -> int:

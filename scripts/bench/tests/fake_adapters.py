@@ -36,8 +36,10 @@ class FakeBuildAdapter(Adapter):
     """Simulated image build. Log lines: ``fake-phase <name> <seconds>``,
     ``fake-metric <name> <value> <unit>``, ``fake-check <name> ok|bad <detail>``.
 
-    Switch ``behaviour``: ok (default), exit3, raise, check_fail, bad_switch, bad_return.
+    Switch ``behaviour``: ok (default), exit3, raise, check_fail, bad_switch, bad_return,
+    bad_names (the log yields a metric and a check whose names break the schema).
     Switch ``keep``: list of run-dir files to keep besides the raw log.
+    Switch ``os``: subject OS (default ``fakeos``).
     """
 
     name = "fake_build"
@@ -58,6 +60,8 @@ class FakeBuildAdapter(Adapter):
                 raise RuntimeError("simulated adapter crash")
             log.write("fake-phase install 12.25\n")
             log.write("fake-metric cache_hits 3 count\n")
+            if behaviour == "bad_names":
+                log.write("fake-badmetric\nfake-badcheck\n")
             if behaviour == "check_fail":
                 log.write("fake-check marker bad marker file missing\n")
             else:
@@ -81,6 +85,10 @@ class FakeBuildAdapter(Adapter):
                 parsed.metrics.append(Metric(parts[1], float(parts[2]), parts[3]))
             elif parts[0] == "fake-check" and len(parts) >= 3:
                 parsed.checks.append(Check(parts[1], parts[2] == "ok", parts[3] if len(parts) > 3 else ""))
+            elif parts[0] == "fake-badmetric":
+                parsed.metrics.append(Metric("cache hits per sec", 1.0, "1/s"))
+            elif parts[0] == "fake-badcheck":
+                parsed.checks.append(Check("bad check name", True, ""))
         if not any(c.name == "marker" for c in parsed.checks):
             parsed.checks.append(Check("marker", False, "no marker check in log"))
         return parsed
@@ -94,7 +102,9 @@ class FakeBuildAdapter(Adapter):
         return image.stat().st_size if image.is_file() else None
 
     def subject(self, switches: Mapping[str, Any]) -> Subject:
-        return Subject(os="fakeos", os_version="1.0", edition="server", arch="amd64", builder="fake-builder")
+        return Subject(
+            os=str(switches.get("os", "fakeos")), os_version="1.0", edition="server", arch="amd64", builder="fake-builder"
+        )
 
     def accelerator(self, switches: Mapping[str, Any]) -> str:
         return str(switches.get("accel", "tcg"))
@@ -140,7 +150,7 @@ class LeakyFakeAdapter(FakeBuildAdapter):
     def tool_versions(self) -> Mapping[str, str]:
         return {
             "fake-builder": f"1.2.3 ({PLANTED_HOME}/bin/fake-builder, {PLANTED_USER}@{PLANTED_HOST})",
-            f"mirror-{PLANTED_HOST}": f"http://{PLANTED_IPV4}/pkgs fe80::1%eth0 {PLANTED_IPV6}",
+            "mirror": f"{PLANTED_HOST} http://{PLANTED_IPV4}/pkgs fe80::1%eth0 {PLANTED_IPV6}",
             "cache": "C:\\Users\\exampleuser\\cache /var/tmp/sailwright 52:54:00:12:34:56",
         }
 

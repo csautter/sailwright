@@ -29,9 +29,9 @@
     "validity"
   ],
   "properties": {
-    "schema_version": {"const": 1, "description": "Bumped on incompatible changes to this schema."},
-    "run_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$"},
-    "session_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$"},
+    "schema_version": {"const": 1, "description": "Bumped on incompatible changes to this schema; see the schema evolution rule in scripts/bench/README.md."},
+    "run_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+    "session_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
     "timestamp": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$", "description": "UTC start time of the run."},
     "reparsed_at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$", "description": "UTC time of the last reparse, if any."},
     "adapter": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
@@ -41,12 +41,12 @@
       "additionalProperties": false,
       "required": ["os", "arch"],
       "properties": {
-        "os": {"type": "string"},
-        "os_version": {"type": "string"},
-        "edition": {"type": "string"},
-        "arch": {"type": "string"},
-        "builder": {"type": "string"},
-        "backend": {"type": "string"}
+        "os": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$", "description": "Identifier, not sanitized."},
+        "os_version": {"type": "string", "description": "Free text, sanitized."},
+        "edition": {"type": "string", "description": "Free text, sanitized."},
+        "arch": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$", "description": "Identifier, not sanitized."},
+        "builder": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$", "description": "Identifier, not sanitized."},
+        "backend": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$", "description": "Identifier, not sanitized."}
       }
     },
     "host": {
@@ -60,7 +60,7 @@
         "ram_bytes": {"type": ["integer", "null"], "minimum": 1},
         "os": {"type": "string"},
         "os_release": {"type": "string"},
-        "tool_versions": {"type": "object", "additionalProperties": {"type": "string"}}
+        "tool_versions": {"type": "object", "propertyNames": {"pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,95}$"}, "additionalProperties": {"type": "string"}}
       }
     },
     "environment": {"enum": ["host", "container"]},
@@ -70,8 +70,8 @@
       "additionalProperties": false,
       "required": ["name", "switches", "hash"],
       "properties": {
-        "name": {"type": "string", "pattern": "^[A-Za-z0-9._<>-]{1,128}$"},
-        "switches": {"type": "object"},
+        "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$"},
+        "switches": {"type": "object", "propertyNames": {"pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$"}},
         "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "SHA-256 over canonical JSON of the switches as given in the matrix."}
       }
     },
@@ -82,7 +82,7 @@
     "seed": {"type": "integer", "minimum": 0, "description": "Seed of the randomized run order."},
     "git_commit": {"type": "string", "pattern": "^([0-9a-f]{7,64}|unknown)$"},
     "exit_code": {"type": ["integer", "null"], "description": "Null when the adapter did not return an exit code."},
-    "raw_log": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$", "description": "File name of the local raw log (no path)."},
+    "raw_log": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$", "description": "File name of the local raw log (no path)."},
     "metrics": {
       "type": "array",
       "items": {
@@ -90,10 +90,10 @@
         "additionalProperties": false,
         "required": ["name", "value", "unit", "source"],
         "properties": {
-          "name": {"type": "string", "pattern": "^[A-Za-z0-9._:<>-]{1,128}$"},
+          "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
           "value": {"type": "number"},
           "unit": {"type": "string", "pattern": "^\\S+$"},
-          "phase": {"type": "string", "pattern": "^[A-Za-z0-9._:<>-]{1,128}$"},
+          "phase": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
           "source": {"enum": ["core", "run", "log"], "description": "core: measured by the harness; run: adapter before cleanup; log: parsed from the raw log (rebuilt by reparse)."}
         }
       }
@@ -112,9 +112,9 @@
             "additionalProperties": false,
             "required": ["name", "passed", "detail", "source"],
             "properties": {
-              "name": {"type": "string", "pattern": "^[A-Za-z0-9._:<>-]{1,128}$"},
+              "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
               "passed": {"type": "boolean"},
-              "detail": {"type": "string"},
+              "detail": {"type": "string", "description": "Free text, sanitized."},
               "source": {"enum": ["core", "run", "log"]}
             }
           }

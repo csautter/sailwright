@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts.bench import bench
-from scripts.bench.adapter import AdapterError, register_adapter, resolve_adapter
+from scripts.bench.adapter import AdapterError, Subject, register_adapter, resolve_adapter
 from scripts.bench.core import (
     BenchError,
     Matrix,
@@ -19,6 +19,7 @@ from scripts.bench.core import (
     Variant,
     cleanup_run_dir,
     default_bench_dir,
+    load_matrix,
     load_results,
     parse_matrix,
     plan_order,
@@ -122,6 +123,20 @@ class MatrixAndOrderTest(TempDirTest):
                 parse_matrix(bad)
         with self.assertRaises(BenchError):
             plan_order(self.VARIANTS, 0, seed=1)
+
+    def test_matrix_rejects_non_finite_numbers_and_bad_names(self) -> None:
+        path = self.tmp / "m.json"
+        for text in ('[{"name": "a", "switches": {"x": NaN}}]', '[{"name": "a", "switches": {"x": [Infinity]}}]'):
+            path.write_text(text)
+            with self.subTest(text=text), self.assertRaises(BenchError):
+                load_matrix(path)
+        for data in (
+            [{"name": "a", "switches": {"x": float("nan")}}],
+            [{"name": "..", "switches": {}}],
+            [{"name": "a", "switches": {"bad key": 1}}],
+        ):
+            with self.subTest(data=data), self.assertRaises(BenchError):
+                parse_matrix(data)
 
     def test_variant_hash_is_stable_over_key_order(self) -> None:
         self.assertEqual(variant_hash({"a": 1, "b": [1, 2]}), variant_hash({"b": [1, 2], "a": 1}))
@@ -245,11 +260,88 @@ class EndToEndTest(TempDirTest):
         outside.write_text("keep me")
         (run_dir / "raw.log").write_text("log")
         (run_dir / "link").symlink_to(outside)
+        (run_dir / "disk.img").write_bytes(b"\0" * 16)
         with self.assertRaises(AdapterError):
             cleanup_run_dir(run_dir, ["raw.log", "../outside.txt"])
-        cleanup_run_dir(run_dir, ["raw.log"])
+        # The escaping entry is ignored; everything else is still cleaned up.
         self.assertEqual([p.name for p in run_dir.iterdir()], ["raw.log"])
         self.assertTrue(outside.is_file())
+
+    def test_escaping_keep_entry_does_not_block_cleanup_in_a_run(self) -> None:
+        summary, lines = self.run_matrix(FakeBuildAdapter, [Variant("a", {"keep": ["../x", "manifest.json"]})], reps=1)
+        run_dir = summary.session_dir / "runs" / lines[0]["run_id"]
+        self.assertEqual(sorted(p.name for p in run_dir.iterdir()), sorted([lines[0]["raw_log"], "manifest.json"]))
+        self.assertIn("adapter_error.cleanup", lines[0]["validity"]["failed_checks"])
+
+    def test_identifiers_named_like_local_user_or_host_are_not_rewritten(self) -> None:
+        sanitizer = Sanitizer(hostnames=["build"], usernames=["ubuntu", "fake"], home_dirs=[PLANTED_HOME])
+        runner = Runner(
+            FakeBuildAdapter, self.tmp, sanitizer=sanitizer, host=FAKE_HOST, environment="host", commit=COMMIT
+        )
+        variants = (Variant("ubuntu", {"os": "ubuntu"}), Variant("build", {}), Variant("ubuntu_x", {"note": "ubuntu"}))
+        summary = runner.run(Matrix(variants=variants), reps=2, seed=5)
+        lines = read_lines(summary.results_path)
+        self.assertEqual((summary.total, summary.invalid, len(lines)), (6, 0, 6))
+        for line in lines:
+            self.assertEqual(validate_result(line), [])
+            self.assertTrue(line["validity"]["valid"], line["validity"])
+            self.assertEqual(line["adapter"], "fake_build")
+            self.assertEqual(line["subject"]["builder"], "fake-builder")
+            self.assertEqual(line["host"]["tool_versions"], {"fake-builder": "1.2.3"})
+            self.assertIn(line["variant"]["name"], line["run_id"])
+        names = {line["variant"]["name"] for line in lines}
+        self.assertEqual(names, {"ubuntu", "build", "ubuntu_x"})
+        ubuntu = next(l for l in lines if l["variant"]["name"] == "ubuntu")
+        self.assertEqual(ubuntu["subject"]["os"], "ubuntu")
+        # Free text is still sanitized.
+        ubuntu_x = next(l for l in lines if l["variant"]["name"] == "ubuntu_x")
+        self.assertEqual(ubuntu_x["variant"]["switches"], {"note": "<user>"})
+
+    def test_bad_names_cost_one_record_not_the_run(self) -> None:
+        _, lines = self.run_matrix(FakeBuildAdapter, [Variant("bad", {"behaviour": "bad_names"})], reps=1)
+        line = lines[0]
+        self.assertEqual(validate_result(line), [])
+        self.assertEqual(line["exit_code"], 0)
+        self.assertFalse(line["validity"]["valid"])
+        self.assertEqual(line["validity"]["failed_checks"], ["adapter_error.parse", "adapter_error.parse"])
+        self.assertEqual(line["subject"]["os"], "fakeos")
+        names = {m["name"] for m in line["metrics"]}
+        self.assertLessEqual({"wall_time", "phase_duration", "cache_hits", "artifact_size"}, names)
+        self.assertNotIn("cache hits per sec", names)
+        checks = {c["name"]: c["passed"] for c in line["validity"]["checks"]}
+        self.assertTrue(checks["exit_code"])
+        self.assertTrue(checks["marker"])
+
+    def test_bad_subject_and_tool_names_are_reported_not_fatal(self) -> None:
+        class OddAdapter(FakeBuildAdapter):
+            name = "fake_odd"
+
+            def subject(self, switches):
+                return Subject(os="Some OS 11", arch="amd64")
+
+            def tool_versions(self):
+                return {"good-tool": "2.0", "bad tool": "1.0"}
+
+        _, lines = self.run_matrix(OddAdapter, [Variant("a", {})], reps=1)
+        line = lines[0]
+        self.assertEqual(validate_result(line), [])
+        self.assertEqual(line["host"]["tool_versions"], {"good-tool": "2.0"})
+        self.assertEqual(line["subject"], {"os": "unknown", "arch": "unknown"})
+        self.assertIn("adapter_error.subject", line["validity"]["failed_checks"])
+        self.assertIn("adapter_error.tool_versions", line["validity"]["failed_checks"])
+        self.assertEqual(line["exit_code"], 0)
+
+    def test_failing_fallback_never_aborts_the_matrix(self) -> None:
+        runner = make_runner(FakeBuildAdapter, self.tmp)
+        with mock.patch.object(Runner, "_finish", side_effect=BenchError("simulated schema failure")):
+            summary = runner.run(Matrix(variants=(Variant("a", {}), Variant("b", {}))), reps=2, seed=1)
+        lines = read_lines(summary.results_path)
+        self.assertEqual((summary.total, summary.invalid, len(lines)), (4, 4, 4))
+        self.assertEqual(summary.failed_runs, [l["run_id"] for l in lines])
+        for line in lines:
+            self.assertEqual(validate_result(line), [])
+            self.assertIn("core_error", line["validity"]["failed_checks"])
+            self.assertIn("core_error.fallback", line["validity"]["failed_checks"])
 
     def test_sanitization_of_every_string(self) -> None:
         summary, lines = self.run_matrix(
@@ -304,6 +396,21 @@ class ReparseTest(TempDirTest):
                 [c for c in new["validity"]["checks"] if c["source"] != "log"],
                 [c for c in old["validity"]["checks"] if c["source"] != "log"],
             )
+
+    def test_reparse_keeps_results_file_in_place_until_replaced(self) -> None:
+        summary = make_runner(FakeRuntimeAdapter, self.tmp).run(Matrix(variants=(Variant("a", {}),)), reps=1, seed=1)
+        before = summary.results_path.read_text(encoding="utf-8")
+        seen: list[bool] = []
+        real_replace = os.replace
+
+        def replace(src, dst):
+            seen.append(summary.results_path.is_file())
+            return real_replace(src, dst)
+
+        with mock.patch("scripts.bench.core.os.replace", side_effect=replace):
+            result = reparse_session(summary.session_dir, sanitizer=Sanitizer.for_local_host())
+        self.assertEqual(seen, [True])
+        self.assertEqual(result.backup_path.read_text(encoding="utf-8"), before)
 
     def test_reparse_with_recorded_adapter_is_idempotent(self) -> None:
         summary = make_runner(FakeRuntimeAdapter, self.tmp).run(Matrix(variants=(Variant("a", {}),)), reps=2, seed=1)
@@ -372,6 +479,30 @@ class CliTest(TempDirTest):
             self.assertEqual(code, 0, out)
             self.assertIn("a: 2/2 valid runs", out)
             self.assertIn("not implemented", out)
+
+    def test_run_with_invalid_runs_exits_1_after_the_whole_matrix(self) -> None:
+        matrix = self.tmp / "matrix.json"
+        matrix.write_text(json.dumps({"adapter": "fake_build", "variants": [{"name": "ok"}, {"name": "bad", "switches": {"behaviour": "exit3"}}]}))
+        bench_dir = self.tmp / "out"
+        code, out = self.call("--bench-dir", str(bench_dir), "run", "--matrix", str(matrix), "--reps", "2", "--seed", "4")
+        self.assertEqual(code, 1, out)
+        self.assertIn("4 runs, 2 invalid", out)
+        (session_dir,) = [p for p in bench_dir.iterdir() if p.is_dir()]
+        lines = read_lines(session_dir / "results.jsonl")
+        self.assertEqual(len(lines), 4)
+        failed = [l["run_id"] for l in lines if not l["validity"]["valid"]]
+        self.assertEqual(len(failed), 2)
+        self.assertIn("invalid runs: " + ", ".join(failed), out)
+        self.assertIn("results: ", out)
+
+    def test_plot_reads_only_results_jsonl(self) -> None:
+        summary = make_runner(FakeRuntimeAdapter, self.tmp).run(Matrix(variants=(Variant("a", {}),)), reps=2, seed=1)
+        lone = self.tmp / "lone"
+        lone.mkdir()
+        (lone / "results.jsonl").write_bytes(summary.results_path.read_bytes())
+        code, out = self.call("plot", "--session", str(lone))
+        self.assertEqual(code, 0, out)
+        self.assertIn("a: 2/2 valid runs", out)
 
     def test_adapter_flag_overrides_matrix_and_errors_exit_2(self) -> None:
         matrix = self.tmp / "matrix.json"

@@ -1,8 +1,8 @@
 """A tiny validator for the JSON Schema subset used by the result schema.
 
 Supported keywords: type (name or list of names), properties, required,
-additionalProperties (bool or schema), items, enum, pattern (``re.search``),
-minimum, const. ``$schema``, ``$id``, ``title`` and ``description`` are
+additionalProperties (bool or schema), propertyNames, items, enum, pattern
+(``re.search``), minimum, const. ``$schema``, ``$id``, ``title`` and ``description`` are
 annotations. Any other keyword is rejected so the schema cannot silently rely
 on behaviour this validator does not implement.
 """
@@ -19,7 +19,18 @@ SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
 RESULT_SCHEMA_PATH = SCHEMA_DIR / "result.schema.json"
 
 KEYWORDS = frozenset(
-    {"type", "properties", "required", "additionalProperties", "items", "enum", "pattern", "minimum", "const"}
+    {
+        "type",
+        "properties",
+        "required",
+        "additionalProperties",
+        "propertyNames",
+        "items",
+        "enum",
+        "pattern",
+        "minimum",
+        "const",
+    }
 )
 ANNOTATIONS = frozenset({"$schema", "$id", "title", "description"})
 
@@ -64,6 +75,8 @@ def check_schema(schema: Any, path: str = "#") -> None:
         check_schema(sub, f"{path}/properties/{name}")
     if isinstance(schema.get("additionalProperties"), dict):
         check_schema(schema["additionalProperties"], f"{path}/additionalProperties")
+    if "propertyNames" in schema:
+        check_schema(schema["propertyNames"], f"{path}/propertyNames")
     if "items" in schema:
         check_schema(schema["items"], f"{path}/items")
 
@@ -94,7 +107,10 @@ def validate(instance: Any, schema: dict[str, Any], path: str = "$") -> list[str
             if key not in instance:
                 errors.append(f"{path}: missing required property {key!r}")
         additional = schema.get("additionalProperties", True)
+        names = schema.get("propertyNames")
         for key, value in instance.items():
+            if names is not None:
+                errors.extend(validate(key, names, f"{path} key {key!r}"))
             if key in props:
                 errors.extend(validate(value, props[key], f"{path}.{key}"))
             elif additional is False:
