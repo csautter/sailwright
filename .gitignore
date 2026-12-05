@@ -100,3 +100,6 @@ docs/reviews/
 
 # Scratch directories of the arm64 seed ISO script (create-cidata.sh)
 .cidata.*/
+
+# Agent orchestrator: local project config and state, never committed
+/.orchestrator/
