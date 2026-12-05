@@ -492,28 +492,50 @@ func TestUbuntuQemuPerfTcgThreadAndTbSize(t *testing.T) {
 	})
 }
 
-// macOS CI runs arm64 under TCG with a 512 MiB translation cache; a zero
-// perf_tcg_tb_size keeps that, a positive one replaces it.
+// macOS CI runs arm64 under TCG with a 512 MiB translation cache and the
+// fallback CPU model by default.
 func TestUbuntuQemuPerfTcgTbSizeKeepsMacOSCIDefault(t *testing.T) {
 	t.Parallel()
 	requirePacker(t)
 
 	cases := loadQemuArgvCases(t)
 	tc := cases.find(t, "darwin-arm64-hvf-server")
-	accel := func(inputs map[string]any) any {
-		return inputs["qemuargs"].([]any)[0].([]any)[1]
-	}
+	const fallbackCPU = "max,sve=off,sme=off,pauth-impdef=on"
 	for _, check := range []struct {
-		tbSize string
-		want   string
+		name      string
+		vars      map[string]string
+		wantAccel string
+		wantCPU   string
 	}{
-		{tbSize: "0", want: "tcg,thread=multi,tb-size=512"},
-		{tbSize: "256", want: "tcg,thread=multi,tb-size=256"},
+		{name: "defaults", vars: map[string]string{"perf_tcg_tb_size": "0"},
+			wantAccel: "tcg,thread=multi,tb-size=512", wantCPU: fallbackCPU},
+		{name: "tb-size override", vars: map[string]string{"perf_tcg_tb_size": "256"},
+			wantAccel: "tcg,thread=multi,tb-size=256", wantCPU: fallbackCPU},
+		{name: "CPU model override", vars: map[string]string{"perf_arm64_tcg_cpu_model": "cortex-a76"},
+			wantAccel: "tcg,thread=multi,tb-size=512", wantCPU: "cortex-a76"},
 	} {
-		got := mustEvalUbuntuQemuInputs(t, cases, tc, map[string]string{"is_ci": "true", "perf_tcg_tb_size": check.tbSize}, nil)
-		if accel(got) != check.want {
-			t.Errorf("perf_tcg_tb_size=%s on macOS CI: expected -accel %q, got %q", check.tbSize, check.want, accel(got))
-		}
+		t.Run(check.name, func(t *testing.T) {
+			check.vars["is_ci"] = "true"
+			got := mustEvalUbuntuQemuInputs(t, cases, tc, check.vars, nil)
+			for _, option := range []struct{ name, want string }{
+				{"-accel", check.wantAccel},
+				{"-cpu", check.wantCPU},
+			} {
+				var values []any
+				for _, raw := range got["qemuargs"].([]any) {
+					arg := raw.([]any)
+					if len(arg) == 2 && arg[0] == option.name {
+						values = append(values, arg[1])
+					}
+				}
+				if len(values) != 1 || values[0] != option.want {
+					t.Errorf("expected one qemuargs %s value %q, got %q", option.name, option.want, values)
+				}
+			}
+			if cpu := got["source"].(map[string]any)["cpu_model"]; cpu != check.wantCPU {
+				t.Errorf("expected source cpu_model %q, got %q", check.wantCPU, cpu)
+			}
+		})
 	}
 }
 
