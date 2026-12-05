@@ -235,8 +235,9 @@ rendered user-data and the variant's meta-data to its `cidata` CD via
 `cd_content`. On arm64 both wrappers render the same Packer local with
 `packer console` and build the seed ISO with `xorriso`. The explicit arm64
 `-drive` arguments replace the plugin's drive list, so the wrappers retain the
-existing virtio-blk seed attachment and seed ISO path. Use separate checkouts
-for simultaneous arm64 builds of the same variant with different switches.
+existing virtio-blk seed attachment and seed ISO path. The arm64 seed ISO is
+regenerated before every build. Concurrent builds of the same target are
+unsupported because they share the output directory.
 
 The seed is read via the boot command's `autoinstall ds=nocloud` argument.
 It configures DHCP for Ethernet interfaces matching `e*` and extends the live

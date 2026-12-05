@@ -25,6 +25,8 @@ const (
 	// The same expression as capture.py --expression current.
 	// Express the seed as the original logical cd_files entries. Separate
 	// tests check the source binding, the rendered bytes and the raw CD argv.
+	// The cloud-init/qemu-<type>/user-data entry is a logical placeholder for the
+	// rendered cd_content user-data; no such file exists.
 	ubuntuQemuInputsExpression = `jsonencode(merge({qemuargs = local.qemu_args[var.arch], source = merge({for field, value in local.qemu_source : field => value if field != "cd_content"}, {cd_files = ["${path.root}/${local.seed_meta_data}", "${path.root}/${dirname(local.seed_meta_data)}/user-data"]}), export_commands = local.qcow2_export_commands}, {for name, value in {argv_templating = local.qemu_argv_templating} : name => value if value != {communicator = "ssh"}}))`
 	qemuPluginGoldenVersion    = "v1.1.8"
 )

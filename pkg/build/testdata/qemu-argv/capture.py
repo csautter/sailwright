@@ -91,6 +91,8 @@ EXPRESSIONS = {
     # capture checks the drive argv and can extract the actual CD contents.
     'current': ('jsonencode(merge({qemuargs = local.qemu_args[var.arch], '
                 'source = merge({for field, value in local.qemu_source : field => value if field != "cd_content"}, '
+                # The user-data entry is a logical placeholder for the rendered cd_content
+                # user-data; no such file exists in the cloud-init directory.
                 '{cd_files = ["${path.root}/${local.seed_meta_data}", '
                 '"${path.root}/${dirname(local.seed_meta_data)}/user-data"]}), '
                 'export_commands = local.qcow2_export_commands}, '
