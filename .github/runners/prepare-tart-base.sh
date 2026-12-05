@@ -44,7 +44,7 @@ GO_VERSION="1.27.4"
 # renovate: datasource=custom.homebrew-cask depName=utm packageName=utm versioning=loose
 UTM_VERSION="5.0.9"
 # renovate: datasource=custom.homebrew-formula depName=qemu packageName=qemu versioning=loose
-QEMU_VERSION="11.1.2"
+QEMU_VERSION="11.1.4"
 # renovate: datasource=custom.homebrew-formula depName=xz packageName=xz versioning=loose
 XZ_VERSION="5.8.4"
 # renovate: datasource=custom.homebrew-formula depName=ffmpeg packageName=ffmpeg versioning=loose
