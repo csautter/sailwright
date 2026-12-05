@@ -1,0 +1,31 @@
+SW_BENCH_ADAPTER expect accelerator=kvm
+SW_BENCH_ADAPTER command (cd /repo && DEV_ALCHEMY_PACKER_MACHINE_READABLE=1 PKR_VAR_perf_validate=true bash build/packer/linux/ubuntu/linux-ubuntu-qemu.sh --arch amd64 --ubuntu-type server --headless --build-output-dir /bench/run/packer-output --artifact-output-path /bench/run/qemu-ubuntu-server-packer-amd64.qcow2)
++ arch=arm64
++ headless=false
++ ubuntu_type=server
++ detect_virtualization_type
++ linux_kvm_is_usable amd64
+KVM acceleration probe succeeded; using hardware acceleration.
++ packer init build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl
++ packer_build_flags=()
++ is_truthy 1
++ packer_build_flags+=(-machine-readable)
++ packer build -machine-readable -var host_os=linux -var host_arch=amd64 -var use_hardware_acceleration=true -var cache_dir=/cache -var build_output_dir=/bench/run/packer-output -var qmp_socket_path=/tmp/sw-qmp.abc123/qmp.sock -var artifact_output_path=/bench/run/qemu-ubuntu-server-packer-amd64.qcow2 -var iso_url=/cache/linux/ubuntu.iso -var iso_checksum=sha256:00 -var ubuntu_type=server -var headless=true -var vnc_port=5901 -var arch=amd64 -var cpus=4 -var memory=4096 build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl
+1764930000,,ui,say,qemu.ubuntu: output will be in this color.
+1764930000,,ui,say,
+1764930001,,ui,say,==> qemu.ubuntu: Retrieving ISO
+1764930001,,ui,say,==> qemu.ubuntu: Trying /cache/linux/ubuntu.iso
+1764930002,,ui,say,==> qemu.ubuntu: Creating CD disk...
+1764930003,,ui,say,==> qemu.ubuntu: Creating required virtual machine disks
+1764930005,,ui,say,==> qemu.ubuntu: Starting VM%!(PACKER_COMMA) booting from CD-ROM
+1764930005,,ui,say,==> qemu.ubuntu: Waiting 2s for boot...
+1764930007,,ui,say,==> qemu.ubuntu: Connecting to VM via VNC (192.0.2.1:5947)
+1764930008,,ui,say,==> qemu.ubuntu: Typing the boot commands over VNC...
+1764930009,,ui,say,==> qemu.ubuntu: Waiting for SSH to become available...
+1764933609,,ui,error,==> qemu.ubuntu: Timeout waiting for SSH.
+1764933609,,ui,say,==> qemu.ubuntu: Deleting output directory...
+1764933610,,ui,error,Build 'qemu.ubuntu' errored after 1 hour 10 seconds: Timeout waiting for SSH.
+1764933610,,ui,say,\n==> Wait completed after 1 hour 10 seconds
+1764933610,,ui,error,\n==> Some builds didn't complete successfully and had errors:\n--> qemu.ubuntu: Timeout waiting for SSH.
+1764933610,,ui,say,\n==> Builds finished but no artifacts were created.
++ packer_rc=1
