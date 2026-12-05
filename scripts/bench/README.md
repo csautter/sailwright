@@ -37,6 +37,8 @@ The matrix is JSON: either a list of variants or an object:
 ```
 
 `--adapter` overrides the matrix adapter; `study` defaults to the adapter's.
+Variant names and switch names must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$`;
+non-finite numbers (`NaN`, `Infinity`) are rejected.
 Each repetition round runs every variant once in shuffled order, and no
 variant runs twice in a row across rounds. The order is seeded: `--seed`
 reproduces it, otherwise a random seed is generated. The seed is stored in
@@ -55,7 +57,24 @@ A failing run never aborts the matrix: an adapter exception, a non-zero exit
 code or a failed check produces a result line with `validity.valid: false`.
 After the validity checks and the artifact size measurement, the run
 directory is cleaned up: only the raw log and the files the adapter lists in
-`keep_files()` remain (`--no-cleanup` keeps everything for debugging).
+`keep_files()` remain (`--no-cleanup` keeps everything for debugging). A
+`keep_files()` entry that points outside the run directory is ignored and
+recorded as a failed `adapter_error.cleanup` check; the rest is still
+cleaned up.
+
+The run finishes the whole matrix, prints a summary with the invalid run ids
+and exits with:
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | every run is valid |
+| 1 | the matrix completed, but at least one run is invalid |
+| 2 | usage or harness error (bad matrix, unknown adapter, ...) |
+
+The core sets no time limit on a run: **adapters own their timeouts** and
+must stop a hanging tool themselves. Interrupting `run` (Ctrl-C) stops the
+matrix and leaves the current run directory uncleaned; the lines already
+written stay valid.
 
 ### `reparse`
 
@@ -76,7 +95,8 @@ and prints a per-variant count of valid runs. Charts come later.
 ## Adapters
 
 An adapter subclasses `scripts.bench.adapter.Adapter`, sets `name` (and
-`study`, default `vm-build`) and is decorated with `@register_adapter`:
+`study`; the base class defaults it to `vm-build`, so set it for any other
+kind of study) and is decorated with `@register_adapter`:
 
 | Method | Purpose |
 |--------|---------|
@@ -85,13 +105,17 @@ An adapter subclasses `scripts.bench.adapter.Adapter`, sets `name` (and
 | `parse(log_text)` | `ParsedLog`: named `Phase`s with durations, `Check`s and extra `Metric`s; must depend only on the log text |
 | `post_run_checks(ctx)` | Checks that need the run directory (before cleanup) |
 | `artifact_size(ctx)` | Artifact size in bytes, or `None` |
-| `subject(switches)` | `Subject(os, arch, os_version, edition, builder or backend)` |
+| `subject(switches)` | `Subject(os, arch, os_version, edition, builder or backend)`; `os`, `arch`, `builder` and `backend` are tokens (`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`) |
 | `accelerator(switches)` | `kvm`, `hvf`, `tcg`, `whpx`, ... |
-| `tool_versions()` | Host tool versions, called once per session |
+| `tool_versions()` | Host tool versions, called once per session; tool names are identifiers (`^[A-Za-z0-9][A-Za-z0-9._+-]{0,95}$`), invalid entries are dropped and reported |
 | `keep_files(ctx)` | Run-dir paths to keep besides the raw log (default: none) |
 
 Phases and log formats belong to the adapter; the core only sees a list of
 named phases with timings and stores each as a `phase_duration` metric.
+Metric, phase and check names must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`
+and units must have no whitespace. A malformed phase, metric or check costs
+only that record: it is dropped and reported as a failed `adapter_error.parse`
+(or `adapter_error.post_run_checks`) check, and the rest of the run is kept.
 
 Selecting an adapter needs no core change: `--adapter NAME` looks up the
 registry and, if absent, imports `scripts/bench/adapters/NAME.py`; an
@@ -114,17 +138,51 @@ downstream tools skip spread statistics), `order_index`, `seed`,
 `failed_checks`, `checks`).
 
 The schema uses only `type`, `properties`, `required`,
-`additionalProperties`, `items`, `enum`, `pattern`, `minimum` and `const`,
-checked by the stdlib validator in `schema.py`. Every line is validated
-before it is written.
+`additionalProperties`, `propertyNames`, `items`, `enum`, `pattern`,
+`minimum` and `const`, checked by the stdlib validator in `schema.py`. Every
+line is validated before it is written.
+
+### Schema evolution
+
+Objects are closed (`additionalProperties: false`), so every change edits the
+schema file. Within `schema_version` 1 only additive, optional changes are
+allowed: a new optional field, a new enum value consumers can ignore, or a
+looser pattern. Readers must ignore what they do not know. Anything else
+bumps `schema_version` and needs a migration note: renaming, removing or
+retyping a field, making a field required, or tightening a pattern or enum.
+New metrics, phases and checks need no schema change; they are data.
 
 ## Sanitization
 
-Every string of a result line, dict keys included, passes through
-`sanitize.Sanitizer` before it is written: home directories become `<home>`,
-absolute POSIX, Windows, UNC and `~/` paths `<path>`, IPv4/IPv6 addresses
-`<ip>`, MAC addresses `<mac>`, this machine's host names and `*.local`/
-`*.lan`/`*.internal`-style names `<host>`, and user names `<user>` (names
-shorter than three characters are left alone). A four-part dotted version
-such as `1.2.3.4` is indistinguishable from an IPv4 address and is redacted.
+A result line has two kinds of strings:
+
+- **Identifiers** are never rewritten; strict schema patterns validate them
+  instead: `run_id`, `session_id`, `raw_log`, `adapter`, `study`,
+  `accelerator`, `variant.name`, switch names, tool names, subject `os`,
+  `arch`, `builder` and `backend`, and metric, phase, check and unit names.
+  A variant named like the local user (say `ubuntu`) stays `ubuntu`. Do not
+  put host or user names into identifiers.
+- **Free text** passes through `sanitize.Sanitizer` before the line is
+  written: check details, subject `os_version` and `edition`, the host CPU
+  model, OS and release, tool version strings and switch values.
+
+The sanitizer turns home directories into `<home>` (as whole path components
+only), absolute POSIX, Windows, UNC, `~/` and `file://` paths into `<path>`
+(also after `-I`-style flags, `name:` and `name=`, and across spaces when the
+next word continues the path), IPv4/IPv6 addresses into `<ip>`, MAC
+addresses into `<mac>`, this machine's host names and `*.local`/`*.lan`/
+`*.internal`-style names into `<host>`, and user names into `<user>`. Names
+shorter than three characters are left alone; they stay protected only
+inside a home directory path.
+
+Four-part versions: a dotted quad such as `1.2.3.4` is kept only when its
+context marks it as a version: a `v`/`V` prefix (`v1.2.3.4`), a preceding
+`version` or `ver` word with optional `=`/`:` (`version 1.2.3.4`,
+`ver=1.2.3.4`), or a pre-release/build suffix (`1.2.3.4-rc1`, `+build5`,
+`~beta`). Any other dotted quad whose parts are all at most 255 is redacted
+as an address, for privacy: `swtpm 0.10.1.4` becomes `swtpm <ip>`. The
+limit cuts both ways: an address written as `version 10.0.0.5` is kept, and
+a bare four-part version is lost, so adapters should report versions with a
+`v` prefix or the tool's own `version` wording.
+
 Raw logs and `session.json` stay local and are not sanitized.
