@@ -53,6 +53,43 @@ def verify_registration(bundle, identifier, label):
             print(f'WARNING: could not unregister {label} from UTM: {problem}', file=sys.stderr)
 
 
+# The QEMU device UTM attaches a disk with, per bundle Drive Interface (UTM's
+# UTMQemuConfiguration+Arguments.swift). UTM has no separate SATA interface: on
+# q35 its IDE interface is ide-hd on the ICH9 AHCI ports, like Packer's ide-hd.
+UTM_DISK_DEVICES = {'IDE': 'ide-hd', 'NVMe': 'nvme', 'VirtIO': 'virtio-blk-pci', 'SCSI': 'scsi-hd'}
+# Legacy -drive if=<interface> attachments in the Packer argument snapshots.
+DRIVE_IF_DEVICES = {'ide': 'ide-hd', 'virtio': 'virtio-blk-pci', 'scsi': 'scsi-hd'}
+
+
+def build_disk_device(arguments):
+    """Return the QEMU device the Packer build installed the guest on, from its argument snapshot."""
+    options = [dict(part.partition('=')[::2] for part in drive.split(',')) for drive in arguments.get('-drive', [])]
+    # The installed image is the only qcow2 drive; ISOs, seeds and firmware are raw.
+    disks = [drive for drive in options if drive.get('format') == 'qcow2']
+    if len(disks) != 1:
+        raise AssertionError(f'expected one build disk, found {disks}')
+    disk = disks[0]
+    if disk.get('if', 'ide') != 'none':
+        return DRIVE_IF_DEVICES[disk.get('if', 'ide')]
+    devices = [device for device in arguments.get('-device', []) if f'drive={disk["id"]}' in device.split(',')]
+    if len(devices) != 1:
+        raise AssertionError(f'expected one device for build disk {disk["id"]}, found {devices}')
+    return devices[0].split(',')[0]
+
+
+def check_disk_controller(config, arguments, label):
+    """Require the bundle disk on the build's controller: a different boot controller can stop Windows from
+    mounting its boot disk (typically INACCESSIBLE_BOOT_DEVICE)."""
+    disks = [drive for drive in config['Drive'] if drive['ImageType'] == 'Disk']
+    if len(disks) != 1:
+        raise AssertionError(f'{label}: expected one UTM disk, found {disks}')
+    bundle_device = UTM_DISK_DEVICES.get(disks[0]['Interface'])
+    build_device = build_disk_device(arguments)
+    if bundle_device != build_device:
+        raise AssertionError(f'{label}: UTM bundle attaches the disk as {disks[0]["Interface"]} ({bundle_device}), '
+                             f'but the Packer build installed the guest on {build_device}')
+
+
 def normalize(value):
     if isinstance(value, dict):
         return {key: normalize(item) for key, item in value.items()}
@@ -90,6 +127,9 @@ def main():
                 subprocess.run(['bash', str(ROOT / 'deployments/utm/create-utm-vm.sh'), '--arch', arch, '--os', system], env=env, check=True, stdout=subprocess.DEVNULL)
                 bundle = bundles / f'{system}-{arch}-dev-alchemy.utm'
                 config = plistlib.loads((bundle / 'config.plist').read_bytes())
+                # profile.py keeps the Packer argument snapshot in step with the template.
+                build_arguments = json.loads((HERE / 'golden' / f'{system}-{arch}.json').read_text())
+                check_disk_controller(config, build_arguments, f'{system}/{arch}')
                 actual = json.dumps(normalize(config), indent=2, sort_keys=True) + '\n'
                 golden = HERE / 'golden' / f'utm-{system}-{arch}.json'
                 if args.update:

@@ -88,7 +88,17 @@ Changing a Darwin template argument fails tier A until its snapshot is updated;
 committing that update automatically requests tier B.
 
 UTM tests parse `config.plist` with Python's `plistlib`, compare all six
-configurations and verify disk copies and repeatable bundle creation. Set
+configurations and verify disk copies and repeatable bundle creation. They also
+require each bundle to attach its disk on the controller the Packer build
+installed the guest on (read from the QEMU argument snapshot), because
+changing the boot controller can prevent Windows from mounting its boot disk
+(typically stop code `INACCESSIBLE_BOOT_DEVICE`). Windows 11 amd64 bundles
+therefore use UTM's `IDE` interface (the q35 AHCI controller), not NVMe.
+A second deploy keeps an existing bundle's configuration. If an older
+Windows 11 amd64 UTM VM does not boot, shut it down and set the `Interface` of
+its system disk to IDE in UTM. Delete and redeploy it only if the bundle is
+disposable or backed up: deleting it discards its guest disk and every change
+made inside the guest. Set
 `SAILWRIGHT_UTM_VM_DIR` to keep bundles outside the normal UTM directory. Create,
 start/stop inspection, destroy and provisioning all use that destination; see
 [UTM bundle location](./managed-application-data.md#utm-bundle-location).

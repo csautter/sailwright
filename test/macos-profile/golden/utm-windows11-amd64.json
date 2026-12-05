@@ -22,7 +22,7 @@
       "Identifier": "<UUID>",
       "ImageName": "windows11-amd64.qcow2",
       "ImageType": "Disk",
-      "Interface": "NVMe",
+      "Interface": "IDE",
       "InterfaceVersion": 1,
       "ReadOnly": false
     }
