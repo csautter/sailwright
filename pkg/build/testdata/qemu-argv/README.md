@@ -33,6 +33,11 @@ temporary directory that is removed afterwards.
 
 Only `--regenerate-golden` writes the committed fixtures, and it refuses the
 current expression, this checkout as `--root`, `--out`, `--check` and `--var`.
+Before writing either layer it checks that the template in `--root` is the
+pre-switch baseline: its SHA-256 must be
+`b5a20b4473c111c76ffc1a25dc41ad83e4db68b3761472d0ad98906bfa2e4b90`
+(`BASELINE_TEMPLATE_SHA256` in `capture.py`, the template at `c3c72fc`).
+Any other template exits non-zero without touching a fixture.
 Without it and without `--out`, every run compares with the committed
 fixtures and writes nothing.
 
@@ -50,7 +55,8 @@ plugin renders 0 without an SSH communicator) before replacing it with
 `<SSH_PORT>`.
 
 ```bash
-# Layer 1, also run by go test (skips when packer is not on PATH)
+# Layer 1, also run by go test (skips when packer is not on PATH, fails
+# instead with SAILWRIGHT_REQUIRE_PACKER=1 as in the unit test CI job)
 go test ./pkg/build -count=1 -run 'TestUbuntuQemuTemplateInputsMatchGolden|TestUbuntuQemuPerf'
 python3 pkg/build/testdata/qemu-argv/capture.py inputs
 

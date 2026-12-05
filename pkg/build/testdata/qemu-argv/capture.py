@@ -16,11 +16,12 @@ Both modes run from --root (default: the repository) with the template path
 relative to it, so `path.root` renders the same in every checkout.
 
 Without --out every run compares with the committed fixtures and writes
-nothing. Only --regenerate-golden writes them, and only from a template that
-predates the switches (see README.md).
+nothing. Only --regenerate-golden writes them, and only from the template at
+commit c3c72fc: it checks the template's SHA-256 before writing (see README.md).
 """
 import argparse
 import difflib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -37,6 +38,9 @@ REPO = HERE.parents[3]
 CASES = json.loads((HERE / 'cases.json').read_text())
 PLUGIN_SOURCE = 'github.com/hashicorp/qemu'
 PLUGIN_VERSION = 'v1.1.8'
+# SHA-256 of the template at commit c3c72fc, the pre-switch baseline the
+# fixtures come from. --regenerate-golden refuses any other template.
+BASELINE_TEMPLATE_SHA256 = 'b5a20b4473c111c76ffc1a25dc41ad83e4db68b3761472d0ad98906bfa2e4b90'
 
 # Inputs expression for templates that predate local.qemu_source: copies of the
 # `source "qemu"` attribute expressions and the export post-processor inline, as
@@ -200,6 +204,13 @@ def stop(process):
         process.wait()
 
 
+def template_digest(root):
+    try:
+        return hashlib.sha256((root / CASES['template']).read_bytes()).hexdigest()
+    except OSError as error:
+        return f'unreadable ({error.strerror})'
+
+
 def emit(out_dir, name, actual, check):
     golden = out_dir / f'{name}.json'
     if not check:
@@ -249,6 +260,10 @@ def main():
             parser.error('--regenerate-golden: inputs come only from --expression legacy')
         if root == REPO.resolve():
             parser.error('--regenerate-golden: --root must be an archive of the pre-switch template, not this checkout')
+        digest = template_digest(root)
+        if digest != BASELINE_TEMPLATE_SHA256:
+            parser.error(f'--regenerate-golden: {CASES["template"]} in --root has SHA-256 {digest}, '
+                         f'not the pre-switch baseline {BASELINE_TEMPLATE_SHA256} (commit c3c72fc)')
     elif args.out and not args.check and HERE in (args.out.resolve(), *args.out.resolve().parents):
         parser.error('--out is inside the committed fixtures: use a scratch directory, or --regenerate-golden for a legacy capture')
     elif args.var and not args.out:

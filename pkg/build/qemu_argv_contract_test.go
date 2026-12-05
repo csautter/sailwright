@@ -200,3 +200,90 @@ func TestQemuArgvCaptureLeavesGoldenFixturesReadOnly(t *testing.T) {
 		t.Errorf("expected the scratch capture to equal the fixture, got %v\n%s", err, written)
 	}
 }
+
+// --regenerate-golden accepts only the pre-switch template (by SHA-256, see
+// capture.py) and refuses anything else before it writes a fixture byte.
+func TestQemuArgvRegenerationRejectsNonBaselineTemplate(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not on PATH; the capture helper needs it")
+	}
+
+	fixtures := map[string]string{}
+	for _, layer := range []string{"inputs", "plugin"} {
+		matches, err := filepath.Glob(repoPath(t, qemuArgvFixtureDir+"/"+layer+"/*.json"))
+		if err != nil || len(matches) == 0 {
+			t.Fatalf("no %s fixtures: %v", layer, err)
+		}
+		for _, path := range matches {
+			// #nosec G304 -- committed fixture file.
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixtures[path] = string(content)
+		}
+	}
+
+	// The current template, and one with a single argv change as in the review reproduction.
+	template := readRepoFile(t, ubuntuQemuTemplatePath)
+	roots := map[string]string{
+		"current template":  writeTemplateRoot(t, template),
+		"modified template": writeTemplateRoot(t, mutateUbuntuQemuTemplate(t, template, "hpet=off", "hpet=on")),
+		"missing template":  t.TempDir(),
+	}
+	for name, root := range roots {
+		for layer, args := range map[string][]string{
+			"inputs": {"inputs", "--root", root, "--expression", "legacy", "--regenerate-golden"},
+			"plugin": {"plugin", "--root", root, "--plugin-dir", t.TempDir(), "--regenerate-golden"},
+		} {
+			output, err := runCaptureHelper(t, args...)
+			if err == nil || !strings.Contains(output, "not the pre-switch baseline") || strings.Contains(output, "wrote") {
+				t.Errorf("%s, %s layer: expected --regenerate-golden to refuse the template, got %v\n%s", name, layer, err, output)
+			}
+		}
+	}
+
+	for path, before := range fixtures {
+		// #nosec G304 -- committed fixture file.
+		after, err := os.ReadFile(path)
+		if err != nil || string(after) != before {
+			t.Errorf("a refused regeneration changed %s: %v", path, err)
+		}
+	}
+}
+
+// The digest capture.py accepts must be the template at c3c72fc. Needs the
+// commit in the local history (skipped in shallow clones).
+func TestQemuArgvBaselineDigestMatchesBaselineCommit(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not on PATH; the capture helper needs it")
+	}
+	// #nosec G204 -- fixed git command.
+	cmd := exec.Command("git", "show", "c3c72fc:"+ubuntuQemuTemplatePath)
+	cmd.Dir = repoPath(t, ".")
+	baseline, err := cmd.Output()
+	if err != nil {
+		t.Skipf("commit c3c72fc is not available: %v", err)
+	}
+	root := writeTemplateRoot(t, string(baseline))
+	script := `
+import sys
+from pathlib import Path
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import capture
+digest = capture.template_digest(Path(sys.argv[2]))
+if digest != capture.BASELINE_TEMPLATE_SHA256:
+    sys.exit(f'baseline template digest {digest} != {capture.BASELINE_TEMPLATE_SHA256}')
+`
+	// #nosec G204 -- fixed inline script with test-controlled arguments.
+	check := exec.Command("python3", "-I", "-c", script, repoPath(t, qemuArgvFixtureDir), root)
+	if output, err := check.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	if !strings.Contains(readRepoFile(t, qemuArgvFixtureDir+"/README.md"), "b5a20b4473c111c76ffc1a25dc41ad83e4db68b3761472d0ad98906bfa2e4b90") {
+		t.Error("the README must record the baseline template SHA-256")
+	}
+}
