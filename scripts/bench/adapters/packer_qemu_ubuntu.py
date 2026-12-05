@@ -464,13 +464,18 @@ class PackerQemuUbuntu(Adapter):
         return cls.run_dir(ctx) / f"qemu-ubuntu-{ubuntu_type}-packer-{arch}.qcow2"
 
     def command(self, ctx: RunContext) -> list[str]:
+        run_dir = self.run_dir(ctx)
+        # The amd64 shell-local export interpolates these paths inside double
+        # quotes. Reject characters that the generated shell script interprets.
+        if ctx.switches.get("arch") == "amd64" and any(char in str(run_dir) for char in '$`"\\'):
+            raise ValueError('amd64 Packer export requires a benchmark path without $, `, " or \\')
         return [
             "bash",
             WRAPPER,
             *ctx.invocation.args,
             "--headless",
             "--build-output-dir",
-            str(self.run_dir(ctx) / OUTPUT_SUBDIR),
+            str(run_dir / OUTPUT_SUBDIR),
             "--artifact-output-path",
             str(self.artifact_path(ctx)),
         ]

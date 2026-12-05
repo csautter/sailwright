@@ -38,6 +38,9 @@ the cache (downloads are not measured). The harness:
   assignments, so a copied command runs the same variant;
 - makes the run directory absolute in the caller's working directory, so a
   relative `SAILWRIGHT_BENCH_DIR` or `--bench-dir` works from any directory.
+  For amd64, the absolute path must omit dollar signs, backticks, double
+  quotes and backslashes because the Packer export script interprets them.
+  The adapter checks this during preview and before launching the wrapper.
 
 Variants run in a seeded, shuffled order so drift (thermal state, page
 cache, background load) does not line up with one variant.

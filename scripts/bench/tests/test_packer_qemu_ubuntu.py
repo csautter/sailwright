@@ -571,6 +571,25 @@ class BaselineMatrixTest(unittest.TestCase):
             seen.add((sw["arch"], sw["accelerator"], sw["ubuntu_type"]))
         self.assertEqual(seen, {("amd64", "kvm", "server"), ("arm64", "tcg", "server"), ("amd64", "kvm", "desktop")})
 
+    def test_amd64_rejects_a_literal_dollar_in_the_bench_dir_before_launch(self) -> None:
+        from scripts.bench import bench
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bench_dir = Path(tmp) / "bench-$cache"
+            args = ["--bench-dir", str(bench_dir), "run", "--matrix", str(BASELINE_MATRIX), "--reps", "1", "--dry-run"]
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(bench.main(args), 2)
+            self.assertIn("amd64 Packer export requires a benchmark path without $", stderr.getvalue())
+            self.assertFalse(bench_dir.exists())
+
+            bench_dir.mkdir()
+            adapter = pq.PackerQemuUbuntu()
+            ctx = context(bench_dir, {"arch": "amd64"}, adapter)
+            with mock.patch.object(subprocess, "Popen") as launch:
+                with self.assertRaisesRegex(ValueError, r"amd64 Packer export requires a benchmark path without \$"):
+                    adapter.run(ctx)
+            launch.assert_not_called()
+
     def test_dry_run_of_the_baseline_matrix(self) -> None:
         import contextlib
         import io
