@@ -53,7 +53,8 @@ Phase          Start                                        End
 =============  ===========================================  ==============================================
 
 Marker phases span every attempt of a retried provisioner (first start to
-last end); ``phase_attempts`` counts the starts. ``ui_error_lines`` counts
+last end) when an end follows the final start in log order. ``phase_attempts``
+counts the starts. ``ui_error_lines`` counts
 ``ui,error`` lines; Packer also prints guest stderr that way, so they do not
 make a run invalid: ``packer.build`` fails only on ``Build '<name>' errored
 after``, a non-zero ``error-count`` or a missing ``finished after`` line. Time between phases
@@ -255,12 +256,17 @@ def parse_log(log_text: str) -> ParsedLog:
     add(_span("install", typing, ssh))
 
     starts: dict[str, list[int]] = {}
-    ends: dict[str, list[int]] = {}
+    ends: dict[str, int] = {}
     checks: list[Check] = []
     for e in events:
         m = _MARKER.search(e.text)
         if m and m.group(1) in MARKER_PHASES:
-            (starts if m.group(2) == "start" else ends).setdefault(m.group(1), []).append(e.ts)
+            name, boundary = m.groups()
+            if boundary == "start":
+                starts.setdefault(name, []).append(e.ts)
+                ends.pop(name, None)
+            elif name in starts:
+                ends[name] = e.ts
             continue
         m = _CHECK.search(e.text)
         if m:
@@ -268,7 +274,7 @@ def parse_log(log_text: str) -> ParsedLog:
             checks.append(Check(f"guest.{m.group(1)}", m.group(2) == "pass", detail))
     for name in MARKER_PHASES:
         if name in starts:
-            add(_span(name, starts[name][0], ends.get(name, [None])[-1]))
+            add(_span(name, starts[name][0], ends.get(name)))
             parsed.metrics.append(Metric("phase_attempts", len(starts[name]), "count", phase=name))
 
     halting = _first(events, _HALTING)

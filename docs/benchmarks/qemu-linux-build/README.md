@@ -84,8 +84,9 @@ noted; a phase without both boundaries is not reported.
 | `export` | `Running post-processor:  (type shell-local)` | `Build 'qemu.ubuntu' finished after ...` |
 | `total` | first machine-readable line | `Build 'qemu.ubuntu' finished after ...` |
 
-- A retried provisioner emits a new start marker; its phase spans every
-  attempt, and the `phase_attempts` metric counts them.
+- A retried provisioner's phase spans from the first start to the last end.
+  The parser requires an end after the final start in log order. The
+  `phase_attempts` metric counts each start.
 - Servers emit an `apt_desktop` pair around the skip message (about 0 s);
   `apt_desktop` is optional for servers and required for desktops. The
   edition comes from the raw log (the wrapper's `-var ubuntu_type=` in its

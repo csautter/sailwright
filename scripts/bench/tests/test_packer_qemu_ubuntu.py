@@ -109,6 +109,23 @@ class ParserTest(unittest.TestCase):
         self.assertEqual([m.value for m in parsed.metrics if m.name == "ui_error_lines"], [1])
         self.assertEqual(failed(parsed), [])
 
+    def test_final_retry_needs_an_end_after_its_start_in_log_order(self) -> None:
+        text = fixture("amd64-kvm-server.txt")
+        end = next(line for line in text.splitlines() if "SW_BENCH_PHASE apt_base end" in line)
+        # A previous end at the very same timestamp cannot close the retry.
+        retry = end.removesuffix("end") + "start"
+        incomplete = text.replace(end, f"{end}\n{retry}")
+        parsed = pq.parse_log(incomplete)
+        self.assertNotIn("apt_base", phases(parsed))
+        self.assertEqual(checks(parsed)["phases.complete"], (False, "missing: apt_base"))
+        attempts = {m.phase: m.value for m in parsed.metrics if m.name == "phase_attempts"}
+        self.assertEqual(attempts["apt_base"], 2)
+
+        complete = incomplete.replace(retry, f"{retry}\n{end}")
+        parsed = pq.parse_log(complete)
+        self.assertEqual(phases(parsed)["apt_base"], 120.0)
+        self.assertEqual(failed(parsed), [])
+
     def test_tcg_from_forced_software_emulation(self) -> None:
         text = fixture("arm64-tcg-server.txt")
         self.assertEqual(pq.detect_accelerator(text), "tcg")
