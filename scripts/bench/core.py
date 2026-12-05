@@ -363,7 +363,7 @@ def sanitize_record(record: dict[str, Any], sanitizer: Sanitizer) -> dict[str, A
     names, units and dict keys are identifiers: the schema validates them.
     The subject descriptors come from the adapter, not from log content, so
     they get path/address redaction but no host/user name replacement: a user
-    named ``ubuntu`` must not turn ``Ubuntu 24.04`` into ``<user> 24.04``.
+    named ``debian`` must not turn ``Debian 12`` into ``<user> 12``.
     """
     out = dict(record)
     out["subject"] = {
