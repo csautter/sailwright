@@ -158,7 +158,7 @@ variable "perf_disk_discard" {
 variable "perf_disk_detect_zeroes" {
   type        = string
   default     = ""
-  description = "Disk detect-zeroes mode. Empty keeps off on amd64 and unmap on arm64."
+  description = "Disk detect-zeroes mode. Empty keeps off on amd64; on arm64 it is unmap when the effective discard is unmap and on otherwise. unmap needs discard unmap."
   validation {
     condition     = contains(["", "off", "on", "unmap"], var.perf_disk_detect_zeroes)
     error_message = "The variable perf_disk_detect_zeroes must be empty, 'off', 'on' or 'unmap'."
@@ -168,7 +168,7 @@ variable "perf_disk_detect_zeroes" {
 variable "perf_disk_aio" {
   type        = string
   default     = ""
-  description = "arm64 disk aio mode. Empty adds no aio= option. The QEMU plugin has no aio setting, so amd64 ignores it."
+  description = "arm64 disk aio mode. Empty adds no aio= option. native and io_uring are Linux-only; native needs perf_disk_cache none or directsync. The QEMU plugin has no aio setting, so amd64 ignores it."
   validation {
     condition     = contains(["", "threads", "native", "io_uring"], var.perf_disk_aio)
     error_message = "The variable perf_disk_aio must be empty, 'threads', 'native' or 'io_uring'."
@@ -306,10 +306,27 @@ locals {
   arm64_qemu_machine    = "${local.arm64_machine}${var.perf_arm64_machine_options}"
   qemu_display          = local.host_is_darwin && !var.headless ? "cocoa" : "none"
 
-  # amd64 disks are attached by the QEMU plugin; empty switches keep its defaults.
-  amd64_disk_cache         = var.perf_disk_cache != "" ? var.perf_disk_cache : "writeback"
-  amd64_disk_discard       = var.perf_disk_discard != "" ? var.perf_disk_discard : "ignore"
-  amd64_disk_detect_zeroes = var.perf_disk_detect_zeroes != "" ? var.perf_disk_detect_zeroes : "off"
+  # Effective disk options. Empty switches keep the QEMU plugin defaults on amd64
+  # and the drive options of the template before the switches on arm64.
+  disk_discard = var.perf_disk_discard != "" ? var.perf_disk_discard : (var.arch == "amd64" ? "ignore" : "unmap")
+  # QEMU drops the unmap hint of detect-zeroes=unmap unless discard=unmap, so an
+  # omitted arm64 value follows the effective discard mode.
+  disk_detect_zeroes = var.perf_disk_detect_zeroes != "" ? var.perf_disk_detect_zeroes : (
+    var.arch == "amd64" ? "off" : (local.disk_discard == "unmap" ? "unmap" : "on")
+  )
+  # Combinations QEMU rejects or silently degrades fail during evaluation with
+  # these messages instead of reaching QEMU.
+  disk_option_errors = compact([
+    local.disk_detect_zeroes == "unmap" && local.disk_discard != "unmap" ? "perf_disk_detect_zeroes=unmap needs perf_disk_discard=unmap (effective discard on ${var.arch} is ${local.disk_discard})" : "",
+    var.arch == "arm64" && var.perf_disk_aio == "native" && !contains(["none", "directsync"], var.perf_disk_cache) ? "perf_disk_aio=native needs perf_disk_cache=none or perf_disk_cache=directsync" : "",
+    var.arch == "arm64" && contains(["native", "io_uring"], var.perf_disk_aio) && !local.host_is_linux ? "perf_disk_aio=${var.perf_disk_aio} is Linux-only; use threads or leave it empty on ${var.host_os}" : "",
+  ])
+  # Empty when the disk options are compatible; otherwise file() fails and Packer
+  # prints the messages ("no file exists at Incompatible disk switches: ...").
+  disk_option_check = length(local.disk_option_errors) == 0 ? "" : file("Incompatible disk switches: ${join("; ", local.disk_option_errors)}")
+
+  # amd64 disks are attached by the QEMU plugin.
+  amd64_disk_cache = var.perf_disk_cache != "" ? var.perf_disk_cache : "writeback"
   # The amd64 qemuargs replace the plugin's -device list, so virtio-scsi needs its
   # controller and disk device here. The plugin names its first disk drive0.
   amd64_disk_devices = var.perf_amd64_disk_interface == "virtio-scsi" ? [
@@ -318,8 +335,8 @@ locals {
   ] : []
   # arm64 attaches its disk through qemuargs.
   arm64_disk_options = join("", [
-    ",discard=${var.perf_disk_discard != "" ? var.perf_disk_discard : "unmap"}",
-    ",detect-zeroes=${var.perf_disk_detect_zeroes != "" ? var.perf_disk_detect_zeroes : "unmap"}",
+    ",discard=${local.disk_discard}",
+    ",detect-zeroes=${local.disk_detect_zeroes}",
     var.perf_disk_cache != "" ? ",cache=${var.perf_disk_cache}" : "",
     var.perf_disk_aio != "" ? ",aio=${var.perf_disk_aio}" : "",
   ])
@@ -359,7 +376,8 @@ locals {
       ["-netdev", "user,id=user.0,hostfwd=tcp:127.0.0.1:{{ .SSHHostPort }}-:22"],
       ["-machine", local.arm64_qemu_machine],
       ["-cpu", local.arm64_cpu_model],
-      ["-drive", "file=${local.arm64_efi_code},if=pflash,unit=0,format=raw,readonly=on"],
+      # QEMU splits -drive options at commas; ",," keeps a comma in the file name.
+      ["-drive", "file=${replace(local.arm64_efi_code, ",", ",,")},if=pflash,unit=0,format=raw,readonly=on"],
       ["-drive", "file={{ .OutputDir }}/efivars.fd,if=pflash,unit=1,format=raw"],
       ["-device", "ramfb"],
       ["-smp", "cpus=${local.arm64_cpus},cores=${local.arm64_cpus},sockets=1,threads=1"],
@@ -402,8 +420,8 @@ locals {
     disk_size          = "64G"
     disk_interface     = var.arch == "amd64" ? var.perf_amd64_disk_interface : "ide"
     disk_cache         = var.arch == "amd64" ? local.amd64_disk_cache : "writeback"
-    disk_discard       = var.arch == "amd64" ? local.amd64_disk_discard : "ignore"
-    disk_detect_zeroes = var.arch == "amd64" ? local.amd64_disk_detect_zeroes : "off"
+    disk_discard       = var.arch == "amd64" ? local.disk_discard : "ignore"
+    disk_detect_zeroes = "${var.arch == "amd64" ? local.disk_detect_zeroes : "off"}${local.disk_option_check}"
     format             = "qcow2"
     display            = local.qemu_display
     net_device         = var.arch == "amd64" ? var.perf_amd64_net_device : "virtio-net-pci"
@@ -420,6 +438,12 @@ locals {
     vnc_port_min     = var.vnc_port
     vnc_port_max     = var.vnc_port
     vnc_use_password = true
+  }
+  # Source attributes outside qemu_source that the plugin uses to template the
+  # argv: the communicator decides {{ .SSHHostPort }} (0 without SSH). The inputs
+  # expression adds them to its output whenever they differ from this baseline.
+  qemu_argv_templating = {
+    communicator = "ssh"
   }
 
   # reflink clones the disk where the file system supports it (btrfs, XFS) and
@@ -477,7 +501,7 @@ source "qemu" "ubuntu" {
   vnc_use_password = local.qemu_source.vnc_use_password
   vnc_password     = "packer"
 
-  communicator = "ssh"
+  communicator = local.qemu_argv_templating.communicator
   ssh_username = "packer"
   ssh_password = "P@ssw0rd!"
   ssh_timeout  = "4h"

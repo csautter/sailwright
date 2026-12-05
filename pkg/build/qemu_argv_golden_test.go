@@ -23,7 +23,7 @@ import (
 const (
 	qemuArgvFixtureDir = "pkg/build/testdata/qemu-argv"
 	// The same expression as capture.py --expression current.
-	ubuntuQemuInputsExpression = `jsonencode({qemuargs = local.qemu_args[var.arch], source = local.qemu_source, export_commands = local.qcow2_export_commands})`
+	ubuntuQemuInputsExpression = `jsonencode(merge({qemuargs = local.qemu_args[var.arch], source = local.qemu_source, export_commands = local.qcow2_export_commands}, {for name, value in {argv_templating = local.qemu_argv_templating} : name => value if value != {communicator = "ssh"}}))`
 	qemuPluginGoldenVersion    = "v1.1.8"
 )
 
@@ -186,58 +186,104 @@ func TestUbuntuQemuTemplateInputsMatchGolden(t *testing.T) {
 	}
 }
 
-// The golden test evaluates local.qemu_source, local.qemu_args and
-// local.qcow2_export_commands; this check makes sure the plugin receives
-// exactly those values.
+// The golden test evaluates local.qemu_source, local.qemu_args,
+// local.qemu_argv_templating and local.qcow2_export_commands; this check makes
+// sure the plugin receives exactly those values.
 func TestUbuntuQemuSourceBlockUsesEvaluatedLocals(t *testing.T) {
 	t.Parallel()
 
-	got := readRepoFile(t, ubuntuQemuTemplatePath)
-	block, ok := textBetween(got, "source \"qemu\" \"ubuntu\" {\n", "\n}\n")
-	if !ok {
-		t.Fatalf("failed to locate the qemu source block in %q", ubuntuQemuTemplatePath)
-	}
-	// Attributes that do not reach the QEMU argv.
-	notArgv := map[string]bool{
-		"vnc_password": true, "communicator": true, "ssh_username": true, "ssh_password": true,
-		"ssh_timeout": true, "boot_wait": true, "boot_command": true, "shutdown_command": true,
-	}
-	attribute := regexp.MustCompile(`^  ([a-z_0-9]+)\s*=\s*(.*)$`)
-	seen := map[string]bool{}
-	for _, line := range strings.Split(block, "\n") {
-		match := attribute.FindStringSubmatch(line)
-		if match == nil {
-			if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "   ") && strings.TrimSpace(line) != "" {
-				t.Errorf("unexpected line in the qemu source block: %q", line)
-			}
-			continue
-		}
-		name, value := match[1], strings.TrimSpace(match[2])
-		seen[name] = true
-		switch {
-		case name == "qemuargs":
-			if value != "local.qemu_args[var.arch]" {
-				t.Errorf("expected qemuargs = local.qemu_args[var.arch], got %q", value)
-			}
-		case notArgv[name]:
-		case value != "local.qemu_source."+name:
-			t.Errorf("expected %s = local.qemu_source.%s in the qemu source block, got %q", name, name, value)
-		}
-	}
-	if !seen["qemuargs"] {
-		t.Error("expected the qemu source block to set qemuargs")
-	}
-	golden := goldenQemuInputs(t, "linux-arm64-kvm-server")
-	for name := range golden["source"].(map[string]any) {
-		if !seen[name] {
-			t.Errorf("expected the qemu source block to set %s from local.qemu_source", name)
-		}
+	template := readRepoFile(t, ubuntuQemuTemplatePath)
+	golden := goldenQemuInputs(t, "linux-arm64-kvm-server")["source"].(map[string]any)
+	for _, problem := range qemuSourceBlockProblems(template, golden) {
+		t.Error(problem)
 	}
 
-	postProcessor, ok := textBetween(got, "post-processor \"shell-local\" {\n", "\n  }")
+	postProcessor, ok := textBetween(template, "post-processor \"shell-local\" {\n", "\n  }")
 	if !ok || strings.TrimSpace(postProcessor) != "inline = local.qcow2_export_commands" {
 		t.Errorf("expected the export post-processor to run local.qcow2_export_commands, got %q", postProcessor)
 	}
+}
+
+var (
+	qemuSourceBlockStart = regexp.MustCompile(`(?m)^[ \t]*source[ \t]+"qemu"[ \t]+"ubuntu"[ \t]*\{[ \t]*$`)
+	hclAttribute         = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(.*)$`)
+	hclStringLiteral     = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+)
+
+// qemuSourceBlockProblems lists every way the qemu source block can change
+// the QEMU argv without changing what the inputs expression evaluates. It
+// reads attributes at the top level of the block whatever their indentation.
+func qemuSourceBlockProblems(template string, goldenSource map[string]any) []string {
+	// Attributes that do not reach the QEMU argv.
+	notArgv := map[string]bool{
+		"vnc_password": true, "ssh_username": true, "ssh_password": true, "ssh_timeout": true,
+		"boot_wait": true, "boot_command": true, "shutdown_command": true,
+	}
+	// Attributes the plugin uses to template the argv ({{ .SSHHostPort }}).
+	templating := map[string]bool{"communicator": true}
+
+	location := qemuSourceBlockStart.FindStringIndex(template)
+	if location == nil {
+		return []string{"failed to locate the qemu source block"}
+	}
+	var problems []string
+	seen := map[string]bool{}
+	depth, closed := 0, false
+	for _, line := range strings.Split(template[location[1]:], "\n") {
+		trimmed := strings.TrimSpace(line)
+		code := hclStringLiteral.ReplaceAllString(trimmed, `""`)
+		if index := strings.IndexByte(code, '#'); index >= 0 {
+			code = code[:index]
+		}
+		if index := strings.Index(code, "//"); index >= 0 {
+			code = code[:index]
+		}
+		code = strings.TrimSpace(code)
+		if depth == 0 {
+			if code == "}" {
+				closed = true
+				break
+			}
+			if match := hclAttribute.FindStringSubmatch(trimmed); match != nil {
+				name, value := match[1], strings.TrimSpace(match[2])
+				seen[name] = true
+				switch {
+				case name == "qemuargs":
+					if value != "local.qemu_args[var.arch]" {
+						problems = append(problems, fmt.Sprintf("expected qemuargs = local.qemu_args[var.arch], got %q", value))
+					}
+				case templating[name]:
+					if value != "local.qemu_argv_templating."+name {
+						problems = append(problems, fmt.Sprintf("expected %s = local.qemu_argv_templating.%s in the qemu source block, got %q", name, name, value))
+					}
+				case notArgv[name]:
+				case value != "local.qemu_source."+name:
+					problems = append(problems, fmt.Sprintf("expected %s = local.qemu_source.%s in the qemu source block, got %q", name, name, value))
+				}
+			} else if code != "" {
+				problems = append(problems, fmt.Sprintf("unexpected line in the qemu source block: %q", line))
+			}
+		}
+		depth += strings.Count(code, "{") + strings.Count(code, "[") + strings.Count(code, "(") -
+			strings.Count(code, "}") - strings.Count(code, "]") - strings.Count(code, ")")
+	}
+	if !closed {
+		problems = append(problems, "the qemu source block is not closed")
+	}
+	required := []string{"qemuargs"}
+	for name := range templating {
+		required = append(required, name)
+	}
+	for name := range goldenSource {
+		required = append(required, name)
+	}
+	sort.Strings(required)
+	for _, name := range required {
+		if !seen[name] {
+			problems = append(problems, fmt.Sprintf("expected the qemu source block to set %s", name))
+		}
+	}
+	return problems
 }
 
 // qemuInputsEdit applies the expected change of one switch to golden inputs.
@@ -355,6 +401,9 @@ func TestUbuntuQemuPerfAmd64DiskInterface(t *testing.T) {
 func TestUbuntuQemuPerfDiskCacheDiscardDetectZeroes(t *testing.T) {
 	t.Parallel()
 
+	arm64Drive := func(discard, detectZeroes string) string {
+		return strings.Replace(goldenArm64Drive, "discard=unmap,detect-zeroes=unmap", "discard="+discard+",detect-zeroes="+detectZeroes, 1)
+	}
 	assertQemuSwitches(t, []qemuSwitchCase{
 		{name: "amd64 cache", golden: "linux-amd64-kvm-server", vars: map[string]string{"perf_disk_cache": "none"},
 			edits: []qemuInputsEdit{setQemuSource("disk_cache", "none")}},
@@ -362,12 +411,106 @@ func TestUbuntuQemuPerfDiskCacheDiscardDetectZeroes(t *testing.T) {
 			edits: []qemuInputsEdit{setQemuSource("disk_discard", "unmap")}},
 		{name: "amd64 detect-zeroes", golden: "linux-amd64-tcg-server", vars: map[string]string{"perf_disk_detect_zeroes": "on"},
 			edits: []qemuInputsEdit{setQemuSource("disk_detect_zeroes", "on")}},
+		{name: "amd64 detect-zeroes unmap with discard unmap", golden: "linux-amd64-tcg-server",
+			vars:  map[string]string{"perf_disk_discard": "unmap", "perf_disk_detect_zeroes": "unmap"},
+			edits: []qemuInputsEdit{setQemuSource("disk_discard", "unmap"), setQemuSource("disk_detect_zeroes", "unmap")}},
 		{name: "arm64 cache", golden: "linux-arm64-kvm-server", vars: map[string]string{"perf_disk_cache": "none"},
 			edits: []qemuInputsEdit{replaceQemuArg("-drive", goldenArm64Drive, goldenArm64Drive+",cache=none")}},
-		{name: "arm64 discard", golden: "linux-arm64-kvm-server", vars: map[string]string{"perf_disk_discard": "ignore"},
-			edits: []qemuInputsEdit{replaceQemuArg("-drive", goldenArm64Drive, strings.Replace(goldenArm64Drive, "discard=unmap", "discard=ignore", 1))}},
+		// detect-zeroes=unmap unmaps nothing without discard=unmap, so the omitted value follows discard.
+		{name: "arm64 discard ignore", golden: "linux-arm64-kvm-server", vars: map[string]string{"perf_disk_discard": "ignore"},
+			edits: []qemuInputsEdit{replaceQemuArg("-drive", goldenArm64Drive, arm64Drive("ignore", "on"))}},
+		{name: "arm64 discard ignore detect-zeroes off", golden: "linux-arm64-tcg-server",
+			vars:  map[string]string{"perf_disk_discard": "ignore", "perf_disk_detect_zeroes": "off"},
+			edits: []qemuInputsEdit{replaceQemuArg("-drive", goldenArm64Drive, arm64Drive("ignore", "off"))}},
 		{name: "arm64 detect-zeroes", golden: "linux-arm64-tcg-server", vars: map[string]string{"perf_disk_detect_zeroes": "on"},
-			edits: []qemuInputsEdit{replaceQemuArg("-drive", goldenArm64Drive, strings.Replace(goldenArm64Drive, "detect-zeroes=unmap", "detect-zeroes=on", 1))}},
+			edits: []qemuInputsEdit{replaceQemuArg("-drive", goldenArm64Drive, arm64Drive("unmap", "on"))}},
+		{name: "arm64 explicit defaults", golden: "darwin-arm64-hvf-server",
+			vars: map[string]string{"perf_disk_discard": "unmap", "perf_disk_detect_zeroes": "unmap"}},
+		{name: "arm64 detect-zeroes unmap with default discard", golden: "linux-arm64-kvm-server",
+			vars: map[string]string{"perf_disk_detect_zeroes": "unmap"}},
+	})
+}
+
+// assertQemuDiskSwitchesRejected checks that incompatible disk switches fail
+// during evaluation with a message that names the required setting.
+func assertQemuDiskSwitchesRejected(t *testing.T, rejected []qemuSwitchCase, wantMessages map[string]string) {
+	t.Helper()
+	requirePacker(t)
+
+	cases := loadQemuArgvCases(t)
+	for _, sc := range rejected {
+		t.Run(sc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc := cases.find(t, sc.golden)
+			if got, err := evalUbuntuQemuInputs(t, cases, tc, sc.vars, sc.env); err == nil {
+				t.Fatalf("expected %s with %v to fail, got %s", sc.golden, sc.vars, got)
+			}
+			raw, err := evalUbuntuQemuExpression(t, cases, tc, sc.vars, sc.env, "jsonencode(local.disk_option_errors)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var messages []string
+			if err := json.Unmarshal([]byte(raw), &messages); err != nil {
+				t.Fatalf("failed to decode disk option errors %q: %v", raw, err)
+			}
+			if want := wantMessages[sc.name]; len(messages) != 1 || messages[0] != want {
+				t.Errorf("expected disk option errors [%q], got %q", want, messages)
+			}
+		})
+	}
+}
+
+func TestUbuntuQemuPerfDiskDetectZeroesUnmapNeedsDiscardUnmap(t *testing.T) {
+	t.Parallel()
+
+	assertQemuDiskSwitchesRejected(t, []qemuSwitchCase{
+		{name: "amd64 default discard", golden: "linux-amd64-tcg-server", vars: map[string]string{"perf_disk_detect_zeroes": "unmap"}},
+		{name: "amd64 discard ignore", golden: "darwin-amd64-tcg-server",
+			vars: map[string]string{"perf_disk_discard": "ignore", "perf_disk_detect_zeroes": "unmap"}},
+		{name: "arm64 discard ignore", golden: "linux-arm64-kvm-server",
+			vars: map[string]string{"perf_disk_discard": "ignore", "perf_disk_detect_zeroes": "unmap"}},
+	}, map[string]string{
+		"amd64 default discard": "perf_disk_detect_zeroes=unmap needs perf_disk_discard=unmap (effective discard on amd64 is ignore)",
+		"amd64 discard ignore":  "perf_disk_detect_zeroes=unmap needs perf_disk_discard=unmap (effective discard on amd64 is ignore)",
+		"arm64 discard ignore":  "perf_disk_detect_zeroes=unmap needs perf_disk_discard=unmap (effective discard on arm64 is ignore)",
+	})
+}
+
+func TestUbuntuQemuPerfDiskAio(t *testing.T) {
+	t.Parallel()
+
+	assertQemuSwitches(t, []qemuSwitchCase{
+		{name: "arm64 io_uring", golden: "linux-arm64-kvm-server", vars: map[string]string{"perf_disk_aio": "io_uring"},
+			edits: []qemuInputsEdit{replaceQemuArg("-drive", goldenArm64Drive, goldenArm64Drive+",aio=io_uring")}},
+		{name: "arm64 native after cache none", golden: "linux-arm64-kvm-server", vars: map[string]string{"perf_disk_aio": "native", "perf_disk_cache": "none"},
+			edits: []qemuInputsEdit{replaceQemuArg("-drive", goldenArm64Drive, goldenArm64Drive+",cache=none,aio=native")}},
+		{name: "arm64 native after cache directsync", golden: "linux-arm64-tcg-server", vars: map[string]string{"perf_disk_aio": "native", "perf_disk_cache": "directsync"},
+			edits: []qemuInputsEdit{replaceQemuArg("-drive", goldenArm64Drive, goldenArm64Drive+",cache=directsync,aio=native")}},
+		{name: "arm64 threads on macOS", golden: "darwin-arm64-hvf-server", vars: map[string]string{"perf_disk_aio": "threads"},
+			edits: []qemuInputsEdit{replaceQemuArg("-drive", goldenArm64Drive, goldenArm64Drive+",aio=threads")}},
+		// The QEMU plugin offers no aio setting for the disks it attaches.
+		{name: "amd64 unaffected", golden: "linux-amd64-kvm-server", vars: map[string]string{"perf_disk_aio": "threads"}},
+		{name: "amd64 native unaffected on macOS", golden: "darwin-amd64-tcg-server", vars: map[string]string{"perf_disk_aio": "native"}},
+	})
+}
+
+func TestUbuntuQemuPerfDiskAioRejectsIncompatibleModes(t *testing.T) {
+	t.Parallel()
+
+	needsDirect := "perf_disk_aio=native needs perf_disk_cache=none or perf_disk_cache=directsync"
+	assertQemuDiskSwitchesRejected(t, []qemuSwitchCase{
+		{name: "native default cache", golden: "linux-arm64-kvm-server", vars: map[string]string{"perf_disk_aio": "native"}},
+		{name: "native writeback", golden: "linux-arm64-tcg-server", vars: map[string]string{"perf_disk_aio": "native", "perf_disk_cache": "writeback"}},
+		{name: "native unsafe", golden: "linux-arm64-kvm-desktop", vars: map[string]string{"perf_disk_aio": "native", "perf_disk_cache": "unsafe"}},
+		{name: "native on macOS", golden: "darwin-arm64-hvf-server", vars: map[string]string{"perf_disk_aio": "native", "perf_disk_cache": "none"}},
+		{name: "io_uring on macOS", golden: "darwin-arm64-hvf-desktop", vars: map[string]string{"perf_disk_aio": "io_uring"}},
+	}, map[string]string{
+		"native default cache": needsDirect,
+		"native writeback":     needsDirect,
+		"native unsafe":        needsDirect,
+		"native on macOS":      "perf_disk_aio=native is Linux-only; use threads or leave it empty on darwin",
+		"io_uring on macOS":    "perf_disk_aio=io_uring is Linux-only; use threads or leave it empty on darwin",
 	})
 }
 
@@ -378,19 +521,6 @@ func TestUbuntuQemuPerfAmd64NetDevice(t *testing.T) {
 		{name: "amd64", golden: "linux-amd64-kvm-server", vars: map[string]string{"perf_amd64_net_device": "virtio-net"},
 			edits: []qemuInputsEdit{setQemuSource("net_device", "virtio-net")}},
 		{name: "arm64 unaffected", golden: "linux-arm64-kvm-server", vars: map[string]string{"perf_amd64_net_device": "virtio-net"}},
-	})
-}
-
-func TestUbuntuQemuPerfDiskAio(t *testing.T) {
-	t.Parallel()
-
-	assertQemuSwitches(t, []qemuSwitchCase{
-		{name: "arm64 io_uring", golden: "linux-arm64-kvm-server", vars: map[string]string{"perf_disk_aio": "io_uring"},
-			edits: []qemuInputsEdit{replaceQemuArg("-drive", goldenArm64Drive, goldenArm64Drive+",aio=io_uring")}},
-		{name: "arm64 native after cache", golden: "linux-arm64-kvm-server", vars: map[string]string{"perf_disk_aio": "native", "perf_disk_cache": "none"},
-			edits: []qemuInputsEdit{replaceQemuArg("-drive", goldenArm64Drive, goldenArm64Drive+",cache=none,aio=native")}},
-		// The QEMU plugin offers no aio setting for the disks it attaches.
-		{name: "amd64 unaffected", golden: "linux-amd64-kvm-server", vars: map[string]string{"perf_disk_aio": "threads"}},
 	})
 }
 
@@ -495,6 +625,14 @@ func TestUbuntuQemuPerfArm64EfiFirmware(t *testing.T) {
 				setQemuSource("efi_firmware_code", "/firmware/code.fd"),
 				replaceQemuArg("-drive", fmt.Sprintf(codeDrive, goldenArm64Code), fmt.Sprintf(codeDrive, "/firmware/code.fd")),
 			}},
+		// QEMU splits -drive options at commas; the plugin gets the path unchanged.
+		{name: "code with comma", golden: "darwin-arm64-hvf-server", vars: map[string]string{"perf_arm64_efi_code": "/firmware/code,version.fd"},
+			edits: []qemuInputsEdit{
+				setQemuSource("efi_firmware_code", "/firmware/code,version.fd"),
+				replaceQemuArg("-drive", fmt.Sprintf(codeDrive, goldenArm64Code), fmt.Sprintf(codeDrive, "/firmware/code,,version.fd")),
+			}},
+		{name: "vars with comma", golden: "linux-arm64-kvm-server", vars: map[string]string{"perf_arm64_efi_vars": "/firmware/vars,a.fd"},
+			edits: []qemuInputsEdit{setQemuSource("efi_firmware_vars", "/firmware/vars,a.fd")}},
 		{name: "vars", golden: "linux-arm64-tcg-desktop", vars: map[string]string{"perf_arm64_efi_vars": "/firmware/vars.fd"},
 			edits: []qemuInputsEdit{setQemuSource("efi_firmware_vars", "/firmware/vars.fd")}},
 		{name: "amd64 unaffected", golden: "linux-amd64-kvm-server", vars: map[string]string{"perf_arm64_efi_code": "/firmware/code.fd", "perf_arm64_efi_vars": "/firmware/vars.fd"}},

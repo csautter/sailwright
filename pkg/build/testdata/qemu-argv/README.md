@@ -20,8 +20,8 @@ TCG cases use a foreign `host_arch`.
 ```bash
 tmp=$(mktemp -d)
 git archive c3c72fc build/packer/linux/ubuntu | tar -x -C "$tmp"
-python3 pkg/build/testdata/qemu-argv/capture.py inputs --root "$tmp" --expression legacy
-python3 pkg/build/testdata/qemu-argv/capture.py plugin --root "$tmp" --install
+python3 pkg/build/testdata/qemu-argv/capture.py inputs --root "$tmp" --expression legacy --regenerate-golden
+python3 pkg/build/testdata/qemu-argv/capture.py plugin --root "$tmp" --install --regenerate-golden
 rm -rf "$tmp"
 ```
 
@@ -31,19 +31,28 @@ starts QEMU: a fake `qemu-system-*` records its argv and blocks until the
 helper stops Packer. Real `qemu-img` creates a sparse scratch disk inside a
 temporary directory that is removed afterwards.
 
-Add `--check` to compare instead of writing.
+Only `--regenerate-golden` writes the committed fixtures, and it refuses the
+current expression, this checkout as `--root`, `--out`, `--check` and `--var`.
+Without it and without `--out`, every run compares with the committed
+fixtures and writes nothing.
 
 ## Checking the current template
 
 The template routes its plugin attributes through `local.qemu_source` and its
 export commands through `local.qcow2_export_commands`; `--expression current`
 (the default) evaluates those, `--expression legacy` the copies of the
-expressions used at `c3c72fc`.
+expressions used at `c3c72fc`. Source attributes the plugin uses to template
+the argv, such as the communicator behind `{{ .SSHHostPort }}`, live in
+`local.qemu_argv_templating`; the current expression adds them to its output
+only when they differ from the captured baseline, so any change breaks the
+comparison. Layer 2 also rejects a forwarded SSH port outside 1-65535 (the
+plugin renders 0 without an SSH communicator) before replacing it with
+`<SSH_PORT>`.
 
 ```bash
 # Layer 1, also run by go test (skips when packer is not on PATH)
 go test ./pkg/build -count=1 -run 'TestUbuntuQemuTemplateInputsMatchGolden|TestUbuntuQemuPerf'
-python3 pkg/build/testdata/qemu-argv/capture.py inputs --check
+python3 pkg/build/testdata/qemu-argv/capture.py inputs
 
 # Layer 2, opt-in: downloads the pinned plugin into a temporary directory
 SAILWRIGHT_QEMU_ARGV_PLUGIN=1 go test ./pkg/build -count=1 -run TestQemuPluginArgvMatchesGolden

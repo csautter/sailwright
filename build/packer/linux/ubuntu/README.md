@@ -194,8 +194,8 @@ and the `pkg/build` tests check that byte for byte.
 | `perf_amd64_disk_interface` | `ide`, `virtio-scsi`, `virtio` | amd64 disk interface. `virtio-scsi` also adds the `virtio-scsi-pci` controller and `scsi-hd` device. |
 | `perf_disk_cache` | empty, `writeback`, `writethrough`, `none`, `unsafe`, `directsync` | Disk `cache=`. Empty: plugin default `writeback` on amd64, no `cache=` on arm64. |
 | `perf_disk_discard` | empty, `unmap`, `ignore` | Disk `discard=`. Empty: `ignore` on amd64, `unmap` on arm64. |
-| `perf_disk_detect_zeroes` | empty, `off`, `on`, `unmap` | Disk `detect-zeroes=`. Empty: `off` on amd64, `unmap` on arm64. QEMU needs `discard=unmap` for `unmap`. |
-| `perf_disk_aio` | empty, `threads`, `native`, `io_uring` | arm64 disk `aio=`; the QEMU plugin has no aio setting, so amd64 ignores it. QEMU needs `cache=none` or `directsync` for `native`; `io_uring` needs host support. |
+| `perf_disk_detect_zeroes` | empty, `off`, `on`, `unmap` | Disk `detect-zeroes=`. Empty: `off` on amd64; on arm64 `unmap` while the effective discard is `unmap`, `on` otherwise. `unmap` needs `perf_disk_discard=unmap` on amd64 and `perf_disk_discard` empty or `unmap` on arm64. |
+| `perf_disk_aio` | empty, `threads`, `native`, `io_uring` | arm64 disk `aio=`; the QEMU plugin has no aio setting, so amd64 ignores it. `native` and `io_uring` are Linux-only (`threads` or empty on macOS); `native` needs `perf_disk_cache=none` or `directsync`; `io_uring` needs host kernel support. |
 | `perf_amd64_net_device` | `e1000`, `virtio-net`, `virtio-net-pci` | amd64 network device. |
 | `perf_amd64_tcg_cpu_model` | `Skylake-Client`, any QEMU CPU model | amd64 CPU model under TCG; KVM keeps `host`. |
 | `perf_arm64_tcg_cpu_model` | `max,sve=off,sme=off,pauth-impdef=on`, any QEMU CPU model | arm64 CPU model under TCG; KVM and HVF keep `host`. |
@@ -203,7 +203,7 @@ and the `pkg/build` tests check that byte for byte.
 | `perf_tcg_tb_size` | `0`, a size in MiB | TCG `tb-size=`. `0` keeps 1024 (512 for arm64 on macOS CI). |
 | `perf_tcg_cpus` | `0`, a vCPU count | vCPUs (`-smp`) under TCG. `0` uses `cpus`; KVM and HVF always use `cpus`. |
 | `perf_arm64_machine_options` | empty, `,option=value...` | Appended to the arm64 `-machine` value, including a `PKR_VAR_arm64_machine` override, e.g. `,gic-version=3`. |
-| `perf_arm64_efi_code` | empty, a file path | arm64 UEFI code firmware. Empty: AAVMF `AAVMF_CODE.no-secboot.fd` in the cache. |
+| `perf_arm64_efi_code` | empty, a file path | arm64 UEFI code firmware. Empty: AAVMF `AAVMF_CODE.no-secboot.fd` in the cache. Commas in the path are escaped for the `-drive` argument. |
 | `perf_arm64_efi_vars` | empty, a file path | arm64 UEFI vars template that Packer copies to the output directory. Empty: AAVMF `AAVMF_VARS.fd` in the cache. |
 | `perf_export_method` | `cp`, `mv`, `reflink` | How the amd64 post-processor puts the disk into the cache. `mv` moves it out of the Packer output directory, which the wrappers delete afterwards. `reflink` runs `cp --reflink=auto`: a copy-on-write clone on file systems that support it (btrfs, XFS), a full copy otherwise; it needs GNU `cp`, so not on macOS. |
 
@@ -212,9 +212,13 @@ PKR_VAR_perf_tcg_thread=single PKR_VAR_perf_tcg_cpus=2 sailwright build ubuntu -
 ```
 
 Invalid values fail at `packer build` through the variables' validation
-blocks. The template's QEMU plugin attributes go through `local.qemu_source`
-and the export commands through `local.qcow2_export_commands`, so the tests
-evaluate exactly what the plugin receives.
+blocks. Disk switch combinations that QEMU rejects or silently degrades fail
+there too, with a message naming the required setting (Packer reports it as
+`no file exists at Incompatible disk switches: ...`). The template's QEMU plugin
+attributes go through `local.qemu_source`, the communicator through
+`local.qemu_argv_templating` and the export commands through
+`local.qcow2_export_commands`, so the tests evaluate exactly what the plugin
+receives.
 
 QEMU autoinstall uses the attached `cidata` seed plus the Packer boot command's
 `autoinstall ds=nocloud` kernel argument. The QEMU cloud-init seed intentionally

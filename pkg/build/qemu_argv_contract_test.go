@@ -1,0 +1,181 @@
+package build
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Tests that the golden argv contract itself catches regressions: the source
+// block guard, the capture helper's port check and its read-only default.
+
+func mutateUbuntuQemuTemplate(t *testing.T, template, from, to string) string {
+	t.Helper()
+
+	if strings.Count(template, from) != 1 {
+		t.Fatalf("expected exactly one %q in the template", from)
+	}
+	return strings.Replace(template, from, to, 1)
+}
+
+func TestUbuntuQemuSourceBlockGuardRejectsArgvBypasses(t *testing.T) {
+	t.Parallel()
+
+	template := readRepoFile(t, ubuntuQemuTemplatePath)
+	golden := goldenQemuInputs(t, "linux-arm64-kvm-server")["source"].(map[string]any)
+	if problems := qemuSourceBlockProblems(template, golden); len(problems) != 0 {
+		t.Fatalf("unexpected problems in the unmodified template: %v", problems)
+	}
+	anchor := "  vnc_password     = \"packer\"\n"
+	for name, mutated := range map[string]string{
+		"communicator literal": mutateUbuntuQemuTemplate(t, template,
+			"communicator = local.qemu_argv_templating.communicator", `communicator = "none"`),
+		"deeper indented attribute": mutateUbuntuQemuTemplate(t, template, anchor, anchor+"      machine_type = \"pc\"\n"),
+		"tab indented attribute":    mutateUbuntuQemuTemplate(t, template, anchor, anchor+"\tskip_nat_mapping = true\n"),
+		"unindented attribute":      mutateUbuntuQemuTemplate(t, template, anchor, anchor+"net_bridge = \"br0\"\n"),
+		"multi-line attribute": mutateUbuntuQemuTemplate(t, template, anchor,
+			anchor+"    ssh_host_port_min = (\n      2222\n    )\n"),
+		"nested block": mutateUbuntuQemuTemplate(t, template, anchor, anchor+"  extra {\n    x = 1\n  }\n"),
+		"source attribute literal": mutateUbuntuQemuTemplate(t, template,
+			"net_device         = local.qemu_source.net_device", `net_device = "virtio-net"`),
+	} {
+		if problems := qemuSourceBlockProblems(mutated, golden); len(problems) == 0 {
+			t.Errorf("%s: expected the guard to reject the qemu source block", name)
+		}
+	}
+}
+
+func requireCaptureHelper(t *testing.T) {
+	t.Helper()
+
+	requirePacker(t)
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not on PATH; the capture helper needs it")
+	}
+}
+
+// runCaptureHelper runs capture.py from the repository and returns its output.
+func runCaptureHelper(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+
+	// #nosec G204 -- fixed helper script from this repository with test-controlled arguments.
+	cmd := exec.Command("python3", append([]string{repoPath(t, qemuArgvFixtureDir+"/capture.py")}, args...)...)
+	cmd.Dir = repoPath(t, ".")
+	output, err := cmd.CombinedOutput()
+	return string(output), err
+}
+
+// writeTemplateRoot writes a template into a scratch checkout at the path
+// cases.json expects, as the review reproduction does with an archive.
+func writeTemplateRoot(t *testing.T, template string) string {
+	t.Helper()
+
+	root := t.TempDir()
+	path := filepath.Join(root, filepath.FromSlash(ubuntuQemuTemplatePath))
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(template), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// A communicator other than SSH makes the plugin render {{ .SSHHostPort }} as
+// 0; the offline inputs must no longer match the golden files.
+func TestUbuntuQemuInputsCheckRejectsCommunicatorChange(t *testing.T) {
+	t.Parallel()
+	requireCaptureHelper(t)
+
+	template := readRepoFile(t, ubuntuQemuTemplatePath)
+	if output, err := runCaptureHelper(t, "inputs", "--root", writeTemplateRoot(t, template), "--case", "linux-amd64-tcg-server", "--check"); err != nil {
+		t.Fatalf("expected the unmodified template copy to match: %v\n%s", err, output)
+	}
+	changed := mutateUbuntuQemuTemplate(t, template, "communicator = \"ssh\"\n", "communicator = \"none\"\n")
+	output, err := runCaptureHelper(t, "inputs", "--root", writeTemplateRoot(t, changed), "--case", "linux-amd64-tcg-server", "--check")
+	if err == nil || !strings.Contains(output, `"argv_templating":{"communicator":"none"}`) {
+		t.Errorf("expected the inputs check to fail on communicator none, got %v\n%s", err, output)
+	}
+}
+
+// The plugin argv normalization must reject the port 0 a disabled
+// communicator renders, and any other port outside 1..65535.
+func TestQemuArgvNormalizationRejectsInvalidForwardedPort(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not on PATH; the capture helper needs it")
+	}
+
+	script := `
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import capture
+for port, valid in (('2222', True), ('65535', True), ('0', False), ('65536', False)):
+    args = ['-netdev', 'user,id=user.0,hostfwd=tcp:127.0.0.1:' + port + '-:22']
+    try:
+        normalized = capture.normalize_argv(args, '/scratch')
+    except AssertionError as error:
+        if valid:
+            sys.exit(f'port {port}: unexpected {error}')
+        continue
+    if not valid:
+        sys.exit(f'port {port}: normalized to {normalized!r}')
+    if '<SSH_PORT>' not in normalized:
+        sys.exit(f'port {port}: not normalized: {normalized!r}')
+`
+	// #nosec G204 -- fixed inline script with the fixture directory as argument.
+	cmd := exec.Command("python3", "-I", "-c", script, repoPath(t, qemuArgvFixtureDir))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("forwarded port validation: %v\n%s", err, output)
+	}
+}
+
+// Captures of the current template compare by default and never write the
+// committed fixtures; only a legacy regeneration may.
+func TestQemuArgvCaptureLeavesGoldenFixturesReadOnly(t *testing.T) {
+	t.Parallel()
+	requireCaptureHelper(t)
+
+	fixture := qemuArgvFixtureDir + "/inputs/linux-amd64-kvm-server.json"
+	before := readRepoFile(t, fixture)
+	output, err := runCaptureHelper(t, "inputs", "--case", "linux-amd64-kvm-server")
+	if err != nil || !strings.Contains(output, "OK: linux-amd64-kvm-server") || strings.Contains(output, "wrote") {
+		t.Errorf("expected a default capture to compare with the fixtures, got %v\n%s", err, output)
+	}
+	if readRepoFile(t, fixture) != before {
+		t.Fatalf("a default capture changed %s", fixture)
+	}
+
+	insideFixtures := repoPath(t, qemuArgvFixtureDir) + "/scratch"
+	// A regression would write here; never leave it in the checkout.
+	t.Cleanup(func() { _ = os.RemoveAll(insideFixtures) })
+	for name, args := range map[string][]string{
+		"current expression":   {"inputs", "--regenerate-golden", "--case", "linux-amd64-kvm-server"},
+		"repository root":      {"inputs", "--regenerate-golden", "--expression", "legacy", "--case", "linux-amd64-kvm-server"},
+		"plugin from checkout": {"plugin", "--regenerate-golden", "--install", "--case", "linux-amd64-kvm-server"},
+		"out is the fixtures":  {"inputs", "--out", repoPath(t, qemuArgvFixtureDir+"/inputs"), "--case", "linux-amd64-kvm-server"},
+		"out inside fixtures":  {"inputs", "--out", insideFixtures, "--case", "linux-amd64-kvm-server"},
+		"var without out":      {"inputs", "--var", "perf_tcg_thread=single", "--case", "linux-amd64-kvm-server"},
+	} {
+		output, err := runCaptureHelper(t, args...)
+		if err == nil || strings.Contains(output, "wrote") {
+			t.Errorf("%s: expected capture.py to refuse, got %v\n%s", name, err, output)
+		}
+	}
+	if readRepoFile(t, fixture) != before {
+		t.Fatalf("a refused capture changed %s", fixture)
+	}
+
+	scratch := t.TempDir()
+	if output, err := runCaptureHelper(t, "inputs", "--out", scratch, "--case", "linux-amd64-kvm-server"); err != nil {
+		t.Fatalf("expected a capture into a scratch directory to succeed: %v\n%s", err, output)
+	}
+	// #nosec G304 -- file inside t.TempDir().
+	written, err := os.ReadFile(filepath.Join(scratch, "linux-amd64-kvm-server.json"))
+	if err != nil || string(written) != before {
+		t.Errorf("expected the scratch capture to equal the fixture, got %v\n%s", err, written)
+	}
+}

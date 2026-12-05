@@ -14,6 +14,10 @@ plugin  Runs `packer build` with a fake qemu-system-* first on PATH, records the
 
 Both modes run from --root (default: the repository) with the template path
 relative to it, so `path.root` renders the same in every checkout.
+
+Without --out every run compares with the committed fixtures and writes
+nothing. Only --regenerate-golden writes them, and only from a template that
+predates the switches (see README.md).
 """
 import argparse
 import difflib
@@ -77,9 +81,14 @@ EXPRESSIONS = {
     'legacy': ('jsonencode({qemuargs = local.qemu_args[var.arch], source = {' + LEGACY_SOURCE + '}, '
                'export_commands = ' + LEGACY_EXPORT + '})'),
     # The template routes its source attributes and export commands through locals.
-    'current': ('jsonencode({qemuargs = local.qemu_args[var.arch], source = local.qemu_source, '
-                'export_commands = local.qcow2_export_commands})'),
+    # Source attributes outside local.qemu_source that template the argv appear
+    # only when they differ from the baseline the fixtures were captured with.
+    'current': ('jsonencode(merge({qemuargs = local.qemu_args[var.arch], source = local.qemu_source, '
+                'export_commands = local.qcow2_export_commands}, '
+                '{for name, value in {argv_templating = local.qemu_argv_templating} : '
+                'name => value if value != {communicator = "ssh"}}))'),
 }
+HOSTFWD_PORT = re.compile(r'(hostfwd=tcp:[^:]*:)(\d+)-')
 
 
 def case_vars(case, scratch=None, extra=()):
@@ -119,7 +128,11 @@ def normalize_argv(args, scratch):
     for arg in args:
         for prefix in prefixes:
             arg = arg.replace(prefix, '')
-        arg = re.sub(r'(hostfwd=tcp:[^:]*:)\d+-', r'\1<SSH_PORT>-', arg)
+        for match in HOSTFWD_PORT.finditer(arg):
+            # The plugin renders {{ .SSHHostPort }} as 0 without an SSH communicator.
+            if not 1 <= int(match.group(2)) <= 65535:
+                raise AssertionError(f'forwarded SSH port {match.group(2)} out of range in {arg!r}')
+        arg = HOSTFWD_PORT.sub(r'\1<SSH_PORT>-', arg)
         arg = re.sub(r'/tmp/packer[0-9]+', '/tmp/<PACKER_TEMP>', arg)
         arg = re.sub(r'/packer_cache/[0-9a-f]{40}', '/packer_cache/<ISO_HASH>', arg)
         normalized.append(arg)
@@ -207,8 +220,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('layer', choices=['inputs', 'plugin'])
     parser.add_argument('--root', type=Path, default=REPO, help='checkout to evaluate (default: this repository)')
-    parser.add_argument('--out', type=Path, help='output directory (default: the committed fixtures)')
+    parser.add_argument('--out', type=Path,
+                        help='scratch output directory to write (default: compare with the committed fixtures)')
     parser.add_argument('--check', action='store_true', help='compare with --out instead of writing')
+    parser.add_argument('--regenerate-golden', action='store_true',
+                        help='overwrite the committed fixtures; only from a pre-switch template in --root')
     parser.add_argument('--case', action='append', help='limit to these case names')
     parser.add_argument('--expression', choices=sorted(EXPRESSIONS), default='current',
                         help='inputs: how the template exposes its source attributes')
@@ -224,17 +240,29 @@ def main():
     cases = [case for case in CASES['cases'] if not args.case or case['name'] in args.case]
     if args.case and len(cases) != len(set(args.case)):
         parser.error(f'unknown case in {args.case}')
-    if args.var and not args.out:
+    root = args.root.resolve()
+    golden_dir = HERE / args.layer
+    if args.regenerate_golden:
+        if args.out or args.check or args.var:
+            parser.error('--regenerate-golden writes the committed fixtures: no --out, --check or --var')
+        if args.layer == 'inputs' and args.expression != 'legacy':
+            parser.error('--regenerate-golden: inputs come only from --expression legacy')
+        if root == REPO.resolve():
+            parser.error('--regenerate-golden: --root must be an archive of the pre-switch template, not this checkout')
+    elif args.out and not args.check and HERE in (args.out.resolve(), *args.out.resolve().parents):
+        parser.error('--out is inside the committed fixtures: use a scratch directory, or --regenerate-golden for a legacy capture')
+    elif args.var and not args.out:
         parser.error('--var changes the argv: write to --out, never over the golden fixtures')
     extra = dict(item.split('=', 1) for item in args.var)
-    out_dir = args.out or HERE / args.layer
-    root = args.root.resolve()
+    out_dir = args.out or golden_dir
+    # Writes go to a scratch --out or, with --regenerate-golden, the fixtures.
+    check = args.check or not (args.out or args.regenerate_golden)
     ok = True
     with tempfile.TemporaryDirectory(prefix='sw-qemu-argv-tools-') as directory:
         work = Path(directory)
         if args.layer == 'inputs':
             for case in cases:
-                ok &= emit(out_dir, case['name'], evaluate_inputs(root, case, EXPRESSIONS[args.expression], work, extra), args.check)
+                ok &= emit(out_dir, case['name'], evaluate_inputs(root, case, EXPRESSIONS[args.expression], work, extra), check)
         else:
             if args.plugin_dir:
                 plugin_dir = args.plugin_dir.resolve()
@@ -246,7 +274,7 @@ def main():
             if not shutil.which('qemu-img'):
                 parser.error('plugin needs qemu-img on PATH for the scratch disk')
             for case in cases:
-                ok &= emit(out_dir, case['name'], capture_plugin(root, case, plugin_dir, args.timeout, extra), args.check)
+                ok &= emit(out_dir, case['name'], capture_plugin(root, case, plugin_dir, args.timeout, extra), check)
     return 0 if ok else 1
 
 
