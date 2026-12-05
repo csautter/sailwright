@@ -180,6 +180,42 @@ The Linux wrapper also uses the shared QEMU template,
 [linux-ubuntu-qemu.pkr.hcl](linux-ubuntu-qemu.pkr.hcl), after probing whether
 KVM acceleration is usable on the host.
 
+### QEMU performance switches
+
+The shared QEMU template has `perf_*` Packer variables for VM performance
+experiments. Set them as `PKR_VAR_<name>` in the environment of
+`sailwright build` or the wrapper scripts; neither sets nor clears them. Every
+default reproduces the QEMU argv captured in
+[pkg/build/testdata/qemu-argv](../../../../pkg/build/testdata/qemu-argv/README.md),
+and the `pkg/build` tests check that byte for byte.
+
+| Variable | Values (default first) | Effect |
+|----------|------------------------|--------|
+| `perf_amd64_disk_interface` | `ide`, `virtio-scsi`, `virtio` | amd64 disk interface. `virtio-scsi` also adds the `virtio-scsi-pci` controller and `scsi-hd` device. |
+| `perf_disk_cache` | empty, `writeback`, `writethrough`, `none`, `unsafe`, `directsync` | Disk `cache=`. Empty: plugin default `writeback` on amd64, no `cache=` on arm64. |
+| `perf_disk_discard` | empty, `unmap`, `ignore` | Disk `discard=`. Empty: `ignore` on amd64, `unmap` on arm64. |
+| `perf_disk_detect_zeroes` | empty, `off`, `on`, `unmap` | Disk `detect-zeroes=`. Empty: `off` on amd64, `unmap` on arm64. QEMU needs `discard=unmap` for `unmap`. |
+| `perf_disk_aio` | empty, `threads`, `native`, `io_uring` | arm64 disk `aio=`; the QEMU plugin has no aio setting, so amd64 ignores it. QEMU needs `cache=none` or `directsync` for `native`; `io_uring` needs host support. |
+| `perf_amd64_net_device` | `e1000`, `virtio-net`, `virtio-net-pci` | amd64 network device. |
+| `perf_amd64_tcg_cpu_model` | `Skylake-Client`, any QEMU CPU model | amd64 CPU model under TCG; KVM keeps `host`. |
+| `perf_arm64_tcg_cpu_model` | `max,sve=off,sme=off,pauth-impdef=on`, any QEMU CPU model | arm64 CPU model under TCG; KVM and HVF keep `host`. |
+| `perf_tcg_thread` | `multi`, `single` | TCG `thread=` on both architectures; no effect under KVM or HVF. |
+| `perf_tcg_tb_size` | `0`, a size in MiB | TCG `tb-size=`. `0` keeps 1024 (512 for arm64 on macOS CI). |
+| `perf_tcg_cpus` | `0`, a vCPU count | vCPUs (`-smp`) under TCG. `0` uses `cpus`; KVM and HVF always use `cpus`. |
+| `perf_arm64_machine_options` | empty, `,option=value...` | Appended to the arm64 `-machine` value, including a `PKR_VAR_arm64_machine` override, e.g. `,gic-version=3`. |
+| `perf_arm64_efi_code` | empty, a file path | arm64 UEFI code firmware. Empty: AAVMF `AAVMF_CODE.no-secboot.fd` in the cache. |
+| `perf_arm64_efi_vars` | empty, a file path | arm64 UEFI vars template that Packer copies to the output directory. Empty: AAVMF `AAVMF_VARS.fd` in the cache. |
+| `perf_export_method` | `cp`, `mv`, `reflink` | How the amd64 post-processor puts the disk into the cache. `mv` moves it out of the Packer output directory, which the wrappers delete afterwards. `reflink` runs `cp --reflink=auto`: a copy-on-write clone on file systems that support it (btrfs, XFS), a full copy otherwise; it needs GNU `cp`, so not on macOS. |
+
+```bash
+PKR_VAR_perf_tcg_thread=single PKR_VAR_perf_tcg_cpus=2 sailwright build ubuntu --type server --arch arm64
+```
+
+Invalid values fail at `packer build` through the variables' validation
+blocks. The template's QEMU plugin attributes go through `local.qemu_source`
+and the export commands through `local.qcow2_export_commands`, so the tests
+evaluate exactly what the plugin receives.
+
 QEMU autoinstall uses the attached `cidata` seed plus the Packer boot command's
 `autoinstall ds=nocloud` kernel argument. The QEMU cloud-init seed intentionally
 leaves networking to Subiquity's default DHCP handling for `eth*`/`en*`
