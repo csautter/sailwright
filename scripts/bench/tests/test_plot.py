@@ -2,7 +2,9 @@
 
 The fixture results files in ``fixtures/results`` were produced by the real
 core replaying the adapter's fixture logs (n = 1, n = 3 with one invalid run,
-baseline only).
+baseline only). ``results-mixed-accelerators.jsonl`` is derived from the
+baseline-only line: one ``auto`` variant name with a KVM and a TCG run on the
+same host, plus the baseline.
 """
 
 from __future__ import annotations
@@ -90,6 +92,22 @@ class SummaryTest(unittest.TestCase):
             second = plot.write_summary(report("results-n3.jsonl"), Path(tmp) / "b").read_bytes()
             self.assertEqual(first, second)
 
+    def test_heatmap_keeps_accelerators_of_one_variant_apart(self) -> None:
+        rows, columns, grid = plot.heatmap_grid(report("results-mixed-accelerators.jsonl"))
+        self.assertEqual(rows, ["linux-amd64-example-9000 · container"])
+        self.assertEqual(
+            columns,
+            ["auto-amd64-server (ubuntu-server-amd64-kvm)", "auto-amd64-server (ubuntu-server-amd64-tcg)", "baseline-amd64-kvm-server"],
+        )
+        # Each cell is one group's median, never a median across groups.
+        self.assertEqual(grid, [[681.0, 2724.0, 681.0]])
+
+    def test_heatmap_without_repeated_variants_has_one_column_each(self) -> None:
+        rows, columns, grid = plot.heatmap_grid(report("results-n1.jsonl"))
+        self.assertEqual(columns, ["baseline-amd64-kvm-desktop", "baseline-amd64-kvm-server", "baseline-arm64-tcg-server"])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(grid[0][1], 681.0)
+
     def test_empty_report(self) -> None:
         self.assertIn("No results.", plot.render_summary(plot.build_report([])))
 
@@ -116,7 +134,7 @@ class GraphTest(unittest.TestCase):
         return sorted(p.name for p in session.iterdir())
 
     def test_graphs_for_every_fixture_are_deterministic(self) -> None:
-        for name in ("results-n1.jsonl", "results-n3.jsonl", "results-baseline-only.jsonl"):
+        for name in ("results-n1.jsonl", "results-n3.jsonl", "results-baseline-only.jsonl", "results-mixed-accelerators.jsonl"):
             with self.subTest(results=name), tempfile.TemporaryDirectory() as tmp:
                 first = self.plot(name, Path(tmp) / "a")
                 second = self.plot(name, Path(tmp) / "b")
@@ -136,6 +154,12 @@ class GraphTest(unittest.TestCase):
                     self.assertNotIn("<image", text)
                     self.assertNotIn("<dc:date>", text)
                     self.assertNotRegex(text, r'href="(?!#)')
+
+    def test_heatmap_labels_groups_apart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            text = plot.plot_heatmap(plot._pyplot(), report("results-mixed-accelerators.jsonl"), Path(tmp)).read_text()
+            self.assertIn("auto-amd64-server (ubuntu-server-amd64-kvm)", text)
+            self.assertIn("auto-amd64-server (ubuntu-server-amd64-tcg)", text)
 
     def test_waterfall_order(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

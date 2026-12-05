@@ -419,22 +419,45 @@ def plot_waterfall(plt, report: Report, out_dir: Path, order: Sequence[str] | No
     return paths
 
 
-def plot_heatmap(plt, report: Report, out_dir: Path) -> Path:
-    """Host x variant: median time, annotated."""
-    path = out_dir / "heatmap.svg"
-    hosts = sorted({f"{g.host} · {g.environment}" for g in report.groups()})
-    variants = report.variants()
+def _host_row(group: Group) -> str:
+    return f"{group.host} · {group.environment}"
+
+
+def heatmap_grid(report: Report) -> tuple[list[str], list[str], list[list[float | None]]]:
+    """``(rows, columns, medians)`` of the heatmap: host x variant.
+
+    A cell never mixes groups. When one host runs a variant name in more than
+    one subject/accelerator group (an ``auto`` variant with KVM and TCG runs),
+    that variant gets one column per group, labelled ``<variant> (<group>)``.
+    """
+    groups = report.groups()
+    rows = sorted({_host_row(g) for g in groups})
+    columns: list[tuple[str, str, list[Group]]] = []  # (label, variant, groups)
+    for v in report.variants():
+        with_v = [g for g in groups if report.cell(g, v) is not None]
+        per_row: dict[str, set[Group]] = {}
+        for g in with_v:
+            per_row.setdefault(_host_row(g), set()).add(g)
+        if any(len(gs) > 1 for gs in per_row.values()):
+            for label in sorted({g.label for g in with_v}):
+                columns.append((f"{v} ({label})", v, [g for g in with_v if g.label == label]))
+        else:
+            columns.append((v, v, with_v))
     grid: list[list[float | None]] = []
-    for h in hosts:
-        row = []
-        for v in variants:
-            vals = [
-                report.headline(g, v).median
-                for g in report.groups()
-                if f"{g.host} · {g.environment}" == h and report.headline(g, v) is not None
-            ]
-            row.append(statistics.median(vals) if vals else None)
+    for h in rows:
+        row: list[float | None] = []
+        for _label, variant, col_groups in columns:
+            # At most one group per host row and column, so no cross-group median.
+            stats = [x for g in col_groups if _host_row(g) == h and (x := report.headline(g, variant)) is not None]
+            row.append(stats[0].median if stats else None)
         grid.append(row)
+    return rows, [label for label, _v, _g in columns], grid
+
+
+def plot_heatmap(plt, report: Report, out_dir: Path) -> Path:
+    """Host x variant: median time, annotated; groups are never merged into one cell."""
+    path = out_dir / "heatmap.svg"
+    hosts, variants, grid = heatmap_grid(report)
     if not any(x is not None for row in grid for x in row):
         return _empty(plt, path, "Median time per host and variant", "no valid runs")
     import matplotlib.colors as mcolors
