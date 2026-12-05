@@ -87,7 +87,12 @@ EXPRESSIONS = {
     # The template routes its source attributes and export commands through locals.
     # Source attributes outside local.qemu_source that template the argv appear
     # only when they differ from the baseline the fixtures were captured with.
-    'current': ('jsonencode(merge({qemuargs = local.qemu_args[var.arch], source = local.qemu_source, '
+    # Keep the seed's logical file entries in the baseline format. The plugin
+    # capture checks the drive argv and can extract the actual CD contents.
+    'current': ('jsonencode(merge({qemuargs = local.qemu_args[var.arch], '
+                'source = merge({for field, value in local.qemu_source : field => value if field != "cd_content"}, '
+                '{cd_files = ["${path.root}/${local.seed_meta_data}", '
+                '"${path.root}/${dirname(local.seed_meta_data)}/user-data"]}), '
                 'export_commands = local.qcow2_export_commands}, '
                 '{for name, value in {argv_templating = local.qemu_argv_templating} : '
                 'name => value if value != {communicator = "ssh"}}))'),
@@ -158,7 +163,23 @@ def install_plugin(plugin_dir, work):
                    stdout=subprocess.DEVNULL)
 
 
-def capture_plugin(root, case, plugin_dir, timeout, extra):
+def check_seed_cd(root, scratch, variables, argv):
+    seed_drive, = (value for option, value in zip(argv[::2], argv[1::2])
+                   if option == '-drive' and value.startswith(f'file={scratch}/tmp/')
+                   and value.endswith(',media=cdrom'))
+    seed_iso = seed_drive.removeprefix('file=').removesuffix(',media=cdrom')
+    destination = scratch / 'seed'
+    subprocess.run(['xorriso', '-osirrox', 'on', '-indev', seed_iso, '-extract', '/', str(destination)],
+                   capture_output=True, check=True)
+    ubuntu_type = variables['ubuntu_type']
+    if (destination / 'user-data').read_bytes() != (HERE.parent / 'qemu-user-data' / f'{ubuntu_type}.yaml').read_bytes():
+        raise AssertionError(f'Packer CD user-data differs from the {ubuntu_type} golden')
+    seed_assets = root / Path(CASES['template']).parent / 'cloud-init' / f'qemu-{ubuntu_type}'
+    if (destination / 'meta-data').read_bytes() != (seed_assets / 'meta-data').read_bytes():
+        raise AssertionError(f'Packer CD meta-data differs from the {ubuntu_type} source')
+
+
+def capture_plugin(root, case, plugin_dir, timeout, extra, check_seed=False):
     with tempfile.TemporaryDirectory(prefix='sw-qemu-argv-') as directory:
         scratch = Path(directory)
         bin_dir = scratch / 'bin'
@@ -178,7 +199,8 @@ def capture_plugin(root, case, plugin_dir, timeout, extra):
                         TMPDIR=str(scratch / 'tmp'), PACKER_PLUGIN_PATH=str(plugin_dir),
                         PACKER_CONFIG_DIR=str(scratch / 'config'),
                         PACKER_CACHE_DIR=str(scratch / 'packer_cache'), QEMU_ARGV_CAPTURE=str(argv_file))
-        command = ['packer', 'build', '-color=false', *var_flags(case_vars(case, scratch, extra)), CASES['template']]
+        variables = case_vars(case, scratch, extra)
+        command = ['packer', 'build', '-color=false', *var_flags(variables), CASES['template']]
         with log_path.open('w') as log:
             process = subprocess.Popen(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
                                        start_new_session=True)
@@ -188,9 +210,12 @@ def capture_plugin(root, case, plugin_dir, timeout, extra):
                     if process.poll() is not None or time.monotonic() > deadline:
                         raise RuntimeError(f'no QEMU argv captured for {case["name"]}:\n' + log_path.read_text())
                     time.sleep(0.1)
+                argv = json.loads(argv_file.read_text())
+                if check_seed and variables['arch'] == 'amd64':
+                    check_seed_cd(root, scratch, variables, argv)
             finally:
                 stop(process)
-        return normalize_argv(json.loads(argv_file.read_text()), scratch)
+        return normalize_argv(argv, scratch)
 
 
 def stop(process):
@@ -246,6 +271,7 @@ def main():
     parser.add_argument('--var', action='append', default=[], metavar='NAME=VALUE',
                         help='extra template variable for every case, e.g. perf_tcg_thread=single (needs --out)')
     parser.add_argument('--timeout', type=float, default=120, help='plugin: seconds to wait for each argv')
+    parser.add_argument('--check-seed', action='store_true', help='plugin: compare amd64 seed CD bytes with the baseline')
     args = parser.parse_args()
 
     cases = [case for case in CASES['cases'] if not args.case or case['name'] in args.case]
@@ -289,7 +315,8 @@ def main():
             if not shutil.which('qemu-img'):
                 parser.error('plugin needs qemu-img on PATH for the scratch disk')
             for case in cases:
-                ok &= emit(out_dir, case['name'], capture_plugin(root, case, plugin_dir, args.timeout, extra), check)
+                ok &= emit(out_dir, case['name'], capture_plugin(root, case, plugin_dir, args.timeout, extra,
+                                                               args.check_seed), check)
     return 0 if ok else 1
 
 

@@ -51,6 +51,10 @@ func TestUbuntuQemuSourceBlockGuardRejectsArgvBypasses(t *testing.T) {
 			"net_device         = local.qemu_source.net_device", `net_device = local.qemu_source.display`), "expected net_device = local.qemu_source.net_device"},
 		{"source attribute in parentheses", mutateUbuntuQemuTemplate(t, template,
 			"net_device         = local.qemu_source.net_device", `net_device = (local.qemu_source.net_device)`), "expected net_device = local.qemu_source.net_device"},
+		{"seed content bypasses local", mutateUbuntuQemuTemplate(t, template,
+			"cd_content = local.qemu_source.cd_content", `cd_content = {}`), "expected cd_content = local.qemu_source.cd_content"},
+		{"extra seed file", mutateUbuntuQemuTemplate(t, template, anchor,
+			anchor+"  cd_files = [\"extra-data\"]\n"), "not on the allow-list: cd_files"},
 		{"qemuargs for another architecture", mutateUbuntuQemuTemplate(t, template, qemuargs,
 			"  qemuargs = local.qemu_args[\"amd64\"]\n"), "attribute qemuargs must keep its evaluated local"},
 		// Round 2: a build-level source block adds fields to the bound source.
@@ -235,6 +239,7 @@ func writeTemplateInto(t *testing.T, root, template string) {
 	if err := os.WriteFile(path, []byte(template), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	copyUbuntuQemuSeedAssets(t, root)
 }
 
 // A communicator other than SSH makes the plugin render {{ .SSHHostPort }} as

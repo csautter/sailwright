@@ -54,6 +54,12 @@ comparison. Layer 2 also rejects a forwarded SSH port outside 1-65535 (the
 plugin renders 0 without an SSH communicator) before replacing it with
 `<SSH_PORT>`.
 
+Layer 1 records the seed's logical `cd_files` entries in the baseline format.
+The source binding guard checks the current `cd_content` attribute. The
+user-data tests compare both architectures with the original seed bytes.
+With `xorriso` available, the plugin test extracts the actual amd64 CD and
+verifies both files while comparing the full drive argv with the baseline.
+
 ```bash
 # Layer 1, also run by go test (skips when packer is not on PATH, fails
 # instead with SAILWRIGHT_REQUIRE_PACKER=1 as in the unit test CI job)

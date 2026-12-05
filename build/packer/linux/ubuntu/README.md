@@ -227,13 +227,96 @@ reading its `local.qemu_source` value. A new source attribute fails it until it
 is added to the allow-list and, if it reaches the QEMU argv, to the offline
 contract.
 
-QEMU autoinstall uses the attached `cidata` seed plus the Packer boot command's
-`autoinstall ds=nocloud` kernel argument. The QEMU cloud-init seed intentionally
-leaves networking to Subiquity's default DHCP handling for `eth*`/`en*`
-interfaces. During ARM64 software emulation the installer can take longer than
-systemd's default D-Bus method timeout while applying netplan, so the QEMU seed
-extends the live installer's `busctl` timeout before Subiquity applies network
-configuration.
+### QEMU autoinstall and provisioning
+
+The QEMU template renders one [user-data template](cloud-init/qemu-server/user-data.pkrtpl)
+for both Ubuntu variants and architectures. On amd64 the QEMU plugin writes the
+rendered user-data and the variant's meta-data to its `cidata` CD via
+`cd_content`. On arm64 both wrappers render the same Packer local with
+`packer console` and build the seed ISO with `xorriso`. The explicit arm64
+`-drive` arguments replace the plugin's drive list, so the wrappers retain the
+existing virtio-blk seed attachment and seed ISO path. Use separate checkouts
+for simultaneous arm64 builds of the same variant with different switches.
+
+The seed is read via the boot command's `autoinstall ds=nocloud` argument.
+It configures DHCP for Ethernet interfaces matching `e*` and extends the live
+installer's `busctl` timeout before Subiquity applies netplan under slow arm64
+emulation. The default renders the original seed bytes.
+
+Pass these booleans as `PKR_VAR_<name>=true`. They all default to `false`.
+Both image variants use the Ubuntu Server installer.
+
+| Option | Variable | Effect |
+|--------|----------|--------|
+| B1 | `perf_minimal_source` | Selects `ubuntu-server-minimal` as the installer source. |
+| B2a | `perf_autoinstall_virtual_kernel` | Selects `linux-virtual` during autoinstall. |
+| B2b | `perf_keep_installer_kernel` | Omits `linux-virtual` and `linux-tools-virtual` from the provisioner's package list. This can be combined with B2a. |
+| B3 | `perf_skip_optional_software` | Disables installer drivers, codecs and OEM package installation. |
+| B4 | `perf_disable_dhcp6` | Sets `dhcp6: false` in the seed's netplan configuration. |
+| B5 | `perf_mask_apt_timers` | Applies runtime masks to both apt-daily timers and their services, and to `unattended-upgrades.service`. Lets any apt-daily process already running finish. |
+| B6 | `perf_unsafe_dpkg_io` | Sets dpkg's `force-unsafe-io` and disables `man-db/auto-update` and its trigger marker. |
+| B7 | `perf_batch_apt` | Uses a single `apt-get install` for base and any desktop packages, with `--no-install-recommends`. Both update and install use `Acquire::Languages=none`. A combined desktop install runs in the desktop phase. |
+| B8 | `perf_initramfs_lz4` | Sets `COMPRESS=lz4` while provisioning and includes the `lz4` compressor in the package install. |
+
+When B5, B6 or B8 is enabled, the finalization provisioner removes the masks
+and configuration overrides used by the build, restores the Ubuntu default
+`man-db/auto-update=true` and the trigger marker if applicable, and runs
+`fstrim -av`. Apt timers resume on the next boot. Initramfs archives generated
+during provisioning keep their compression, and future updates use the
+guest's usual compression configuration.
+
+#### Benchmark output
+
+Guest provisioners emit `SW_BENCH_PHASE <name> start` and
+`SW_BENCH_PHASE <name> end` for `cloudinit`, `apt_base`, `apt_desktop` and
+`finalize`. An attempt that fails can emit a start without an end. A retry
+emits a new start. Servers emit a pair around the desktop skip.
+
+Use the timestamps of the following `packer build -machine-readable`
+`ui,say` messages for the surrounding phases. The boundaries below use
+decoded text. Packer escapes literal commas as `%!(PACKER_COMMA)`.
+
+| Phase | Start | End |
+|-------|-------|-----|
+| `boot` | `Starting VM, booting from CD-ROM` | `Typing the boot commands over VNC...` |
+| `install` | `Typing the boot commands over VNC...` | `Connected to SSH!` |
+| `shutdown` | `Gracefully halting virtual machine...` | `Running post-processor:  (type shell-local)` |
+| `export` | `Running post-processor:  (type shell-local)` | `Build 'qemu.ubuntu' finished after …` |
+
+Packer 1.16.3 prints two spaces after `post-processor:` for the unnamed HCL
+post-processor. The shutdown interval includes builder disk conversion when Packer emits
+`Converting hard drive...`. The arm64 export still runs the post-processor,
+which reports that no copy is needed. The messages come from
+[QEMU v1.1.8](https://github.com/hashicorp/packer-plugin-qemu/tree/v1.1.8/builder/qemu),
+its [SSH communicator](https://github.com/hashicorp/packer-plugin-sdk/blob/v0.6.13/communicator/step_connect_ssh.go),
+and [Packer core v1.16.3](https://github.com/hashicorp/packer/tree/v1.16.3).
+
+Set `perf_validate=true` to run the last guest provisioner. It emits
+`SW_BENCH_CHECK <name> pass|fail <detail>` once per applicable check. The
+detail is the remainder of the line and can include spaces. Set
+`perf_validate_strict=true` to fail the build after all enabled checks have
+reported. With the default strict setting, check failures are recorded in
+the output and Packer can finish the build.
+
+- `kernel` checks the running kernel flavour and the installed image and
+  initramfs for stock GRUB's first boot entry. Ubuntu's virtual kernel uses
+  a `-generic` release. The selected boot image must match
+  `linux-image-virtual` when provisioning or autoinstall selects
+  `linux-virtual`. B2b additionally requires the running and next-boot
+  kernels to match.
+- `systemd` requires `running`. A `degraded` system fails and lists any failed
+  units in the detail.
+- `network` checks for a global IPv4 address and default route. `dns` checks
+  IPv4 name resolution for the guest's first configured HTTP(S) apt mirror.
+- `guest_agent` checks that the agent is enabled or has Ubuntu's static unit
+  and matching udev activation rule. It must be active when the guest-agent
+  virtio port is present. In the installer VM, an agent configured for
+  activation may be inactive while waiting for the port.
+- On desktop images, `gdm3` checks that systemd loads GDM as the display manager and
+  `renderer` checks that the effective netplan renderer is NetworkManager.
+- `apt_timers`, `dpkg_io`, `man_db` and `initramfs` check for leftover
+  build masks, the dpkg override, disabled man-db updates and the initramfs
+  compression override.
 
 The Linux `create`/`start`/`stop`/`destroy` flow uses libvirt so the VM appears
 in `virt-manager`.

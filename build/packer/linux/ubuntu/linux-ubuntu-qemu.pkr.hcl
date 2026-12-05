@@ -267,6 +267,72 @@ variable "perf_export_method" {
   }
 }
 
+variable "perf_minimal_source" {
+  type        = bool
+  default     = false
+  description = "Install the ubuntu-server-minimal source from the server ISO."
+}
+
+variable "perf_autoinstall_virtual_kernel" {
+  type        = bool
+  default     = false
+  description = "Select linux-virtual in Subiquity."
+}
+
+variable "perf_keep_installer_kernel" {
+  type        = bool
+  default     = false
+  description = "Keep the installer kernel by omitting linux-virtual and linux-tools-virtual from provisioning."
+}
+
+variable "perf_skip_optional_software" {
+  type        = bool
+  default     = false
+  description = "Disable driver, codec and OEM package installation in Subiquity."
+}
+
+variable "perf_disable_dhcp6" {
+  type        = bool
+  default     = false
+  description = "Disable DHCPv6 in the installed netplan configuration."
+}
+
+variable "perf_mask_apt_timers" {
+  type        = bool
+  default     = false
+  description = "Temporarily mask automatic apt updates during provisioning."
+}
+
+variable "perf_unsafe_dpkg_io" {
+  type        = bool
+  default     = false
+  description = "Temporarily skip dpkg fsyncs and man-db trigger updates during provisioning."
+}
+
+variable "perf_batch_apt" {
+  type        = bool
+  default     = false
+  description = "Install base and any desktop packages in one apt transaction without recommends or translation downloads."
+}
+
+variable "perf_initramfs_lz4" {
+  type        = bool
+  default     = false
+  description = "Use lz4 for initramfs archives generated during provisioning."
+}
+
+variable "perf_validate" {
+  type        = bool
+  default     = false
+  description = "Run guest validity checks at the end of provisioning."
+}
+
+variable "perf_validate_strict" {
+  type        = bool
+  default     = false
+  description = "Fail the build if an enabled guest validity check fails."
+}
+
 locals {
   iso_url             = var.iso_url
   ubuntu_iso_checksum = var.iso_checksum
@@ -398,12 +464,25 @@ locals {
   output_directory = var.build_output_dir != "" ? var.build_output_dir : "${local.cache_directory}/ubuntu/qemu-out-ubuntu-${var.ubuntu_type}-${var.arch}"
   ubuntu_qcow2     = var.artifact_output_path != "" ? var.artifact_output_path : "${local.cache_directory}/ubuntu/qemu-ubuntu-${var.ubuntu_type}-packer-${var.arch}.qcow2"
 
+  seed_meta_data = "cloud-init/qemu-${var.ubuntu_type}/meta-data"
+  # Both wrappers render this same local for the explicit arm64 cidata drive.
+  user_data = templatefile("cloud-init/qemu-server/user-data.pkrtpl", {
+    ubuntu_type            = var.ubuntu_type
+    minimal_source         = var.perf_minimal_source
+    virtual_kernel         = var.perf_autoinstall_virtual_kernel
+    skip_optional_software = var.perf_skip_optional_software
+    disable_dhcp6          = var.perf_disable_dhcp6
+  })
+
   # Packages are installed via Packer provisioners (instead of cloud-init) to
   # improve reliability under cross-architecture TCG emulation where the
   # autoinstall phase is extremely slow and has no retry mechanism.
   base_packages = compact(concat(
-    ["openssh-server", "linux-virtual", "linux-tools-virtual", "linux-cloud-tools-common", "net-tools", "qemu-guest-agent", "spice-vdagent"],
-    var.ubuntu_type == "server" ? ["linux-tools-generic"] : []
+    ["openssh-server"],
+    var.perf_keep_installer_kernel ? [] : ["linux-virtual", "linux-tools-virtual"],
+    ["linux-cloud-tools-common", "net-tools", "qemu-guest-agent", "spice-vdagent"],
+    var.ubuntu_type == "server" ? ["linux-tools-generic"] : [],
+    var.perf_initramfs_lz4 ? ["lz4"] : []
   ))
   # Every source "qemu" attribute that shapes the QEMU argv. The source block reads
   # them from here so tests can evaluate exactly what the plugin receives.
@@ -430,10 +509,10 @@ locals {
     efi_firmware_vars  = var.arch == "arm64" ? local.arm64_efi_vars : ""
     efi_drop_efivars   = var.arch == "arm64"
     cd_label           = "cidata"
-    cd_files = [
-      "${path.root}/cloud-init/qemu-${var.ubuntu_type}/meta-data",
-      "${path.root}/cloud-init/qemu-${var.ubuntu_type}/user-data"
-    ]
+    cd_content = var.arch == "amd64" ? {
+      "meta-data" = file(local.seed_meta_data)
+      "user-data" = local.user_data
+    } : {}
     vnc_bind_address = "127.0.0.1"
     vnc_port_min     = var.vnc_port
     vnc_port_max     = var.vnc_port
@@ -467,6 +546,62 @@ locals {
     ["ubuntu-desktop-minimal", "gdm3", "network-manager"],
     var.arch == "amd64" ? ["xserver-xorg-video-qxl"] : []
   ))
+
+  apt_units        = "apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service"
+  dpkg_io_config   = "/etc/dpkg/dpkg.cfg.d/99-sailwright-build-io"
+  initramfs_config = "/etc/initramfs-tools/conf.d/zz-sailwright-build-compress"
+  restore_build    = var.perf_mask_apt_timers || var.perf_unsafe_dpkg_io || var.perf_initramfs_lz4
+  apt_options      = var.perf_batch_apt ? " -o Acquire::Languages=none" : ""
+  combined_desktop = var.perf_batch_apt && var.ubuntu_type == "desktop"
+
+  cloudinit_commands = concat([
+    "echo 'SW_BENCH_PHASE cloudinit start'",
+    "printf '#!/bin/sh\necho '\"'\"'P@ssw0rd!'\"'\"'\n' > /tmp/askpass.sh && chmod +x /tmp/askpass.sh",
+    "echo 'Waiting for cloud-init to finish...'",
+    "sudo -A cloud-init status --wait || true",
+    ], var.perf_mask_apt_timers ? [
+    "sudo -A systemctl mask --runtime ${local.apt_units}",
+    "sudo -A systemctl stop apt-daily.timer apt-daily-upgrade.timer",
+    # Let any automatic apt transaction that already started complete.
+    "while systemctl is-active --quiet apt-daily.service apt-daily-upgrade.service; do sleep 2; done",
+    ] : [], var.perf_unsafe_dpkg_io ? [
+    "printf '%s\n' 'force-unsafe-io' | sudo -A tee ${local.dpkg_io_config} >/dev/null",
+    "printf '%s\n' 'man-db man-db/auto-update boolean false' | sudo -A debconf-set-selections",
+    "sudo -A rm -f /var/lib/man-db/auto-update",
+    ] : [], var.perf_initramfs_lz4 ? [
+    "printf '%s\n' 'COMPRESS=lz4' | sudo -A tee ${local.initramfs_config} >/dev/null",
+  ] : [], ["echo 'SW_BENCH_PHASE cloudinit end'"])
+
+  apt_base_commands = concat([
+    "echo 'SW_BENCH_PHASE apt_base start'",
+    "echo 'Updating package lists...'",
+    "sudo -A apt-get${local.apt_options} update -q",
+    ], local.combined_desktop ? [] : [
+    "echo 'Installing base packages...'",
+    "sudo -A apt-get${local.apt_options} install -y${var.perf_batch_apt ? " --no-install-recommends" : ""} ${join(" ", local.base_packages)}",
+  ], ["echo 'SW_BENCH_PHASE apt_base end'"])
+
+  # Keep a combined desktop install in the desktop provisioner so it uses
+  # the existing desktop timeout.
+  apt_desktop_commands = concat(["echo 'SW_BENCH_PHASE apt_desktop start'"], var.ubuntu_type == "desktop" ? [
+    "echo 'Installing desktop environment and graphics integration packages without recommended packages...'",
+    "sudo -A apt-get${local.apt_options} install -y --no-install-recommends ${join(" ", local.combined_desktop ? concat(local.base_packages, local.desktop_packages) : local.desktop_packages)}",
+  ] : ["echo 'Server build - skipping desktop packages.'"], ["echo 'SW_BENCH_PHASE apt_desktop end'"])
+
+  finalize_commands = concat(["echo 'SW_BENCH_PHASE finalize start'"], var.ubuntu_type == "desktop" ? [
+    "echo 'Configuring desktop netplan to use NetworkManager on future boots...'",
+    "printf 'network:\\n  version: 2\\n  renderer: NetworkManager\\n' > /tmp/90-dev-alchemy-networkmanager.yaml",
+    "sudo -A install -m 600 /tmp/90-dev-alchemy-networkmanager.yaml /etc/netplan/90-dev-alchemy-networkmanager.yaml",
+    "sudo -A systemctl enable NetworkManager.service",
+    ] : ["echo 'Server build - keeping default netplan renderer.'"], var.perf_mask_apt_timers ? [
+    "sudo -A systemctl unmask --runtime ${local.apt_units}",
+    ] : [], var.perf_unsafe_dpkg_io ? [
+    "sudo -A rm -f ${local.dpkg_io_config}",
+    "printf '%s\n' 'SET man-db/auto-update true' 'FSET man-db/auto-update seen false' | sudo -A debconf-communicate man-db",
+    "if [ -d /var/lib/man-db ]; then sudo -A touch /var/lib/man-db/auto-update; fi",
+    ] : [], var.perf_initramfs_lz4 ? [
+    "sudo -A rm -f ${local.initramfs_config}",
+  ] : [], local.restore_build ? ["sudo -A fstrim -av"] : [], ["echo 'SW_BENCH_PHASE finalize end'"])
 }
 
 source "qemu" "ubuntu" {
@@ -492,8 +627,8 @@ source "qemu" "ubuntu" {
   efi_firmware_vars  = local.qemu_source.efi_firmware_vars
   efi_drop_efivars   = local.qemu_source.efi_drop_efivars
 
-  cd_label = local.qemu_source.cd_label
-  cd_files = local.qemu_source.cd_files
+  cd_label   = local.qemu_source.cd_label
+  cd_content = local.qemu_source.cd_content
 
   vnc_bind_address = local.qemu_source.vnc_bind_address
   vnc_port_min     = local.qemu_source.vnc_port_min
@@ -517,49 +652,49 @@ build {
 
   provisioner "shell" {
     environment_vars = ["SUDO_ASKPASS=/tmp/askpass.sh"]
-    inline = [
-      "printf '#!/bin/sh\necho '\"'\"'P@ssw0rd!'\"'\"'\n' > /tmp/askpass.sh && chmod +x /tmp/askpass.sh",
-      "echo 'Waiting for cloud-init to finish...'",
-      "sudo -A cloud-init status --wait || true",
-    ]
-    pause_before = "10s"
-    timeout      = "30m"
+    inline           = local.cloudinit_commands
+    pause_before     = "10s"
+    timeout          = "30m"
   }
 
   provisioner "shell" {
     environment_vars = ["DEBIAN_FRONTEND=noninteractive", "SUDO_ASKPASS=/tmp/askpass.sh"]
-    inline = [
-      "echo 'Updating package lists...'",
-      "sudo -A apt-get update -q",
-      "echo 'Installing base packages...'",
-      "sudo -A apt-get install -y ${join(" ", local.base_packages)}",
-    ]
-    max_retries  = 3
-    pause_before = "10s"
-    timeout      = "60m"
+    inline           = local.apt_base_commands
+    max_retries      = 3
+    pause_before     = "10s"
+    timeout          = "60m"
   }
 
   provisioner "shell" {
     environment_vars = ["DEBIAN_FRONTEND=noninteractive", "SUDO_ASKPASS=/tmp/askpass.sh"]
-    inline = var.ubuntu_type == "desktop" ? [
-      "echo 'Installing desktop environment and graphics integration packages without recommended packages...'",
-      "sudo -A apt-get install -y --no-install-recommends ${join(" ", local.desktop_packages)}",
-    ] : ["echo 'Server build - skipping desktop packages.'"]
-    max_retries  = 2
-    pause_before = "10s"
-    timeout      = "120m"
+    inline           = local.apt_desktop_commands
+    max_retries      = 2
+    pause_before     = "10s"
+    timeout          = "120m"
   }
 
   provisioner "shell" {
     environment_vars = ["SUDO_ASKPASS=/tmp/askpass.sh"]
-    inline = var.ubuntu_type == "desktop" ? [
-      "echo 'Configuring desktop netplan to use NetworkManager on future boots...'",
-      "printf 'network:\\n  version: 2\\n  renderer: NetworkManager\\n' > /tmp/90-dev-alchemy-networkmanager.yaml",
-      "sudo -A install -m 600 /tmp/90-dev-alchemy-networkmanager.yaml /etc/netplan/90-dev-alchemy-networkmanager.yaml",
-      "sudo -A systemctl enable NetworkManager.service",
-    ] : ["echo 'Server build - keeping default netplan renderer.'"]
+    inline           = local.finalize_commands
+
     pause_before = "5s"
     timeout      = "10m"
+  }
+
+  provisioner "shell" {
+    except = var.perf_validate ? [] : ["qemu.ubuntu"]
+    script = "${path.root}/cloud-init/qemu-server/validate.sh"
+    environment_vars = [
+      "SUDO_ASKPASS=/tmp/askpass.sh",
+      "LC_ALL=C",
+      "SW_UBUNTU_TYPE=${var.ubuntu_type}",
+      "SW_KEEP_INSTALLER_KERNEL=${var.perf_keep_installer_kernel}",
+      "SW_AUTOINSTALL_VIRTUAL_KERNEL=${var.perf_autoinstall_virtual_kernel}",
+      "SW_VALIDATE_STRICT=${var.perf_validate_strict}",
+      "SW_APT_UNITS=${local.apt_units}",
+      "SW_DPKG_IO_CONFIG=${local.dpkg_io_config}",
+      "SW_INITRAMFS_CONFIG=${local.initramfs_config}",
+    ]
   }
 
   post-processor "shell-local" {

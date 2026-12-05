@@ -28,7 +28,7 @@ var (
 		"iso_url", "iso_checksum", "memory", "cpu_model", "disk_size", "disk_interface",
 		"disk_cache", "disk_discard", "disk_detect_zeroes", "format", "display", "net_device",
 		"efi_boot", "efi_firmware_code", "efi_firmware_vars", "efi_drop_efivars",
-		"cd_label", "cd_files", "vnc_bind_address", "vnc_port_min", "vnc_port_max", "vnc_use_password",
+		"cd_label", "cd_content", "vnc_bind_address", "vnc_port_min", "vnc_port_max", "vnc_use_password",
 	}
 	// Attributes that never reach the QEMU argv; any value.
 	qemuSourceOtherAttributes = []string{

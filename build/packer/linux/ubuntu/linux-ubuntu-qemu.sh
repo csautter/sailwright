@@ -337,13 +337,6 @@ if [[ "$arch" == "arm64" ]]; then
 	qemu-img info "$artifact_output_path"
 fi
 
-if [[ "$arch" == "arm64" ]]; then
-	cd "$project_root/build/packer/linux/ubuntu/cloud-init/qemu-${ubuntu_type}" || exit 1
-	rm -f cidata.iso
-	xorriso -as mkisofs -V cidata -o cidata.iso user-data meta-data
-	cd "$project_root" || exit 1
-fi
-
 output_dir="$build_output_dir"
 if [[ -d "$output_dir" ]]; then
 	echo "Removing existing Packer output directory..."
@@ -374,23 +367,28 @@ if [[ "$verbose" == "true" ]]; then
 	export PACKER_LOG=1
 fi
 
-packer build \
-	-var "host_os=linux" \
-	-var "host_arch=$host_arch" \
-	-var "use_hardware_acceleration=$use_hardware_acceleration" \
-	-var "cache_dir=$cache_dir" \
-	-var "build_output_dir=$build_output_dir" \
-	-var "qmp_socket_path=$qmp_socket_path" \
-	-var "artifact_output_path=$artifact_output_path" \
-	-var "iso_url=$iso_path" \
-	-var "iso_checksum=sha256:$iso_checksum" \
-	-var "ubuntu_type=$ubuntu_type" \
-	-var "headless=$headless" \
-	-var "vnc_port=$vnc_port" \
-	-var "arch=$arch" \
-	-var "cpus=$cpus" \
-	-var "memory=$memory" \
-	"$packer_file"
+packer_args=(
+	-var "host_os=linux"
+	-var "host_arch=$host_arch"
+	-var "use_hardware_acceleration=$use_hardware_acceleration"
+	-var "cache_dir=$cache_dir"
+	-var "build_output_dir=$build_output_dir"
+	-var "qmp_socket_path=$qmp_socket_path"
+	-var "artifact_output_path=$artifact_output_path"
+	-var "iso_url=$iso_path"
+	-var "iso_checksum=sha256:$iso_checksum"
+	-var "ubuntu_type=$ubuntu_type"
+	-var "headless=$headless"
+	-var "vnc_port=$vnc_port"
+	-var "arch=$arch"
+	-var "cpus=$cpus"
+	-var "memory=$memory"
+)
+if [[ "$arch" == "arm64" ]]; then
+	bash "${packer_file%/*}/cloud-init/qemu-server/create-cidata.sh" "$packer_file" "$ubuntu_type" "${packer_args[@]}" || exit 1
+fi
+
+packer build "${packer_args[@]}" "$packer_file"
 packer_rc=$?
 # On success the artifact is in the cache and the output directory only holds Packer's
 # scratch files (for amd64 a full copy of the disk); on failure they are of no use either.

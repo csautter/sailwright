@@ -23,7 +23,9 @@ import (
 const (
 	qemuArgvFixtureDir = "pkg/build/testdata/qemu-argv"
 	// The same expression as capture.py --expression current.
-	ubuntuQemuInputsExpression = `jsonencode(merge({qemuargs = local.qemu_args[var.arch], source = local.qemu_source, export_commands = local.qcow2_export_commands}, {for name, value in {argv_templating = local.qemu_argv_templating} : name => value if value != {communicator = "ssh"}}))`
+	// Express the seed as the original logical cd_files entries. Separate
+	// tests check the source binding, the rendered bytes and the raw CD argv.
+	ubuntuQemuInputsExpression = `jsonencode(merge({qemuargs = local.qemu_args[var.arch], source = merge({for field, value in local.qemu_source : field => value if field != "cd_content"}, {cd_files = ["${path.root}/${local.seed_meta_data}", "${path.root}/${dirname(local.seed_meta_data)}/user-data"]}), export_commands = local.qcow2_export_commands}, {for name, value in {argv_templating = local.qemu_argv_templating} : name => value if value != {communicator = "ssh"}}))`
 	qemuPluginGoldenVersion    = "v1.1.8"
 )
 
@@ -208,6 +210,9 @@ func TestUbuntuQemuSourceBlockUsesEvaluatedLocals(t *testing.T) {
 	golden := goldenQemuInputs(t, "linux-arm64-kvm-server")["source"].(map[string]any)
 	goldenNames := make([]string, 0, len(golden))
 	for name := range golden {
+		if name == "cd_files" {
+			name = "cd_content"
+		}
 		goldenNames = append(goldenNames, name)
 	}
 	allowed := append([]string(nil), qemuSourceArgvAttributes...)
@@ -644,6 +649,10 @@ func TestUbuntuQemuPerfSwitchesValidateValues(t *testing.T) {
 	declared := regexp.MustCompile(`(?m)^variable "(perf_[a-z0-9_]+)"`).FindAllStringSubmatch(template, -1)
 	for _, match := range declared {
 		name := match[1]
+		block, _ := textBetween(template, "variable \""+name+"\" {\n", "\n}\n")
+		if regexp.MustCompile(`(?m)^\s*type\s*=\s*bool$`).MatchString(block) {
+			continue // Packer validates boolean inputs by type.
+		}
 		if _, ok := checks[name]; !ok && name != "perf_arm64_efi_code" && name != "perf_arm64_efi_vars" {
 			t.Errorf("perf switch %s has no validation check in this test", name)
 		}
@@ -694,7 +703,7 @@ func TestUbuntuQemuWrapperScriptsPassPerfSwitchesThrough(t *testing.T) {
 			if match := forbidden.FindString(got); match != "" {
 				t.Errorf("script %q must leave PKR_VAR_perf_* to Packer, found %q", scriptPath, match)
 			}
-			if runsPacker && !regexp.MustCompile(`(?m)^\s*packer build \\$`).MatchString(got) {
+			if runsPacker && !regexp.MustCompile(`(?m)^\s*packer build\b`).MatchString(got) {
 				t.Errorf("expected script %q to run packer build directly so it inherits the environment", scriptPath)
 			}
 		})
@@ -775,6 +784,9 @@ func TestQemuPluginArgvMatchesGolden(t *testing.T) {
 		}
 	}
 	args := []string{repoPath(t, qemuArgvFixtureDir+"/capture.py"), "plugin", "--check"}
+	if _, err := exec.LookPath("xorriso"); err == nil {
+		args = append(args, "--check-seed")
+	}
 	if pluginDir := findQemuPluginDir(t); pluginDir != "" {
 		args = append(args, "--plugin-dir", pluginDir)
 	} else if os.Getenv("SAILWRIGHT_QEMU_ARGV_PLUGIN") == "1" {
