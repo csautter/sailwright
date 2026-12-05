@@ -745,6 +745,33 @@ def _accelerator(value: Any) -> str:
     return value
 
 
+def dry_run(adapter_cls: type[Adapter], matrix: Matrix, reps: int, bench_dir: Path, seed: int) -> list[str]:
+    """Describe every planned run of ``run`` without executing or creating anything.
+
+    Uses the same order, run ids and run directory layout as ``Runner.run``;
+    the session id is the placeholder ``dry-run``.
+    """
+    if seed < 0:
+        raise BenchError("--seed must be non-negative")
+    adapter = adapter_cls()
+    session_dir = Path(bench_dir) / "dry-run"
+    lines = []
+    for index, (variant, rep) in enumerate(plan_order(matrix.variants, reps, seed)):
+        run_id = f"{index + 1:04d}-{variant.name}-r{rep}"
+        run_dir = session_dir / RUNS_DIR / run_id
+        ctx = RunContext(
+            run_id=run_id,
+            run_dir=run_dir,
+            log_path=run_dir / f"{run_id}.log",
+            variant=variant.name,
+            switches=variant.switches,
+            repetition=rep,
+            invocation=_invocation(adapter.translate(variant.switches)),
+        )
+        lines.append(f"[{index + 1}] {run_id}: {adapter.describe(ctx)}")
+    return lines
+
+
 # --------------------------------------------------------------------------- reparse
 
 

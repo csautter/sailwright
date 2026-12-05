@@ -564,10 +564,10 @@ class CliTest(TempDirTest):
             self.assertIn("rebuilt 4 lines", out)
             self.assertEqual(len(list(session_dir.glob("results.jsonl.bak-*"))), 1)
 
-            code, out = self.call("plot", "--session", str(session_dir))
+            code, out = self.call("plot", "--session", str(session_dir), "--summary-only")
             self.assertEqual(code, 0, out)
-            self.assertIn("a: 2/2 valid runs", out)
-            self.assertIn("not implemented", out)
+            summary_md = (session_dir / "summary.md").read_text()
+            self.assertIn("| `a` | 2 |", summary_md)
 
     def test_run_with_invalid_runs_exits_1_after_the_whole_matrix(self) -> None:
         matrix = self.tmp / "matrix.json"
@@ -589,9 +589,28 @@ class CliTest(TempDirTest):
         lone = self.tmp / "lone"
         lone.mkdir()
         (lone / "results.jsonl").write_bytes(summary.results_path.read_bytes())
-        code, out = self.call("plot", "--session", str(lone))
+        code, out = self.call("plot", "--session", str(lone), "--summary-only")
         self.assertEqual(code, 0, out)
-        self.assertIn("a: 2/2 valid runs", out)
+        self.assertEqual(sorted(p.name for p in lone.iterdir()), ["results.jsonl", "summary.md"])
+        self.assertIn("| `a` | 2 |", (lone / "summary.md").read_text())
+
+    def test_plot_without_matplotlib_writes_summary_and_exits_2(self) -> None:
+        summary = make_runner(FakeRuntimeAdapter, self.tmp).run(Matrix(variants=(Variant("a", {}),)), reps=1, seed=1)
+        with mock.patch("scripts.bench.plot.matplotlib_available", return_value=False):
+            code, out = self.call("plot", "--session", str(summary.session_dir))
+        self.assertEqual(code, 2, out)
+        self.assertIn("matplotlib", out)
+        self.assertTrue((summary.session_dir / "summary.md").is_file())
+
+    def test_dry_run_prints_every_run_and_creates_nothing(self) -> None:
+        matrix = self.tmp / "matrix.json"
+        matrix.write_text(json.dumps({"adapter": "fake_build", "variants": [{"name": "a"}, {"name": "b", "switches": {"accel": "kvm"}}]}))
+        bench_dir = self.tmp / "out"
+        code, out = self.call("--bench-dir", str(bench_dir), "run", "--matrix", str(matrix), "--reps", "2", "--seed", "3", "--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith("[")]), 4)
+        self.assertIn("seed 3", out)
+        self.assertFalse(bench_dir.exists())
 
     def test_unexpected_harness_errors_exit_2_without_traceback(self) -> None:
         matrix = self.tmp / "matrix.json"

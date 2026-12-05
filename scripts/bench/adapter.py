@@ -11,6 +11,9 @@ backend, a finished VM, ...) to the generic core. The core calls, per run:
 6. ``subject(switches)`` / ``accelerator(switches)`` -> what was measured
 7. ``keep_files(ctx)``       -> run-dir files to keep besides the raw log
 
+``describe(ctx)`` is only used by ``run --dry-run``: it returns the command
+and environment ``run`` would use, without running or creating anything.
+
 ``tool_versions()`` is called once per session. ``parse`` must depend only on
 the raw log text: ``reparse`` calls it again on stored logs. All log line
 formats belong to the adapter; the core never interprets log content.
@@ -20,6 +23,7 @@ from __future__ import annotations
 
 import importlib
 import re
+import shlex
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -140,6 +144,11 @@ class Adapter(ABC):
     def keep_files(self, ctx: RunContext) -> Iterable[str]:
         """Paths relative to the run dir to keep after cleanup. The raw log is always kept."""
         return ()
+
+    def describe(self, ctx: RunContext) -> str:
+        """What ``run(ctx)`` would execute, for ``run --dry-run``. Must not start or create anything."""
+        env = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in sorted(ctx.invocation.env.items()))
+        return " ".join(part for part in (env, shlex.join(str(a) for a in ctx.invocation.args)) if part)
 
 
 _REGISTRY: dict[str, type[Adapter]] = {}
