@@ -1,6 +1,9 @@
 package build
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -106,15 +109,110 @@ func requireCaptureHelper(t *testing.T) {
 	}
 }
 
-// runCaptureHelper runs capture.py from the repository and returns its output.
-func runCaptureHelper(t *testing.T, args ...string) (string, error) {
+// copyCaptureHelper copies the fixture tree (capture.py, cases.json, shim and
+// fixtures) and the template into a scratch checkout in t.TempDir(), so the
+// helper's default root and fixtures are the copies. Tests never run the
+// helper from the repository: a protection regression could write there.
+func copyCaptureHelper(t *testing.T) string {
 	t.Helper()
 
-	// #nosec G204 -- fixed helper script from this repository with test-controlled arguments.
-	cmd := exec.Command("python3", append([]string{repoPath(t, qemuArgvFixtureDir+"/capture.py")}, args...)...)
-	cmd.Dir = repoPath(t, ".")
+	root := t.TempDir()
+	source := repoPath(t, qemuArgvFixtureDir)
+	err := filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(root, filepath.FromSlash(qemuArgvFixtureDir), rel)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o750)
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		// #nosec G304 -- file inside the committed fixture tree.
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, content, 0o600)
+	})
+	if err != nil {
+		t.Fatalf("failed to copy the capture helper: %v", err)
+	}
+	writeTemplateInto(t, root, readRepoFile(t, ubuntuQemuTemplatePath))
+	return root
+}
+
+// runCaptureHelper runs the copy of capture.py in root (from copyCaptureHelper)
+// with root as working directory and returns its output.
+func runCaptureHelper(t *testing.T, root string, args ...string) (string, error) {
+	t.Helper()
+
+	// #nosec G204 -- copied helper script from this repository with test-controlled arguments.
+	cmd := exec.Command("python3", append([]string{filepath.Join(root, filepath.FromSlash(qemuArgvFixtureDir), "capture.py")}, args...)...)
+	cmd.Dir = root
 	output, err := cmd.CombinedOutput()
 	return string(output), err
+}
+
+// treeDigest returns the SHA-256 of every file below dir by relative path.
+func treeDigest(t *testing.T, dir string) map[string]string {
+	t.Helper()
+
+	digests := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		// #nosec G304 -- file below a test-controlled directory.
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(content)
+		digests[filepath.ToSlash(rel)] = hex.EncodeToString(sum[:])
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("failed to digest %s: %v", dir, err)
+	}
+	return digests
+}
+
+// assertTreeUnchanged reports files below dir that were added, removed or
+// changed since before was taken.
+func assertTreeUnchanged(t *testing.T, what, dir string, before map[string]string) {
+	t.Helper()
+
+	after := treeDigest(t, dir)
+	for path, digest := range before {
+		if after[path] != digest {
+			t.Errorf("%s: %s changed or was removed", what, path)
+		}
+	}
+	for path := range after {
+		if _, ok := before[path]; !ok {
+			t.Errorf("%s: %s was added", what, path)
+		}
+	}
+}
+
+// guardCheckoutFixtures fails the test if the checkout's fixture tree differs
+// when the test ends; the tests only work on copies.
+func guardCheckoutFixtures(t *testing.T) {
+	t.Helper()
+
+	dir := repoPath(t, qemuArgvFixtureDir)
+	before := treeDigest(t, dir)
+	t.Cleanup(func() { assertTreeUnchanged(t, "checkout fixtures", dir, before) })
 }
 
 // writeTemplateRoot writes a template into a scratch checkout at the path
@@ -123,6 +221,13 @@ func writeTemplateRoot(t *testing.T, template string) string {
 	t.Helper()
 
 	root := t.TempDir()
+	writeTemplateInto(t, root, template)
+	return root
+}
+
+func writeTemplateInto(t *testing.T, root, template string) {
+	t.Helper()
+
 	path := filepath.Join(root, filepath.FromSlash(ubuntuQemuTemplatePath))
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		t.Fatal(err)
@@ -130,7 +235,6 @@ func writeTemplateRoot(t *testing.T, template string) string {
 	if err := os.WriteFile(path, []byte(template), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return root
 }
 
 // A communicator other than SSH makes the plugin render {{ .SSHHostPort }} as
@@ -138,13 +242,15 @@ func writeTemplateRoot(t *testing.T, template string) string {
 func TestUbuntuQemuInputsCheckRejectsCommunicatorChange(t *testing.T) {
 	t.Parallel()
 	requireCaptureHelper(t)
+	guardCheckoutFixtures(t)
 
+	helper := copyCaptureHelper(t)
 	template := readRepoFile(t, ubuntuQemuTemplatePath)
-	if output, err := runCaptureHelper(t, "inputs", "--root", writeTemplateRoot(t, template), "--case", "linux-amd64-tcg-server", "--check"); err != nil {
+	if output, err := runCaptureHelper(t, helper, "inputs", "--root", writeTemplateRoot(t, template), "--case", "linux-amd64-tcg-server", "--check"); err != nil {
 		t.Fatalf("expected the unmodified template copy to match: %v\n%s", err, output)
 	}
 	changed := mutateUbuntuQemuTemplate(t, template, "communicator = \"ssh\"\n", "communicator = \"none\"\n")
-	output, err := runCaptureHelper(t, "inputs", "--root", writeTemplateRoot(t, changed), "--case", "linux-amd64-tcg-server", "--check")
+	output, err := runCaptureHelper(t, helper, "inputs", "--root", writeTemplateRoot(t, changed), "--case", "linux-amd64-tcg-server", "--check")
 	if err == nil || !strings.Contains(output, `"argv_templating":{"communicator":"none"}`) {
 		t.Errorf("expected the inputs check to fail on communicator none, got %v\n%s", err, output)
 	}
@@ -184,50 +290,48 @@ for port, valid in (('2222', True), ('65535', True), ('0', False), ('65536', Fal
 }
 
 // Captures of the current template compare by default and never write the
-// committed fixtures; only a legacy regeneration may.
+// committed fixtures; only a legacy regeneration may. Runs against a copy of the
+// helper and fixtures and checks the copy for writes.
 func TestQemuArgvCaptureLeavesGoldenFixturesReadOnly(t *testing.T) {
 	t.Parallel()
 	requireCaptureHelper(t)
+	guardCheckoutFixtures(t)
 
-	fixture := qemuArgvFixtureDir + "/inputs/linux-amd64-kvm-server.json"
-	before := readRepoFile(t, fixture)
-	output, err := runCaptureHelper(t, "inputs", "--case", "linux-amd64-kvm-server")
+	helper := copyCaptureHelper(t)
+	fixtures := filepath.Join(helper, filepath.FromSlash(qemuArgvFixtureDir))
+	before := treeDigest(t, fixtures)
+	output, err := runCaptureHelper(t, helper, "inputs", "--case", "linux-amd64-kvm-server")
 	if err != nil || !strings.Contains(output, "OK: linux-amd64-kvm-server") || strings.Contains(output, "wrote") {
 		t.Errorf("expected a default capture to compare with the fixtures, got %v\n%s", err, output)
 	}
-	if readRepoFile(t, fixture) != before {
-		t.Fatalf("a default capture changed %s", fixture)
-	}
+	assertTreeUnchanged(t, "default capture", fixtures, before)
 
-	insideFixtures := repoPath(t, qemuArgvFixtureDir) + "/scratch"
-	// A regression would write here; never leave it in the checkout.
-	t.Cleanup(func() { _ = os.RemoveAll(insideFixtures) })
 	for name, args := range map[string][]string{
 		"current expression":   {"inputs", "--regenerate-golden", "--case", "linux-amd64-kvm-server"},
 		"repository root":      {"inputs", "--regenerate-golden", "--expression", "legacy", "--case", "linux-amd64-kvm-server"},
 		"plugin from checkout": {"plugin", "--regenerate-golden", "--install", "--case", "linux-amd64-kvm-server"},
-		"out is the fixtures":  {"inputs", "--out", repoPath(t, qemuArgvFixtureDir+"/inputs"), "--case", "linux-amd64-kvm-server"},
-		"out inside fixtures":  {"inputs", "--out", insideFixtures, "--case", "linux-amd64-kvm-server"},
+		"out is the fixtures":  {"inputs", "--out", filepath.Join(fixtures, "inputs"), "--case", "linux-amd64-kvm-server"},
+		"out inside fixtures":  {"inputs", "--out", filepath.Join(fixtures, "scratch"), "--case", "linux-amd64-kvm-server"},
 		"var without out":      {"inputs", "--var", "perf_tcg_thread=single", "--case", "linux-amd64-kvm-server"},
 	} {
-		output, err := runCaptureHelper(t, args...)
+		output, err := runCaptureHelper(t, helper, args...)
 		if err == nil || strings.Contains(output, "wrote") {
 			t.Errorf("%s: expected capture.py to refuse, got %v\n%s", name, err, output)
 		}
-	}
-	if readRepoFile(t, fixture) != before {
-		t.Fatalf("a refused capture changed %s", fixture)
+		assertTreeUnchanged(t, name, fixtures, before)
 	}
 
 	scratch := t.TempDir()
-	if output, err := runCaptureHelper(t, "inputs", "--out", scratch, "--case", "linux-amd64-kvm-server"); err != nil {
+	if output, err := runCaptureHelper(t, helper, "inputs", "--out", scratch, "--case", "linux-amd64-kvm-server"); err != nil {
 		t.Fatalf("expected a capture into a scratch directory to succeed: %v\n%s", err, output)
 	}
 	// #nosec G304 -- file inside t.TempDir().
 	written, err := os.ReadFile(filepath.Join(scratch, "linux-amd64-kvm-server.json"))
-	if err != nil || string(written) != before {
+	want := readRepoFile(t, qemuArgvFixtureDir+"/inputs/linux-amd64-kvm-server.json")
+	if err != nil || string(written) != want {
 		t.Errorf("expected the scratch capture to equal the fixture, got %v\n%s", err, written)
 	}
+	assertTreeUnchanged(t, "scratch capture", fixtures, before)
 }
 
 // --regenerate-golden accepts only the pre-switch template (by SHA-256, see
@@ -238,19 +342,15 @@ func TestQemuArgvRegenerationRejectsNonBaselineTemplate(t *testing.T) {
 		t.Skip("python3 is not on PATH; the capture helper needs it")
 	}
 
-	fixtures := map[string]string{}
+	guardCheckoutFixtures(t)
+
+	helper := copyCaptureHelper(t)
+	fixtures := filepath.Join(helper, filepath.FromSlash(qemuArgvFixtureDir))
+	before := treeDigest(t, fixtures)
 	for _, layer := range []string{"inputs", "plugin"} {
-		matches, err := filepath.Glob(repoPath(t, qemuArgvFixtureDir+"/"+layer+"/*.json"))
+		matches, err := filepath.Glob(filepath.Join(fixtures, layer, "*.json"))
 		if err != nil || len(matches) == 0 {
-			t.Fatalf("no %s fixtures: %v", layer, err)
-		}
-		for _, path := range matches {
-			// #nosec G304 -- committed fixture file.
-			content, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			fixtures[path] = string(content)
+			t.Fatalf("no copied %s fixtures: %v", layer, err)
 		}
 	}
 
@@ -266,20 +366,14 @@ func TestQemuArgvRegenerationRejectsNonBaselineTemplate(t *testing.T) {
 			"inputs": {"inputs", "--root", root, "--expression", "legacy", "--regenerate-golden"},
 			"plugin": {"plugin", "--root", root, "--plugin-dir", t.TempDir(), "--regenerate-golden"},
 		} {
-			output, err := runCaptureHelper(t, args...)
+			output, err := runCaptureHelper(t, helper, args...)
 			if err == nil || !strings.Contains(output, "not the pre-switch baseline") || strings.Contains(output, "wrote") {
 				t.Errorf("%s, %s layer: expected --regenerate-golden to refuse the template, got %v\n%s", name, layer, err, output)
 			}
 		}
 	}
 
-	for path, before := range fixtures {
-		// #nosec G304 -- committed fixture file.
-		after, err := os.ReadFile(path)
-		if err != nil || string(after) != before {
-			t.Errorf("a refused regeneration changed %s: %v", path, err)
-		}
-	}
+	assertTreeUnchanged(t, "refused regeneration", fixtures, before)
 }
 
 // The digest capture.py accepts must be the template at c3c72fc. Needs the
