@@ -90,6 +90,7 @@ class Cell:
     headline: list[float] = field(default_factory=list)
     headline_metric: set[str] = field(default_factory=set)
     phases: dict[str, list[float]] = field(default_factory=dict)
+    other: list[float] = field(default_factory=list)
     artifact: list[float] = field(default_factory=list)
 
 
@@ -176,12 +177,12 @@ def build_report(records: Iterable[dict[str, Any]], baseline: str | None = None)
             elif m["name"] == ARTIFACT_METRIC:
                 cell.artifact.append(float(m["value"]))
         _merge_order(phase_order, [p for p in phases if p != TOTAL_PHASE])
-        if TOTAL_PHASE in phases:
-            cell.headline.append(phases[TOTAL_PHASE])
-            cell.headline_metric.add("total")
-        elif wall is not None:
-            cell.headline.append(wall)
-            cell.headline_metric.add("wall_time")
+        headline = phases.get(TOTAL_PHASE, wall)
+        if headline is not None:
+            cell.headline.append(headline)
+            cell.headline_metric.add("total" if TOTAL_PHASE in phases else "wall_time")
+            known = sum(value for phase, value in phases.items() if phase != TOTAL_PHASE)
+            cell.other.append(max(0.0, headline - known))
         for k, v in phases.items():
             cell.phases.setdefault(k, []).append(v)
 
@@ -343,11 +344,8 @@ def plot_phases(plt, report: Report, out_dir: Path) -> list[Path]:
             widths = []
             for g, v in rows:
                 cell = report.cell(g, v)
-                if phase == OTHER_PHASE:
-                    known = sum(statistics.median(cell.phases[p]) for p in report.phase_order if p in cell.phases)
-                    widths.append(max(0.0, report.headline(g, v).median - known))
-                else:
-                    widths.append(statistics.median(cell.phases[phase]) if phase in cell.phases else 0.0)
+                values = cell.other if phase == OTHER_PHASE else cell.phases.get(phase)
+                widths.append(statistics.median(values) if values else 0.0)
             if not any(widths):
                 continue
             ax.barh(y, widths, left=left, color=PALETTE[i % len(PALETTE)], label=phase, height=0.6)

@@ -4,7 +4,8 @@ The fixture results files in ``fixtures/results`` were produced by the real
 core replaying the adapter's fixture logs (n = 1, n = 3 with one invalid run,
 baseline only). ``results-mixed-accelerators.jsonl`` is derived from the
 baseline-only line: one ``auto`` variant name with a KVM and a TCG run on the
-same host, plus the baseline.
+same host, plus the baseline. ``results-varying-phases.jsonl`` has three
+runs with different phase distributions and totals.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts.bench import bench, plot
 from scripts.bench.core import load_results
@@ -92,6 +94,19 @@ class SummaryTest(unittest.TestCase):
             second = plot.write_summary(report("results-n3.jsonl"), Path(tmp) / "b").read_bytes()
             self.assertEqual(first, second)
 
+    def test_phase_chart_uses_per_run_residuals_and_measured_total_whiskers(self) -> None:
+        plt = mock.Mock()
+        fig, ax = mock.Mock(), mock.Mock()
+        plt.subplots.return_value = (fig, ax)
+        plot.plot_phases(plt, report("results-varying-phases.jsonl"), Path("."))
+
+        bars = {call.kwargs["label"]: call.args[1] for call in ax.barh.call_args_list}
+        # Per-run residuals are 0, 5 and 115. The stacked medians total 20,
+        # while the measured total has median 110 and spans 100 to 130.
+        self.assertEqual(bars, {"boot": [15.0], "other": [5.0]})
+        self.assertEqual(ax.errorbar.call_args.args, ([110.0], [0]))
+        self.assertEqual(ax.errorbar.call_args.kwargs["xerr"], [[10.0], [20.0]])
+
     def test_heatmap_keeps_accelerators_of_one_variant_apart(self) -> None:
         rows, columns, grid = plot.heatmap_grid(report("results-mixed-accelerators.jsonl"))
         self.assertEqual(rows, ["linux-amd64-example-9000 · container"])
@@ -134,7 +149,10 @@ class GraphTest(unittest.TestCase):
         return sorted(p.name for p in session.iterdir())
 
     def test_graphs_for_every_fixture_are_deterministic(self) -> None:
-        for name in ("results-n1.jsonl", "results-n3.jsonl", "results-baseline-only.jsonl", "results-mixed-accelerators.jsonl"):
+        for name in (
+            "results-n1.jsonl", "results-n3.jsonl", "results-baseline-only.jsonl",
+            "results-mixed-accelerators.jsonl", "results-varying-phases.jsonl",
+        ):
             with self.subTest(results=name), tempfile.TemporaryDirectory() as tmp:
                 first = self.plot(name, Path(tmp) / "a")
                 second = self.plot(name, Path(tmp) / "b")

@@ -117,6 +117,13 @@ variant named by `--baseline`, by default `baseline` or `baseline-*`. The
 headline time is the `total` phase, or `wall_time` for runs without one;
 speedup is baseline median / variant median.
 
+The phase chart computes `other` for each valid run by subtracting the
+sum of its named phases from its headline time and flooring the result at
+zero. The chart stacks the median of each phase and the median of these
+residuals. Because each segment has its own median, the stack can differ
+from the median measured total. Whiskers span the measured minimum and
+maximum headline times.
+
 `summary.md` needs only the standard library (`--summary-only`). The graphs
 need matplotlib, which the core and the adapters never import. Install it
 only into a virtual environment in the checkout (ignored by git), never

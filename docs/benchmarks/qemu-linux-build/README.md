@@ -101,7 +101,9 @@ noted; a phase without both boundaries is not reported.
   move/reflink) of the qcow2 image, and on arm64 only the post-processor's
   no-op.
 - Time between phases (provisioner `pause_before`, the validation
-  provisioner) counts only in `total`; the phase graph shows it as `other`.
+  provisioner) counts only in `total`. The phase graph shows the median of
+  each run's time outside the named phases as `other`.
+  [Reading the phase chart](../../../scripts/bench/README.md#plot)
 - `total` excludes the wrapper's preparation before `packer build`
   (`packer init`, arm64 firmware, ISO checksum and seed ISO); the core's
   `wall_time` metric covers the whole wrapper.
