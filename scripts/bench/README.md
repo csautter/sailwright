@@ -69,7 +69,7 @@ and exits with:
 |-----------|---------|
 | 0 | every run is valid |
 | 1 | the matrix completed, but at least one run is invalid |
-| 2 | usage or harness error (bad matrix, unknown adapter, unwritable bench directory, adapter that fails to import or construct, ...); printed as `bench: error: ...` without a traceback |
+| 2 | usage or harness error (bad matrix, unknown adapter, unwritable bench directory, adapter that fails to import or construct, ...); printed as `bench: error: ...` without a traceback; set `SAILWRIGHT_BENCH_DEBUG=1` to also print the traceback of an unexpected error |
 
 The core sets no time limit on a run: **adapters own their timeouts** and
 must stop a hanging tool themselves. Interrupting `run` (Ctrl-C) stops the

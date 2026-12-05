@@ -13,13 +13,16 @@ Exit codes: 0 when every run is valid (and for successful ``reparse`` and
 invalid (the summary lists the failed run ids); 2 for usage and harness
 errors, including unexpected ones (file system errors, an adapter that fails
 to import or construct), reported as ``bench: error: ...`` without a
-traceback.
+traceback. Set ``SAILWRIGHT_BENCH_DEBUG=1`` to also print the traceback of an
+unexpected error.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import traceback
 from collections import Counter
 from pathlib import Path
 
@@ -111,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"bench: error: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:  # noqa: BLE001 - OSError, broken adapter import or constructor: harness error, never 1
+        if os.environ.get("SAILWRIGHT_BENCH_DEBUG"):
+            traceback.print_exc()
         print(f"bench: error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
 

@@ -598,6 +598,8 @@ class CliTest(TempDirTest):
         matrix.write_text(json.dumps({"adapter": "fake_build", "variants": [{"name": "a"}]}))
         blocker = self.tmp / "a-file"
         blocker.write_text("not a directory")
+        self.enterContext(mock.patch.dict(os.environ))
+        os.environ.pop("SAILWRIGHT_BENCH_DEBUG", None)
         code, out = self.call("--bench-dir", str(blocker / "sub"), "run", "--matrix", str(matrix), "--reps", "1")
         self.assertEqual(code, 2, out)
         self.assertIn("bench: error: ", out)
@@ -608,6 +610,13 @@ class CliTest(TempDirTest):
         self.assertEqual(code, 2, out)
         self.assertIn("bench: error: RuntimeError: constructor broke", out)
         self.assertNotIn("Traceback", out)
+
+        with mock.patch.object(FakeBuildAdapter, "__init__", side_effect=RuntimeError("constructor broke")), \
+                mock.patch.dict(os.environ, {"SAILWRIGHT_BENCH_DEBUG": "1"}):
+            code, out = self.call("--bench-dir", str(self.tmp / "o"), "run", "--matrix", str(matrix), "--reps", "1")
+        self.assertEqual(code, 2, out)
+        self.assertIn("Traceback", out)
+        self.assertIn("bench: error: RuntimeError: constructor broke", out)
 
     def test_adapter_flag_overrides_matrix_and_errors_exit_2(self) -> None:
         matrix = self.tmp / "matrix.json"
