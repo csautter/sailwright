@@ -900,6 +900,52 @@ func TestUbuntuCloudImageSeedHasNoCloudFiles(t *testing.T) {
 	assertContainsAll(t, "network-config", read("network-config"), "version: 2\n", "dhcp6: false")
 }
 
+func TestUbuntuQemuSeedRequiresNoCloudInputs(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("the seed helper needs a Unix shell")
+	}
+	for _, tc := range []struct{ source, missing string }{
+		{"server", "meta-data"}, {"cloudimg", "meta-data"}, {"cloudimg", "network-config"}, {"server", ""},
+	} {
+		t.Run(tc.source+"/"+tc.missing, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			helper := ubuntuQemuSeedDir + "/qemu-server/create-cidata.sh"
+			writeQemuTestFile(t, root, helper, readRepoFile(t, helper), 0o600)
+			seedDir := ubuntuQemuSeedDir + "/qemu-" + tc.source
+			writeQemuTestFile(t, root, seedDir+"/cidata.iso", "previous seed", 0o600)
+			writeQemuTestFile(t, root, "override.iso", "unrelated seed", 0o600)
+			for _, name := range []string{"meta-data", "network-config"} {
+				if name != tc.missing && (name == "meta-data" || tc.source == "cloudimg") {
+					writeQemuTestFile(t, root, seedDir+"/"+name, name+"\n", 0o600)
+				}
+			}
+			writeQemuTestFile(t, root, "bin/packer", "#!/bin/sh\ncat >/dev/null\nprintf 'dXNlci1kYXRhCg=='\n", 0o700)
+			writeQemuTestFile(t, root, "bin/xorriso", "#!/bin/sh\ncat \"$7\" \"$8\" > \"$6\"\n", 0o700)
+			cmd := exec.Command("bash", helper, ubuntuQemuTemplatePath, tc.source)
+			cmd.Dir = root
+			cmd.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"CIDATA_OUTPUT="+filepath.Join(root, "override.iso"))
+			output, err := cmd.CombinedOutput()
+			wantSeed := "user-data\nmeta-data\n"
+			if tc.missing != "" {
+				if err == nil || !strings.Contains(string(output), "Missing required NoCloud seed file: "+seedDir+"/"+tc.missing) {
+					t.Fatalf("missing %s: err=%v\n%s", tc.missing, err, output)
+				}
+				wantSeed = "previous seed"
+			} else if err != nil {
+				t.Fatalf("installer seed helper: %v\n%s", err, output)
+			}
+			for path, want := range map[string]string{seedDir + "/cidata.iso": wantSeed, "override.iso": "unrelated seed"} {
+				if data, err := os.ReadFile(filepath.Join(root, path)); err != nil || string(data) != want {
+					t.Errorf("%s = %q, %v, want %q", path, data, err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestUbuntuCloudImageSSHHostKeyUnitGraph(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "linux" {
