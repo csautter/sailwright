@@ -210,6 +210,8 @@ ENV DEV_ALCHEMY_LIBVIRT_URI="qemu:///session"
 # virt-viewer) remain omitted, while headless SPICE modules required by
 # Sailwright's libvirt domain XML and build/provision runtime helpers
 # (ipxe-qemu, libarchive-tools, sshpass, python3-winrm) are included.
+# apt-cacher-ng is a local apt caching proxy for comparing guest package
+# downloads with a cold and a warm cache; the package does not start it.
 RUN arch="$(dpkg --print-architecture)" \
     && case "${arch}" in \
         amd64) vm_arch_pkgs="qemu-system-x86 ovmf" ;; \
@@ -219,6 +221,7 @@ RUN arch="$(dpkg --print-architecture)" \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         ${vm_arch_pkgs} \
+        apt-cacher-ng \
         ipxe-qemu \
         libarchive-tools \
         libvirt-clients \
