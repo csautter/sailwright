@@ -153,6 +153,15 @@ OPTIONAL_PHASES = frozenset({"apt_desktop"})
 # Phases that only one install source produces; the other source may lack them.
 INSTALLER_ONLY_PHASES = frozenset({"boot", "install", "export"})
 CLOUD_ONLY_PHASES = frozenset({"cloud_boot"})
+# Check names emitted by the cloud image section of the guest validator.
+CLOUD_REQUIRED_GUEST_CHECKS = (
+    "cloud_init",
+    "cloud_init_disabled",
+    "rootfs",
+    "ssh_host_key_unit",
+    "ssh_host_keys",
+    "ssh_password_auth",
+)
 # Match the installer-only environment settings rejected by the cloud wrappers.
 INSTALLER_ONLY_SWITCHES = frozenset(
     {
@@ -397,6 +406,13 @@ def parse_log(log_text: str) -> ParsedLog:
             parsed.checks.append(Check("guest.apt_proxy", False, "the validation provisioner did not report apt_proxy"))
     else:
         parsed.checks.append(Check("guest.validate", False, "the validation provisioner reported no SW_BENCH_CHECK lines"))
+
+    if cloud:
+        reported_checks = {check.name for check in checks}
+        for name in CLOUD_REQUIRED_GUEST_CHECKS:
+            guest_check = f"guest.{name}"
+            if guest_check not in reported_checks:
+                parsed.checks.append(Check(guest_check, False, f"the validation provisioner did not report {name}"))
 
     expected = _HEADER_EXPECT.findall(log_text)
     if expected and expected[-1] in ("kvm", "tcg"):

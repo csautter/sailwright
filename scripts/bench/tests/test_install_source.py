@@ -17,6 +17,7 @@ from scripts.bench.tests.test_core import make_runner, read_lines
 from scripts.bench.tests.test_packer_qemu_ubuntu import checks, context, failed, fixture, phases
 
 CLOUD_FIXTURE = "amd64-kvm-server-cloudimg.txt"
+CLOUD_CHECK_NAMES = ("cloud_init", "cloud_init_disabled", "rootfs", "ssh_host_key_unit", "ssh_host_keys", "ssh_password_auth")
 RESULT_ROW = Path(__file__).parent / "fixtures" / "results" / "results-n1.jsonl"
 
 
@@ -39,8 +40,18 @@ class CloudImageParserTest(unittest.TestCase):
         self.assertEqual([p.name for p in parsed.phases], list(pq.CLOUD_PHASE_ORDER))
         self.assertEqual(failed(parsed), [])
         self.assertEqual(checks(parsed)["phases.complete"], (True, "all required phases found"))
-        for name in ("cloud_init", "cloud_init_disabled", "rootfs", "ssh_host_key_unit", "ssh_host_keys", "ssh_password_auth"):
+        for name in CLOUD_CHECK_NAMES:
             self.assertTrue(checks(parsed)[f"guest.{name}"][0], name)
+
+    def test_cloud_run_requires_each_cloud_guest_check(self) -> None:
+        lines = fixture(CLOUD_FIXTURE).splitlines()
+        missing_cases = [(name,) for name in CLOUD_CHECK_NAMES]
+        for missing in (*missing_cases, CLOUD_CHECK_NAMES):
+            with self.subTest(missing=missing):
+                text = "\n".join(
+                    line for line in lines if not any(f"SW_BENCH_CHECK {name} pass" in line for name in missing)
+                )
+                self.assertCountEqual(failed(pq.parse_log(text)), [f"guest.{name}" for name in missing])
 
     def test_cloud_run_requires_cloud_boot_and_its_own_phases(self) -> None:
         text = fixture(CLOUD_FIXTURE)
