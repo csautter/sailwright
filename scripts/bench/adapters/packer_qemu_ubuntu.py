@@ -181,6 +181,7 @@ PERF_SWITCHES: dict[str, type] = {
     "perf_disk_cache": str,
     "perf_disk_discard": str,
     "perf_disk_detect_zeroes": str,
+    "perf_fstrim": bool,
     "perf_disk_aio": str,
     "perf_amd64_net_device": str,
     "perf_amd64_tcg_cpu_model": str,

@@ -60,6 +60,22 @@ cache, background load) does not line up with one variant.
 The adapter manages `perf_validate` and `perf_apt_proxy`. It validates the
 matrix's switches before launching each variant.
 
+### D1 guest trim variant
+
+Set these entries in the variant's `switches` alongside the target arch and
+install source:
+
+```json
+{
+  "perf_fstrim": true,
+  "perf_disk_discard": "unmap",
+  "perf_disk_detect_zeroes": "unmap"
+}
+```
+
+D1 runs `fstrim -av` in the guest after validation and before shutdown. The
+trim is included in `total` and appears under `other` on the phase chart.
+
 ### Measuring apt caching
 
 Install apt-cacher-ng on the host or in the container where QEMU runs. Stop any

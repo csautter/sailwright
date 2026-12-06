@@ -167,6 +167,12 @@ variable "perf_disk_detect_zeroes" {
   }
 }
 
+variable "perf_fstrim" {
+  type        = bool
+  default     = false
+  description = "Run fstrim in the guest after provisioning. Requires discard=unmap on the artifact disk."
+}
+
 variable "perf_disk_aio" {
   type        = string
   default     = ""
@@ -420,6 +426,7 @@ locals {
   disk_detect_zeroes = var.perf_disk_detect_zeroes != "" ? var.perf_disk_detect_zeroes : (local.disk_discard == "unmap" ? "unmap" : "on")
   disk_option_errors = compact([
     local.disk_detect_zeroes == "unmap" && local.disk_discard != "unmap" ? "perf_disk_detect_zeroes=unmap needs perf_disk_discard=unmap (effective discard is ${local.disk_discard})" : "",
+    var.perf_fstrim && local.disk_discard != "unmap" ? "perf_fstrim=true needs perf_disk_discard=unmap (effective discard on ${var.arch} is ${local.disk_discard})" : "",
     var.perf_disk_aio == "native" && !contains(["none", "directsync"], var.perf_disk_cache) ? "perf_disk_aio=native needs perf_disk_cache=none or perf_disk_cache=directsync" : "",
     contains(["native", "io_uring"], var.perf_disk_aio) && !local.host_is_linux ? "perf_disk_aio=${var.perf_disk_aio} is Linux-only; use threads or leave it empty on ${var.host_os}" : "",
   ])
@@ -572,7 +579,9 @@ locals {
     "SW_DPKG_IO_CONFIG=${local.dpkg_io_config}",
     "SW_INITRAMFS_LZ4=${var.perf_initramfs_lz4}",
     "SW_INITRAMFS_CONFIG=${local.initramfs_config}",
-    "SW_RESTORE_BUILD=${local.restore_build}",
+    # finalize.sh uses this setting for its legacy trim. Defer that trim when
+    # the final provisioner is enabled so it runs after sealing the image.
+    "SW_RESTORE_BUILD=${local.restore_build && !var.perf_fstrim}",
     "SW_DISABLE_DHCP6=${var.perf_disable_dhcp6}",
     "SW_DISK_SIZE_BYTES=${local.disk_size_bytes}",
   ]
@@ -662,5 +671,11 @@ build {
       "SW_INSTALL_SOURCE=cloudimg",
       "SW_DISK_SIZE_BYTES=${local.disk_size_bytes}",
     ]
+  }
+
+  provisioner "shell" {
+    except           = var.perf_fstrim ? [] : ["qemu.ubuntu"]
+    environment_vars = ["SUDO_ASKPASS=/tmp/askpass.sh"]
+    inline           = ["sudo -A fstrim -av"]
   }
 }
