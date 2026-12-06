@@ -178,7 +178,7 @@ importable `package.module:ClassName` path works too. The test-only fakes in
 
 | Adapter | Study | Documentation |
 |---------|-------|---------------|
-| `packer_qemu_ubuntu` | `qemu-linux-build` | [QEMU Linux build study](../../docs/benchmarks/qemu-linux-build/README.md); switch mapping and phase boundaries also in the module docstring of `adapters/packer_qemu_ubuntu.py` |
+| `packer_qemu_ubuntu` | `qemu-linux-build` | [QEMU Linux build study](../../docs/benchmarks/qemu-linux-build/README.md); switch mapping and phase boundaries, including the `install_source` switch and the cloud image `cloud_boot` phase, also in the module docstring of `adapters/packer_qemu_ubuntu.py` |
 
 ### Adding an adapter
 
@@ -203,7 +203,8 @@ importable `package.module:ClassName` path works too. The test-only fakes in
 `linux-amd64-<cpu>`, CPU model, cores, RAM, OS, release, adapter-supplied
 `tool_versions`), `environment` (`host` or `container`; override detection
 with `SAILWRIGHT_BENCH_ENVIRONMENT`), `accelerator`, optional
-`apt_proxy` (`off`, `cold` or `warm`), `variant` (name,
+`apt_proxy` (`off`, `cold` or `warm`), optional `install_source`
+(`installer` or `cloudimg`; a line without it is an installer build), `variant` (name,
 switches, `sha256:` hash over canonical JSON of the switches as given in the
 matrix), `repetition`, `n_reps`, `single_sample` (true when `n_reps` is 1, so
 downstream tools skip spread statistics), `order_index`, `seed`,
@@ -240,7 +241,8 @@ A result line has two kinds of strings:
 - **Free text** passes through `sanitize.Sanitizer` before the line is
   written: check details, subject `os_version` and `edition`, the host CPU
   model, OS and release, tool version strings and switch values. The
-  `apt_proxy` modes `off`, `cold` and `warm` are fixed identifiers. Subject
+  `apt_proxy` modes `off`, `cold` and `warm` and the `install_source` values
+  `installer` and `cloudimg` are fixed identifiers. Subject
   `os_version` and `edition` are descriptors the adapter sets, so they get
   path, address and `*.local`-style name redaction but no local host or user
   name replacement: with a user `ubuntu`, `Ubuntu 24.04` stays as it is.

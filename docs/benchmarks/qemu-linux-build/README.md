@@ -51,6 +51,7 @@ cache, background load) does not line up with one variant.
 |---------------|-----------|
 | `arch` (`amd64`, `arm64`; required) | `--arch` |
 | `ubuntu_type` (`server`, `desktop`; default `server`) | `--ubuntu-type` |
+| `install_source` (`installer`, `cloudimg`; default `installer`) | `--install-source cloudimg` for `cloudimg`, nothing otherwise. `cloudimg` supports only servers and rejects the installer-only switches `perf_amd64_disk_interface`, `perf_export_method`, `perf_minimal_source`, `perf_autoinstall_virtual_kernel`, `perf_keep_installer_kernel` and `perf_skip_optional_software`. Every result row records the source |
 | `accelerator` (`kvm`, `tcg`, `auto`; default `auto`) | `tcg`: `DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION=1`. `kvm` and `tcg` are also the expected accelerator: a run on another one is invalid |
 | `cpus`, `memory` (whole numbers) | `--cpus`, `--memory` |
 | `apt_proxy` (`off`, `cold`, `warm`; default `off`) | Starts a benchmark-owned apt-cacher-ng for `cold` and `warm` and sets `PKR_VAR_perf_apt_proxy=http://10.0.2.2:3142` |
@@ -103,6 +104,7 @@ noted; a phase without both boundaries is not reported.
 |-------|-----------|---------|
 | `boot` | `Starting VM, booting from CD-ROM` | `Typing the boot commands over VNC...` |
 | `install` | `Typing the boot commands over VNC...` | `Connected to SSH!` |
+| `cloud_boot` | `Starting VM, booting disk image` | `Connected to SSH!` |
 | `cloudinit` | first `SW_BENCH_PHASE cloudinit start` | last `SW_BENCH_PHASE cloudinit end` |
 | `apt_base` | first `SW_BENCH_PHASE apt_base start` | last `SW_BENCH_PHASE apt_base end` |
 | `apt_desktop` | first `SW_BENCH_PHASE apt_desktop start` | last `SW_BENCH_PHASE apt_desktop end` |
@@ -119,6 +121,15 @@ noted; a phase without both boundaries is not reported.
   edition comes from the raw log (the wrapper's `-var ubuntu_type=` in its
   `packer build` trace, else the adapter's `SW_BENCH_ADAPTER expect
   ubuntu_type=` header), so `bench.py reparse` needs only the raw logs.
+- Cloud image runs (`install_source=cloudimg`) have no `boot`, `install` or
+  `export` phase. `cloud_boot` covers boot to SSH, and `shutdown` ends at
+  `Build 'qemu.ubuntu' finished after ...` because the cloud template has no
+  post-processor. Those three phases are optional for cloud runs and
+  `cloud_boot` is optional for installer runs. The source comes from the
+  template named in the wrapper's `packer build` trace, else the adapter's
+  `SW_BENCH_ADAPTER expect install_source=` header, else `installer`.
+  Compare `cloud_boot` with `boot` plus `install` only as a separate metric;
+  the provisioning phases keep their installer definitions.
 - Phases that start and end in the same second (the server skip, the arm64
   no-op export) are valid; a `total` that is not positive is not.
 - `shutdown` includes the builder's disk conversion; `export` is the copy (or

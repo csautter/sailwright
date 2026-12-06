@@ -327,6 +327,76 @@ the output and Packer can finish the build.
 - `apt_proxy` checks the effective apt configuration, apt drop-ins and
   the system environment for leftover proxy settings.
 
+### Ubuntu cloud image install source
+
+QEMU Ubuntu Server builds on amd64 and arm64 can start from Canonical's
+pinned Noble cloud image instead of the live-server installer. The installer
+stays the default and its template, seed and QEMU arguments are unchanged; see
+[ADR 0010](../../../../docs/adr/0010-ubuntu-cloud-image-install-source.md).
+
+```bash
+sailwright build ubuntu --type server --arch amd64 --install-source cloudimg
+build/packer/linux/ubuntu/linux-ubuntu-on-linux.sh --project-root "$PWD" --arch arm64 --ubuntu-type server --install-source cloudimg
+```
+
+- The cloud path uses [linux-ubuntu-qemu-cloudimg.pkr.hcl](linux-ubuntu-qemu-cloudimg.pkr.hcl)
+  and the seed files in [cloud-init/qemu-cloudimg](cloud-init/qemu-cloudimg/).
+  It supports only `--type server`, needs a single target (not `all`) and
+  never offers a prebuilt image.
+- The wrapper checks the download against the pinned SHA-256 before it opens
+  it, converts it to a standalone qcow2 at the staged artifact path and grows
+  it to `PKR_VAR_cloud_disk_size_gib` GiB (default `64`, at least the image
+  size). The build attaches a per-build `cidata` seed, which is never part of
+  the artifact.
+- The guest accepts only exit `0` from `cloud-init status --wait`, installs
+  the same package list as the installer path, runs `unattended-upgrade` for
+  security updates and then seals the image with
+  [finalize.sh](cloud-init/qemu-cloudimg/finalize.sh): cloud-init cleaned and
+  disabled, machine IDs, host keys and build-only authentication removed, and
+  a unit that runs `ssh-keygen -A` before SSH on first boot.
+- The published image records `install_source` in its artifact state. A
+  build with a different source rebuilds the image; images without the
+  marker count as installer builds.
+
+The `perf_*` switches apply to the cloud template, except these
+installer-only switches, which the template rejects with a validation error:
+`perf_amd64_disk_interface` (the cloud disk is always
+virtio-blk), `perf_export_method` (no export post-processor),
+`perf_minimal_source`, `perf_autoinstall_virtual_kernel`,
+`perf_keep_installer_kernel` and `perf_skip_optional_software`. With
+`perf_validate=true` the cloud build adds the checks `cloud_init`,
+`cloud_init_disabled`, `rootfs`, `ssh_host_key_unit`, `ssh_host_keys` and
+`ssh_password_auth`. Benchmark logs report boot to SSH as the `cloud_boot`
+phase; there is no `boot`, `install` or `export` phase.
+
+#### Updating the cloud image pin
+
+The serial and SHA-256 per architecture live in
+[pkg/build/dependencies.go](../../../../pkg/build/dependencies.go) and in both
+QEMU wrappers ([linux-ubuntu-qemu.sh](linux-ubuntu-qemu.sh) and
+[linux-ubuntu-on-macos.sh](linux-ubuntu-on-macos.sh)). Renovate proposes both
+architectures in one "Ubuntu cloud images" group from the released Simple
+Streams index. That index is about 18 MiB (about 3.5 MiB compressed) and is
+fetched once per architecture on each Renovate run.
+
+Builds only compare the pinned SHA-256. Verify the signature by hand before
+you accept a new serial:
+
+```bash
+serial=20261017
+base="https://cloud-images.ubuntu.com/releases/noble/release-$serial"
+curl -fsSLO "$base/SHA256SUMS"
+curl -fsSLO "$base/SHA256SUMS.gpg"
+gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81
+gpg --verify SHA256SUMS.gpg SHA256SUMS
+grep -E ' \*?ubuntu-24\.04-server-cloudimg-(amd64|arm64)\.img$' SHA256SUMS
+```
+
+`gpg --verify` must report a good signature from the UEC Image Automatic
+Signing Key, fingerprint `D2EB 4462 6FDD C30B 513D 5BB7 1A5D 6C4C 7DB8 7C81`.
+Check that both digests match the Renovate update (or copy them into all three
+files for a manual update) and keep the serials of both architectures equal.
+
 The Linux `create`/`start`/`stop`/`destroy` flow uses libvirt so the VM appears
 in `virt-manager`.
 

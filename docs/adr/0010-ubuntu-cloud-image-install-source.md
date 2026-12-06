@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed
+Accepted
 
 ## Context
 
@@ -107,7 +107,9 @@ See `cmd/cmd/build.go`, `pkg/build/generic_build.go` and
   (`regex:^(?<major>[0-9]{8})(?:\.(?<minor>[0-9]+))?$`). This lets a single
   reviewed update advance both versions and digests, including same-day
   rebuilds. Prove a dry run with both a date and a suffix bump before enabling
-  updates.
+  updates. The released index is about 18.1 MiB (18,946,331 bytes when this
+  decision was accepted; about 3.5 MiB with gzip transfer encoding), and
+  Renovate fetches it once per lookup for each architecture.
   [Released Simple Streams](https://cloud-images.ubuntu.com/releases/streams/v1/com.ubuntu.cloud:released:download.json),
   [Renovate custom datasource](https://docs.renovatebot.com/modules/datasource/custom/),
   [Regex manager](https://docs.renovatebot.com/modules/manager/regex/),
@@ -258,33 +260,68 @@ For the follow-up implementation:
 Recommend **cloud image opt-in**. This targets the longest measured phase
 and lets the team verify the deploy contract before considering a new default.
 
-### Open decisions
+## Decisions
 
-1. Which rollout should we authorize now? Choose installer only, cloud
-   image opt-in, or a staged change to the server default after verification.
-2. Should every build also verify the GPG signature, or should signature
-   verification stay at pin update time? Recommend pin update time.
-3. Should cloud builds apply security updates during provisioning, or rely
-   on Renovate serial bumps for packages outside the provisioning list and
-   its dependencies? Recommend build-time security updates and measuring
-   their cost in the provisioning phase.
-4. Should amd64 OVMF boot be a release gate as well as SeaBIOS? Recommend
-   gating on SeaBIOS for the current deploy providers.
-5. Can cloud builds keep the upstream GPT layout if usable root capacity
-   and boot checks pass? Recommend keeping it.
-6. Can cloud builds keep the upstream kernel package set if the
-   `linux-virtual` boot and device checks pass, or should retained kernels
-   and modules match the installer inventory? Recommend keeping the
-   upstream set.
-7. Should base Debian packages match the installer inventory, or is the
-   same explicit provisioning list and verified runtime behavior enough?
-   Recommend the latter.
-8. Should the cloud path keep the upstream `snapd` package and seed, match
-   the measured installer inventory, or remove Snap support? Recommend
-   keeping the upstream state.
-9. Should first boot use the proposed seedless deployment, or should UTM
-   and libvirt each attach a new per-instance seed? Recommend seedless
-   deployment.
-10. Should cloud builds require exit `0` from `cloud-init status --wait`,
-    or also accept exit `2` with a logged warning? Recommend accepting
-    only `0`.
+The following answers to the open questions were accepted together with the
+recommended rollout.
+
+1. **Rollout:** the cloud image is opt-in. `installer` stays the default for
+   every Ubuntu build. Changing the server default needs a new decision
+   after compatibility and timing results are available.
+2. **Signature verification:** GPG verification of `SHA256SUMS` happens when
+   the pin is updated, following the documented procedure in
+   `build/packer/linux/ubuntu/README.md`. Every build verifies the checked-in
+   SHA-256 before it opens the download as a disk. A missing or mismatched
+   pin fails the build.
+3. **Security updates:** cloud builds run `unattended-upgrade` after the base
+   package install on both architectures, inside the `apt_base` provisioning
+   phase. The build fails if the package index refresh or the upgrade fails.
+4. **Firmware:** amd64 keeps SeaBIOS. arm64 uses the pinned AAVMF code with a
+   fresh variables file for each build. OVMF on amd64 is not a release gate.
+5. **Partition layout:** keep the upstream GPT layout. cloud-init `growpart`
+   and `resize_rootfs` grow the root, and the build checks the disk,
+   partition and filesystem sizes before it publishes the image.
+6. **Kernels:** keep the upstream kernel package set. Provisioning still
+   installs `linux-virtual`, and the validation check requires its kernel
+   for the next boot.
+7. **Base packages:** use the same explicit package list as the installer
+   path. The base inventory may differ if the runtime checks pass.
+8. **Snap:** keep the upstream `snapd` package and seed state.
+9. **First boot:** deployments boot without a seed. Before power-off the
+   build persists the account, SSH settings and a portable Netplan
+   configuration, runs `cloud-init clean --logs --seed --machine-id`,
+   removes the D-Bus machine ID, SSH host keys and build-only
+   authentication, creates `/etc/cloud/cloud-init.disabled` and enables an
+   idempotent `ssh-keygen -A` unit ordered before SSH. The build seed is
+   detached and never part of the artifact.
+10. **cloud-init status:** only exit `0` from `cloud-init status --wait` is
+    accepted. Any other exit logs `cloud-init status --long` and the log
+    tail, then fails the build.
+
+Further points settled with these answers:
+
+- **Password authentication** stays enabled: the seed sets
+  `ssh_pwauth: true` and the build persists `PasswordAuthentication yes` in an
+  `sshd_config.d` drop-in, so the setting survives once cloud-init is
+  disabled. Root SSH login stays disabled.
+- **Simple Streams index size:** about 18.1 MiB (3.5 MiB compressed) per
+  Renovate lookup, as noted under Pinning and updates. Both architectures
+  form one Renovate group.
+- **Performance switches:** the cloud template accepts the disk cache,
+  discard, detect-zeroes and aio switches, the amd64 network device, the TCG
+  CPU model, thread, translation block size and CPU count switches, the
+  arm64 machine options and EFI switches, and the DHCPv6, apt timer, unsafe
+  dpkg I/O, batched apt, LZ4 initramfs, apt proxy and validation switches.
+  It rejects `perf_amd64_disk_interface`, `perf_export_method`,
+  `perf_minimal_source`, `perf_autoinstall_virtual_kernel`,
+  `perf_keep_installer_kernel` and `perf_skip_optional_software`, which only
+  change the installer path. `build/packer/linux/ubuntu/README.md` keeps the
+  list.
+- **Benchmarks:** result rows carry an optional `install_source` field;
+  rows without it are installer builds. A cloud run keeps the installer
+  phase names for provisioning and reports boot to SSH as `cloud_boot`.
+
+The implementation adds `linux-ubuntu-qemu-cloudimg.pkr.hcl` and
+`cloud-init/qemu-cloudimg/` beside the unchanged installer template and seed,
+and selects them with `sailwright build ubuntu --type server
+--install-source cloudimg` or the wrappers' `--install-source cloudimg`.
