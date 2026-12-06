@@ -1,0 +1,32 @@
+{
+  "adapter": "packer_qemu_ubuntu",
+  "study": "qemu-linux-build",
+  "description": "Checkpoint 2 re-measurement: amd64/KVM Ubuntu Server, run with --reps 3 (n = 3) in the harness's seeded, interleaved order, with disk usage metrics. A1 = perf_amd64_disk_interface virtio-scsi instead of ide. A2 = perf_disk_cache unsafe with perf_disk_discard and perf_disk_detect_zeroes unmap. A3 = perf_amd64_net_device virtio-net-pci instead of e1000. C1 = install_source cloudimg with apt_proxy off. D1 = perf_fstrim true (guest fstrim before shutdown) with perf_disk_discard and perf_disk_detect_zeroes unmap.",
+  "variants": [
+    {
+      "name": "baseline",
+      "description": "Every perf switch at its default (installer)",
+      "switches": {"arch": "amd64", "ubuntu_type": "server", "accelerator": "kvm"}
+    },
+    {
+      "name": "a1-a2-a3",
+      "description": "A1, A2 and A3 combined",
+      "switches": {"arch": "amd64", "ubuntu_type": "server", "accelerator": "kvm", "perf_amd64_disk_interface": "virtio-scsi", "perf_disk_cache": "unsafe", "perf_disk_discard": "unmap", "perf_disk_detect_zeroes": "unmap", "perf_amd64_net_device": "virtio-net-pci"}
+    },
+    {
+      "name": "c1-cloudimg",
+      "description": "C1: pinned Ubuntu cloud image instead of the installer, apt proxy off",
+      "switches": {"arch": "amd64", "ubuntu_type": "server", "accelerator": "kvm", "install_source": "cloudimg", "apt_proxy": "off"}
+    },
+    {
+      "name": "d1-fstrim",
+      "description": "D1: guest fstrim before shutdown, discard and detect-zeroes unmap (installer)",
+      "switches": {"arch": "amd64", "ubuntu_type": "server", "accelerator": "kvm", "perf_fstrim": true, "perf_disk_discard": "unmap", "perf_disk_detect_zeroes": "unmap"}
+    },
+    {
+      "name": "a1-a2-a3-d1",
+      "description": "A1, A2 and A3 combined with D1 guest fstrim",
+      "switches": {"arch": "amd64", "ubuntu_type": "server", "accelerator": "kvm", "perf_amd64_disk_interface": "virtio-scsi", "perf_disk_cache": "unsafe", "perf_disk_discard": "unmap", "perf_disk_detect_zeroes": "unmap", "perf_amd64_net_device": "virtio-net-pci", "perf_fstrim": true}
+    }
+  ]
+}
