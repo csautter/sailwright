@@ -25,6 +25,11 @@ ENV TFLINT_VERSION="0.64.0"
 ENV TFLINT_SHA256_AMD64="cca9d13e2e1d7a2c627af60ff899a3c9b74212899416aeb96ec764d2ef954537"
 # renovate: datasource=custom.tflint-linux-arm64 depName=terraform-linters/tflint version=0.64.0 versioning=semver
 ENV TFLINT_SHA256_ARM64="560da89aacf59389d4eb029730dd5b109b7288096c32f2726a0d9e783a5ea8eb"
+# renovate: datasource=custom.actionlint-linux-amd64 depName=rhysd/actionlint versioning=semver
+ENV ACTIONLINT_VERSION="1.7.12"
+ENV ACTIONLINT_SHA256_AMD64="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+# renovate: datasource=custom.actionlint-linux-arm64 depName=rhysd/actionlint version=1.7.12 versioning=semver
+ENV ACTIONLINT_SHA256_ARM64="325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"
 
 # renovate: datasource=github-releases depName=hashicorp/terraform versioning=hashicorp
 ENV TERRAFORM_VERSION="1.17.3"
@@ -145,6 +150,19 @@ RUN arch="$(dpkg --print-architecture)" \
     && rm -f /tmp/tflint.zip \
     && chmod +x /usr/local/bin/tflint \
     && tflint --version
+
+RUN arch="$(dpkg --print-architecture)" \
+    && case "${arch}" in \
+        amd64) actionlint_sha256="${ACTIONLINT_SHA256_AMD64}" ;; \
+        arm64) actionlint_sha256="${ACTIONLINT_SHA256_ARM64}" ;; \
+        *) echo "Unsupported actionlint architecture: ${arch}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_${arch}.tar.gz" -o /tmp/actionlint.tar.gz \
+    && printf '%s  %s\n' "${actionlint_sha256}" /tmp/actionlint.tar.gz | sha256sum -c - \
+    && tar -xzf /tmp/actionlint.tar.gz -C /usr/local/bin actionlint \
+    && rm -f /tmp/actionlint.tar.gz \
+    && chmod +x /usr/local/bin/actionlint \
+    && actionlint -version
 
 RUN . /etc/os-release \
     && curl -fsSL https://apt.releases.hashicorp.com/gpg | \
