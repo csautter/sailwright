@@ -46,11 +46,12 @@ Most phase differences among installer variants are in `install`, which
 includes Subiquity's package and update downloads. Across those variants,
 the `apt_base` medians span 110–126 s and the `export` median is 2 s.
 
-B9 cold starts with an empty cache and incurs proxy overhead. Its total is
-within baseline noise. The B9 warm run at the median total spent 76 s less
-in `install` than the baseline run at the median total (379 vs. 455 s).
-Across all repetitions, the `install` medians were 379 s warm, 412 s cold
-and 395 s for baseline. The warm-up builds were unmeasured.
+B9 warm's median `install` time was 379 s versus 395 s for baseline (−16 s).
+The difference is smaller than the spread of baseline `install` times
+(389–455 s). B9 cold's median `install` time was 412 s. With n = 3, the
+data do not isolate where B9 warm's lower median total (552 s versus 633 s
+for baseline) comes from, so the contribution from `install` is unclear.
+The warm-up builds were unmeasured.
 
 C1 replaces about 400 s of baseline boot and installation with 14 s of
 `cloud_boot`. Its median `apt_base` takes 497 s because it includes the
