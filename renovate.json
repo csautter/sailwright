@@ -383,14 +383,14 @@
       "defaultRegistryUrlTemplate": "https://cloud-images.ubuntu.com/releases/streams/v1/com.ubuntu.cloud:released:download.json",
       "format": "json",
       "transformTemplates": [
-        "{ \"releases\": $append([], $filter($each($lookup(products, \"com.ubuntu.cloud:server:24.04:amd64\").versions, function($v, $k) { $type($v.items.`disk1.img`.sha256) = \"string\" ? { \"version\": $k, \"digest\": $v.items.`disk1.img`.sha256 } : undefined }), function($r) { $exists($r) })) }"
+        "{ \"releases\": $append([], ($amd64 := $lookup(products, \"com.ubuntu.cloud:server:24.04:amd64\").versions; $arm64 := $lookup(products, \"com.ubuntu.cloud:server:24.04:arm64\").versions; $valid := function($item, $serial, $arch) { $item.path = \"server/releases/noble/release-\" & $serial & \"/ubuntu-24.04-server-cloudimg-\" & $arch & \".img\" and $type($item.sha256) = \"string\" ? $match($item.sha256, /^[a-f0-9]{64}$/).match = $item.sha256 : false }; $each($amd64, function($version, $serial) { ($a := $version.items.`disk1.img`; $b := $lookup($arm64, $serial).items.`disk1.img`; $match($serial, /^[0-9]{8}(\\.[0-9]+)?$/).match = $serial and $valid($a, $serial, \"amd64\") and $valid($b, $serial, \"arm64\") ? { \"version\": $serial, \"digest\": $a.sha256 }) }))) }"
       ]
     },
     "ubuntu-cloudimg-noble-arm64": {
       "defaultRegistryUrlTemplate": "https://cloud-images.ubuntu.com/releases/streams/v1/com.ubuntu.cloud:released:download.json",
       "format": "json",
       "transformTemplates": [
-        "{ \"releases\": $append([], $filter($each($lookup(products, \"com.ubuntu.cloud:server:24.04:arm64\").versions, function($v, $k) { $type($v.items.`disk1.img`.sha256) = \"string\" ? { \"version\": $k, \"digest\": $v.items.`disk1.img`.sha256 } : undefined }), function($r) { $exists($r) })) }"
+        "{ \"releases\": $append([], ($amd64 := $lookup(products, \"com.ubuntu.cloud:server:24.04:amd64\").versions; $arm64 := $lookup(products, \"com.ubuntu.cloud:server:24.04:arm64\").versions; $valid := function($item, $serial, $arch) { $item.path = \"server/releases/noble/release-\" & $serial & \"/ubuntu-24.04-server-cloudimg-\" & $arch & \".img\" and $type($item.sha256) = \"string\" ? $match($item.sha256, /^[a-f0-9]{64}$/).match = $item.sha256 : false }; $each($amd64, function($version, $serial) { ($a := $version.items.`disk1.img`; $b := $lookup($arm64, $serial).items.`disk1.img`; $match($serial, /^[0-9]{8}(\\.[0-9]+)?$/).match = $serial and $valid($a, $serial, \"amd64\") and $valid($b, $serial, \"arm64\") ? { \"version\": $serial, \"digest\": $b.sha256 }) }))) }"
       ]
     },
     "virtio-win": {
