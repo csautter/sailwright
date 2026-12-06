@@ -78,7 +78,11 @@ func TestUbuntuArm64QemuBootOrderPrefersInstalledDiskAfterInstall(t *testing.T) 
 func TestArm64QemuPinsMachineVersionOnMacOS(t *testing.T) {
 	t.Parallel()
 
-	for _, templatePath := range []string{ubuntuQemuTemplatePath, windowsQemuTemplatePath} {
+	for templatePath, machineArg := range map[string]string{
+		// The Ubuntu template appends perf_arm64_machine_options to the effective machine.
+		ubuntuQemuTemplatePath:  `["-machine", local.arm64_qemu_machine]`,
+		windowsQemuTemplatePath: `["-machine", local.arm64_machine]`,
+	} {
 		t.Run(filepath.Base(templatePath), func(t *testing.T) {
 			t.Parallel()
 
@@ -95,7 +99,7 @@ func TestArm64QemuPinsMachineVersionOnMacOS(t *testing.T) {
 			if !ok {
 				t.Fatalf("failed to locate arm64 QEMU args in %q", templatePath)
 			}
-			assertContainsAll(t, "ARM64 QEMU args of "+templatePath, arm64Args, `["-machine", local.arm64_machine]`)
+			assertContainsAll(t, "ARM64 QEMU args of "+templatePath, arm64Args, machineArg)
 			if strings.Contains(arm64Args, `"virt,highmem=on"`) {
 				t.Errorf("template %q passes the unversioned virt machine to ARM64 QEMU on every host", templatePath)
 			}

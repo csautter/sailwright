@@ -1,0 +1,47 @@
+{
+  "-accel": [
+    "tcg,thread=multi,tb-size=1024"
+  ],
+  "-cpu": [
+    "max,sve=off,sme=off,pauth-impdef=on"
+  ],
+  "-device": [
+    "ramfb",
+    "qemu-xhci",
+    "usb-kbd",
+    "usb-tablet",
+    "usb-mouse",
+    "virtio-blk-pci,drive=cdrom,bootindex=1",
+    "virtio-blk-pci,drive=disk,serial=deadbeef,bootindex=0",
+    "virtio-blk-pci,drive=cidata",
+    "virtio-net-pci,netdev=user.0"
+  ],
+  "-drive": [
+    "file=/cache/qemu-uefi/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd,if=pflash,unit=0,format=raw,readonly=on",
+    "file=/out/efivars.fd,if=pflash,unit=1,format=raw",
+    "if=none,id=cdrom,media=cdrom,file=/iso/ubuntu.iso,readonly=true",
+    "if=none,media=disk,id=disk,format=qcow2,file.filename=/cache/ubuntu/qemu-ubuntu-desktop-packer-arm64.qcow2,discard=unmap,detect-zeroes=unmap",
+    "if=none,id=cidata,format=raw,file=build/packer/linux/ubuntu/cloud-init/qemu-desktop/cidata.iso,readonly=true"
+  ],
+  "-m": [
+    "4096M"
+  ],
+  "-machine": [
+    "virt,highmem=on"
+  ],
+  "-name": [
+    "linux-ubuntu-desktop-packer-arm64"
+  ],
+  "-netdev": [
+    "user,id=user.0,hostfwd=tcp:127.0.0.1:<SSH_PORT>-:22"
+  ],
+  "-qmp": [
+    "unix:/qmp.sock,server,nowait"
+  ],
+  "-smp": [
+    "cpus=4,cores=4,sockets=1,threads=1"
+  ],
+  "-vnc": [
+    "127.0.0.1:59,password"
+  ]
+}

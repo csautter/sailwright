@@ -1,0 +1,31 @@
+{
+  "template": "build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl",
+  "scratch_path_vars": ["build_output_dir", "cache_dir", "iso_url", "qmp_socket_path"],
+  "common": {
+    "build_output_dir": "/out",
+    "cache_dir": "/cache",
+    "cpus": "4",
+    "headless": "true",
+    "is_ci": "false",
+    "iso_checksum": "none",
+    "iso_url": "/iso/ubuntu.iso",
+    "memory": "4096",
+    "qmp_socket_path": "/qmp.sock",
+    "use_hardware_acceleration": "true",
+    "vnc_port": "5959"
+  },
+  "cases": [
+    {"name": "linux-amd64-kvm-server", "vars": {"host_os": "linux", "host_arch": "amd64", "arch": "amd64", "ubuntu_type": "server"}},
+    {"name": "linux-amd64-kvm-desktop", "vars": {"host_os": "linux", "host_arch": "amd64", "arch": "amd64", "ubuntu_type": "desktop"}},
+    {"name": "linux-amd64-tcg-server", "vars": {"host_os": "linux", "host_arch": "arm64", "arch": "amd64", "ubuntu_type": "server"}},
+    {"name": "linux-amd64-tcg-desktop", "vars": {"host_os": "linux", "host_arch": "arm64", "arch": "amd64", "ubuntu_type": "desktop"}},
+    {"name": "linux-arm64-kvm-server", "vars": {"host_os": "linux", "host_arch": "arm64", "arch": "arm64", "ubuntu_type": "server"}},
+    {"name": "linux-arm64-kvm-desktop", "vars": {"host_os": "linux", "host_arch": "arm64", "arch": "arm64", "ubuntu_type": "desktop"}},
+    {"name": "linux-arm64-tcg-server", "vars": {"host_os": "linux", "host_arch": "amd64", "arch": "arm64", "ubuntu_type": "server"}},
+    {"name": "linux-arm64-tcg-desktop", "vars": {"host_os": "linux", "host_arch": "amd64", "arch": "arm64", "ubuntu_type": "desktop"}},
+    {"name": "darwin-arm64-hvf-server", "vars": {"host_os": "darwin", "host_arch": "arm64", "arch": "arm64", "ubuntu_type": "server"}},
+    {"name": "darwin-arm64-hvf-desktop", "vars": {"host_os": "darwin", "host_arch": "arm64", "arch": "arm64", "ubuntu_type": "desktop"}},
+    {"name": "darwin-amd64-tcg-server", "vars": {"host_os": "darwin", "host_arch": "arm64", "arch": "amd64", "ubuntu_type": "server"}},
+    {"name": "darwin-amd64-tcg-desktop", "vars": {"host_os": "darwin", "host_arch": "arm64", "arch": "amd64", "ubuntu_type": "desktop"}}
+  ]
+}

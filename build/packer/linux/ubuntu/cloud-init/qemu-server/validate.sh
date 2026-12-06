@@ -1,0 +1,147 @@
+#!/bin/sh
+
+# The Packer shell provisioner uploads this script and supplies the build options.
+failed=0
+
+check_result() {
+	name=$1
+	result=$2
+	detail=$3
+	printf 'SW_BENCH_CHECK %s %s %s\n' "$name" "$result" "$detail"
+	if [ "$result" = fail ]; then
+		failed=1
+	fi
+}
+
+# Ubuntu's linux-virtual uses a -generic kernel. Compare the image selected by
+# GRUB with the virtual image metapackage instead of looking for a -virtual suffix.
+running_kernel=$(uname -r)
+next_kernel=$(sudo -A awk '$1 == "linux" && sub(/^.*\/vmlinuz-/, "", $2) { print $2; exit }' /boot/grub/grub.cfg)
+kernel_detail="running=$running_kernel next_boot=$next_kernel"
+kernel_ok=true
+case "$running_kernel:$next_kernel" in
+	*-generic:*-generic) ;;
+	*) kernel_ok=false ;;
+esac
+if [ "$SW_KEEP_INSTALLER_KERNEL" = true ] && [ "$running_kernel" != "$next_kernel" ]; then
+	kernel_ok=false
+fi
+if [ "$SW_KEEP_INSTALLER_KERNEL" != true ] || [ "$SW_AUTOINSTALL_VIRTUAL_KERNEL" = true ]; then
+	virtual_image=$(dpkg-query -W -f='${Depends}' linux-image-virtual 2>/dev/null |
+		sed -n 's/^linux-image-\([0-9][^ ,(]*\).*/\1/p')
+	kernel_detail="$kernel_detail virtual_image=${virtual_image:-missing}"
+	if [ "$next_kernel" != "$virtual_image" ]; then
+		kernel_ok=false
+	fi
+fi
+if [ "$kernel_ok" = true ] && [ -f "/boot/vmlinuz-$next_kernel" ] && [ -f "/boot/initrd.img-$next_kernel" ] &&
+	[ "$(dpkg-query -W -f='${db:Status-Status}' "linux-image-$next_kernel" 2>/dev/null)" = installed ]; then
+	check_result kernel pass "$kernel_detail"
+else
+	check_result kernel fail "$kernel_detail"
+fi
+
+system_state=$(systemctl is-system-running)
+if [ "$system_state" = running ]; then
+	check_result systemd pass running
+else
+	failed_units=$(systemctl list-units --failed --plain --no-legend --no-pager | awk '{print $1}' | paste -sd ' ' -)
+	check_result systemd fail "state=${system_state:-unknown} failed_units=${failed_units:-none}"
+fi
+
+if route=$(ip -4 route show default) && [ -n "$route" ] &&
+	addresses=$(ip -4 -o addr show scope global) && [ -n "$addresses" ]; then
+	check_result network pass "IPv4 address and default route present"
+else
+	check_result network fail "IPv4 address or default route missing"
+fi
+mirror_host=$(apt-get indextargets --no-release-info --format "\$(SITE)" 'Created-By: Packages' |
+	sed -nE 's#^https?://([^/:]+).*#\1#p' | head -n 1)
+if [ -z "$mirror_host" ]; then
+	check_result dns fail "no HTTP(S) apt mirror configured"
+elif getent ahostsv4 "$mirror_host" >/dev/null; then
+	check_result dns pass "apt mirror lookup succeeded"
+else
+	check_result dns fail "apt mirror lookup failed"
+fi
+
+agent_enabled=$(systemctl is-enabled qemu-guest-agent.service 2>/dev/null)
+agent_active=$(systemctl is-active qemu-guest-agent.service 2>/dev/null)
+agent_detail="state=${agent_active:-unknown} enablement=${agent_enabled:-unknown}"
+# Ubuntu's static unit is started by udev when the deployment supplies a
+# virtio port. The QEMU installer VM has no guest-agent port.
+agent_auto=false
+agent_rule=/usr/lib/udev/rules.d/60-qemu-guest-agent.rules
+if [ "$agent_enabled" = enabled ] ||
+	{ [ "$agent_enabled" = static ] &&
+		grep -Fq 'ATTR{name}=="org.qemu.guest_agent.0"' "$agent_rule" 2>/dev/null &&
+		grep -Fq 'ENV{SYSTEMD_WANTS}="qemu-guest-agent.service"' "$agent_rule" 2>/dev/null; }; then
+	agent_auto=true
+fi
+if [ "$agent_auto" = true ] && [ "$agent_active" = active ]; then
+	check_result guest_agent pass "$agent_detail"
+elif [ "$agent_auto" = true ] && [ "$agent_active" = inactive ] && [ ! -e /dev/virtio-ports/org.qemu.guest_agent.0 ]; then
+	check_result guest_agent pass "$agent_detail awaiting virtio port"
+else
+	check_result guest_agent fail "$agent_detail"
+fi
+
+if [ "$SW_UBUNTU_TYPE" = desktop ]; then
+	display_manager=$(systemctl show -p Id --value display-manager.service)
+	display_state=$(systemctl show -p LoadState --value display-manager.service)
+	case "$display_manager:$display_state" in
+		gdm.service:loaded|gdm3.service:loaded) check_result gdm3 pass "display-manager=$display_manager" ;;
+		*) check_result gdm3 fail "display-manager=${display_manager:-missing} load_state=${display_state:-unknown}" ;;
+	esac
+	renderer=$(sudo -A netplan get renderer)
+	if [ "$renderer" = NetworkManager ]; then
+		check_result renderer pass NetworkManager
+	else
+		check_result renderer fail "expected NetworkManager"
+	fi
+fi
+
+masked_units=
+# SW_APT_UNITS is the space-separated list of units masked by the provisioner.
+# shellcheck disable=SC2086
+for unit in $SW_APT_UNITS; do
+	case "$(systemctl is-enabled "$unit" 2>/dev/null)" in
+		masked|masked-runtime) masked_units="$masked_units $unit" ;;
+	esac
+done
+if [ -z "$masked_units" ]; then
+	check_result apt_timers pass "no build masks"
+else
+	check_result apt_timers fail "masked units:$masked_units"
+fi
+
+if [ ! -e "$SW_DPKG_IO_CONFIG" ]; then
+	check_result dpkg_io pass "build override absent"
+else
+	check_result dpkg_io fail "build override present"
+fi
+
+man_db_auto=$(printf '%s\n' 'GET man-db/auto-update' | sudo -A debconf-communicate man-db)
+man_db_installed=$(dpkg-query -W -f='${db:Status-Status}' man-db 2>/dev/null)
+if [ "$man_db_installed" = installed ]; then
+	if [ "$man_db_auto" = "0 true" ] && [ -e /var/lib/man-db/auto-update ]; then
+		check_result man_db pass "automatic updates enabled"
+	else
+		check_result man_db fail "automatic updates disabled or marker missing"
+	fi
+else
+	case "$man_db_auto" in
+		"0 true"|"10 "*) check_result man_db pass "man-db absent and updates not overridden" ;;
+		*) check_result man_db fail "man-db updates overridden or unreadable" ;;
+	esac
+fi
+
+if [ ! -e "$SW_INITRAMFS_CONFIG" ]; then
+	check_result initramfs pass "build compression override absent"
+else
+	check_result initramfs fail "build compression override present"
+fi
+
+if [ "$SW_VALIDATE_STRICT" = true ]; then
+	exit "$failed"
+fi

@@ -34,22 +34,31 @@ MISSING_KVM="${TMP}/missing-kvm"
 BIN_AMD64="${TMP}/bin-amd64"
 BIN_ARM64="${TMP}/bin-arm64"
 BIN_PARTIAL="${TMP}/bin-partial"
-mkdir -p "$BIN_AMD64" "$BIN_ARM64" "$BIN_PARTIAL"
+BIN_X86_QEMU_ONLY="${TMP}/bin-x86-qemu-only"
+BIN_AARCH64_QEMU_ONLY="${TMP}/bin-aarch64-qemu-only"
+mkdir -p "$BIN_AMD64" "$BIN_ARM64" "$BIN_PARTIAL" "$BIN_X86_QEMU_ONLY" "$BIN_AARCH64_QEMU_ONLY"
 
 make_stub() {
     printf '#!/bin/sh\nexit 0\n' >"$1"
     chmod +x "$1"
 }
 
-for t in qemu-img virsh virt-install passt swtpm xorriso bsdtar sshpass qemu-system-x86_64; do
+for t in qemu-img virsh virt-install passt swtpm xorriso bsdtar sshpass qemu-system-x86_64 qemu-system-aarch64; do
     make_stub "${BIN_AMD64}/${t}"
 done
-for t in qemu-img virsh virt-install passt swtpm xorriso bsdtar sshpass qemu-system-aarch64; do
+for t in qemu-img virsh virt-install passt swtpm xorriso bsdtar sshpass qemu-system-aarch64 qemu-system-x86_64; do
     make_stub "${BIN_ARM64}/${t}"
 done
 for t in qemu-img virsh virt-install xorriso; do
     make_stub "${BIN_PARTIAL}/${t}"
 done
+# Images built before cross-architecture emulation only ship the native QEMU.
+for t in qemu-img virsh virt-install passt swtpm xorriso bsdtar sshpass; do
+    make_stub "${BIN_X86_QEMU_ONLY}/${t}"
+    make_stub "${BIN_AARCH64_QEMU_ONLY}/${t}"
+done
+make_stub "${BIN_X86_QEMU_ONLY}/qemu-system-x86_64"
+make_stub "${BIN_AARCH64_QEMU_ONLY}/qemu-system-aarch64"
 
 # --- --help and invalid usage ------------------------------------------------
 help_out="$(bash "$PREFLIGHT" --help 2>&1)"
@@ -117,6 +126,19 @@ assert_true "preflight denied /dev/kvm mentions ACL / kvm group" \
     grep -q 'setfacl' <<<"$denied_out"
 
 # --- Exit 4: missing VM tooling ----------------------------------------------
+native_only_out="$(
+    DEV_ALCHEMY_LIBVIRT_URI=qemu:///session \
+    KVM_PREFLIGHT_ARCH=x86_64 \
+    KVM_PREFLIGHT_DEVICE="$FAKE_KVM" \
+    KVM_PREFLIGHT_ACCESS_OVERRIDE=ok \
+    KVM_PREFLIGHT_PATH="$BIN_X86_QEMU_ONLY" \
+    bash "$PREFLIGHT" 2>&1
+)"
+native_only_rc=$?
+assert_eq "preflight without cross-arch QEMU (amd64) exits 4" "4" "$native_only_rc"
+assert_true "preflight without cross-arch QEMU lists only qemu-system-aarch64" \
+    grep -qE 'missing required VM tooling for amd64: qemu-system-aarch64$' <<<"$native_only_out"
+
 missing_arm_out="$(
     DEV_ALCHEMY_LIBVIRT_URI=qemu:///session \
     KVM_PREFLIGHT_ARCH=aarch64 \
@@ -143,7 +165,7 @@ missing_x86_out="$(
     KVM_PREFLIGHT_ARCH=x86_64 \
     KVM_PREFLIGHT_DEVICE="$FAKE_KVM" \
     KVM_PREFLIGHT_ACCESS_OVERRIDE=ok \
-    KVM_PREFLIGHT_PATH="$BIN_ARM64" \
+    KVM_PREFLIGHT_PATH="$BIN_AARCH64_QEMU_ONLY" \
     bash "$PREFLIGHT" 2>&1
 )"
 missing_x86_rc=$?

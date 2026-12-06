@@ -1,0 +1,64 @@
+SW_BENCH_ADAPTER expect accelerator=tcg
+SW_BENCH_ADAPTER command (cd /repo && DEV_ALCHEMY_PACKER_MACHINE_READABLE=1 PKR_VAR_perf_validate=true bash build/packer/linux/ubuntu/linux-ubuntu-qemu.sh --arch arm64 --ubuntu-type server --headless --build-output-dir /bench/run/packer-output --artifact-output-path /bench/run/qemu-ubuntu-server-packer-arm64.qcow2)
++ arch=arm64
++ headless=false
++ ubuntu_type=server
++ is_truthy 1
++ use_hardware_acceleration=false
+DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION is set; forcing software emulation.
+Creating QCOW2 disk image...
++ packer init build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl
++ packer_build_flags=()
++ is_truthy 1
++ packer_build_flags+=(-machine-readable)
++ packer build -machine-readable -var host_os=linux -var host_arch=amd64 -var use_hardware_acceleration=false -var cache_dir=/cache -var build_output_dir=/bench/run/packer-output -var qmp_socket_path=/tmp/sw-qmp.abc123/qmp.sock -var artifact_output_path=/bench/run/qemu-ubuntu-server-packer-arm64.qcow2 -var iso_url=/cache/linux/ubuntu.iso -var iso_checksum=sha256:00 -var ubuntu_type=server -var headless=true -var vnc_port=5901 -var arch=arm64 -var cpus=4 -var memory=4096 build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl
+1764930001,,ui,say,==> qemu.ubuntu: Retrieving ISO
+1764930001,,ui,say,==> qemu.ubuntu: Trying /cache/linux/ubuntu.iso
+1764930002,,ui,say,==> qemu.ubuntu: Creating CD disk...
+1764930003,,ui,say,==> qemu.ubuntu: Creating required virtual machine disks
+1764930005,,ui,say,==> qemu.ubuntu: Starting VM%!(PACKER_COMMA) booting from CD-ROM
+1764930005,,ui,say,==> qemu.ubuntu: Waiting 2s for boot...
+1764930007,,ui,say,==> qemu.ubuntu: Connecting to VM via VNC (vm-host:5947)
+1764930008,,ui,say,==> qemu.ubuntu: Typing the boot commands over VNC...
+1764930009,,ui,say,==> qemu.ubuntu: Using SSH communicator to connect: vm-host
+1764930009,,ui,say,==> qemu.ubuntu: Waiting for SSH to become available...
+1764932400,,ui,say,==> qemu.ubuntu: Connected to SSH!
+1764932400,,ui,say,==> qemu.ubuntu: Pausing 10s before the next provisioner...
+1764932410,,ui,say,==> qemu.ubuntu: Provisioning with shell script: /tmp/packer-shell111
+1764932410,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE cloudinit start
+1764932411,,ui,message,    qemu.ubuntu: Waiting for cloud-init to finish...
+1764932469,,ui,message,    qemu.ubuntu: \n    qemu.ubuntu: status: done
+1764932470,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE cloudinit end
+1764932480,,ui,say,==> qemu.ubuntu: Provisioning with shell script: /tmp/packer-shell222
+1764932480,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE apt_base start
+1764932481,,ui,message,    qemu.ubuntu: Updating package lists...
+1764932540,,ui,message,    qemu.ubuntu: Reading package lists...\n    qemu.ubuntu: Building dependency tree...
+1764932600,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE apt_base end
+1764932610,,ui,say,==> qemu.ubuntu: Provisioning with shell script: /tmp/packer-shell333
+1764932616,,ui,say,==> qemu.ubuntu: Provisioning with shell script: /tmp/packer-shell444
+1764932616,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE finalize start
+1764932617,,ui,message,    qemu.ubuntu: Server build - keeping default netplan renderer.
+1764932620,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE finalize end
+1764932621,,ui,say,==> qemu.ubuntu: Provisioning with shell script: build/packer/linux/ubuntu/cloud-init/qemu-server/validate.sh
+1764932622,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK kernel pass running 6.8.0-90-generic (generic); next boot vmlinuz-6.8.0-90-generic
+1764932623,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK systemd pass running
+1764932624,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK network pass global IPv4 address and default route present
+1764932625,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK dns pass archive.ubuntu.com resolves
+1764932626,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK guest_agent pass qemu-guest-agent active
+1764932627,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK apt_timers pass no runtime masks left
+1764932628,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK dpkg_io pass no force-unsafe-io override
+1764932629,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK man_db pass auto-update enabled
+1764932630,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK initramfs pass no compression override
+1764932632,,ui,say,==> qemu.ubuntu: Gracefully halting virtual machine...
+1764932651,,ui,say,==> qemu.ubuntu: Converting hard drive...
+1764932661,,ui,say,==> qemu.ubuntu: Running post-processor:  (type shell-local)
+1764932661,,ui,say,==> qemu.ubuntu (shell-local): Running local shell script: /tmp/packer-shell555
+1764932680,,ui,message,    qemu.ubuntu (shell-local): No export needed for arm64 architecture.
+1764932681,,ui,say,Build 'qemu.ubuntu' finished after 12 minutes 30 seconds.
+1764932681,,ui,say,\n==> Wait completed after 12 minutes 30 seconds
+1764932681,,ui,say,\n==> Builds finished. The artifacts of successful builds are:
+1764932681,qemu.ubuntu,artifact-count,1
+1764932681,qemu.ubuntu,artifact,0,builder-id,transcend.qemu
++ packer_rc=0
++ rm -rf /bench/run/packer-output
++ cleanup_qmp_socket_dir

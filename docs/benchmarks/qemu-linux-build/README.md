@@ -1,0 +1,228 @@
+# Study: QEMU Linux build
+
+**Question:** how long does each phase of the Ubuntu QEMU Packer build take
+on Linux hosts, and which performance switches shorten it without changing
+the image?
+
+- Adapter: `packer_qemu_ubuntu`
+  ([`scripts/bench/adapters/packer_qemu_ubuntu.py`](../../../scripts/bench/adapters/packer_qemu_ubuntu.py))
+- Build: [`linux-ubuntu-qemu.sh`](../../../build/packer/linux/ubuntu/linux-ubuntu-qemu.sh)
+  with [`linux-ubuntu-qemu.pkr.hcl`](../../../build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl)
+- Switches: the template's `perf_*` variables, described in
+  [QEMU performance switches](../../../build/packer/linux/ubuntu/README.md#qemu-performance-switches)
+
+## Method
+
+Each run is one complete `packer build` through the Linux wrapper, started
+from a clean output directory, with the ISO and Packer plugins already in
+the cache (downloads are not measured). The harness:
+
+- runs the wrapper with `--headless`, `--build-output-dir` and
+  `--artifact-output-path` inside the run directory under
+  `$SAILWRIGHT_BENCH_DIR`, so every run builds a fresh image that the
+  harness deletes after measuring it;
+- always sets `PKR_VAR_perf_validate=true` (guest validation checks) and
+  `DEV_ALCHEMY_PACKER_MACHINE_READABLE=1`, the wrapper's opt-in for
+  `packer build -machine-readable`, whose lines carry a Unix timestamp;
+- removes inherited `PKR_VAR_perf_*` and
+  `DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION` variables, so the shell
+  environment cannot change a variant;
+- captures the wrapper's stdout and stderr (including its `set -x` trace) as
+  the raw log and parses phases and checks from it;
+- stops the wrapper's process group after 8 hours
+  (`SAILWRIGHT_BENCH_PACKER_TIMEOUT_S` overrides it) and records exit code 124,
+  and also when the benchmark is interrupted (Ctrl-C), keeping the raw log;
+- removes inherited `PKR_VAR_perf_*` and
+  `DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION` variables, so the shell cannot
+  change a variant. The dry run prints the same removals (`env -u`) and
+  assignments, so a copied command runs the same variant;
+- makes the run directory absolute in the caller's working directory, so a
+  relative `SAILWRIGHT_BENCH_DIR` or `--bench-dir` works from any directory.
+  For amd64, the absolute path must omit dollar signs, backticks, double
+  quotes and backslashes because the Packer export script interprets them.
+  The adapter checks this during preview and before launching the wrapper.
+
+Variants run in a seeded, shuffled order so drift (thermal state, page
+cache, background load) does not line up with one variant.
+
+### Switches
+
+| Matrix switch | Passed as |
+|---------------|-----------|
+| `arch` (`amd64`, `arm64`; required) | `--arch` |
+| `ubuntu_type` (`server`, `desktop`; default `server`) | `--ubuntu-type` |
+| `accelerator` (`kvm`, `tcg`, `auto`; default `auto`) | `tcg`: `DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION=1`. `kvm` and `tcg` are also the expected accelerator: a run on another one is invalid |
+| `cpus`, `memory` (whole numbers) | `--cpus`, `--memory` |
+| `perf_<name>` (the template's variables; booleans as JSON `true`/`false`) | `PKR_VAR_perf_<name>` |
+
+`perf_validate` is not a switch; unknown switches and wrong value types are
+rejected before anything runs.
+
+### Host matrix
+
+| Host | Guest | Accelerator | Variants |
+|------|-------|-------------|----------|
+| Linux amd64 with `/dev/kvm` (host or devcontainer) | amd64 server, amd64 desktop | KVM | baseline, later ablations |
+| Linux amd64 | arm64 server | TCG (cross-architecture emulation) | baseline, later TCG ablations |
+
+Further hosts (Linux arm64 with KVM, other CPUs) are added as new rows; their
+results are compared only within their own group.
+
+## Phases
+
+The parser reads the machine-readable timestamps (whole seconds). Packer
+escapes commas as `%!(PACKER_COMMA)` and newlines as `\n`; the boundaries
+below use the decoded text. Each boundary is the first matching line unless
+noted; a phase without both boundaries is not reported.
+
+| Phase | Starts at | Ends at |
+|-------|-----------|---------|
+| `boot` | `Starting VM, booting from CD-ROM` | `Typing the boot commands over VNC...` |
+| `install` | `Typing the boot commands over VNC...` | `Connected to SSH!` |
+| `cloudinit` | first `SW_BENCH_PHASE cloudinit start` | last `SW_BENCH_PHASE cloudinit end` |
+| `apt_base` | first `SW_BENCH_PHASE apt_base start` | last `SW_BENCH_PHASE apt_base end` |
+| `apt_desktop` | first `SW_BENCH_PHASE apt_desktop start` | last `SW_BENCH_PHASE apt_desktop end` |
+| `finalize` | first `SW_BENCH_PHASE finalize start` | last `SW_BENCH_PHASE finalize end` |
+| `shutdown` | `Gracefully halting virtual machine...` | `Running post-processor:  (type shell-local)` |
+| `export` | `Running post-processor:  (type shell-local)` | `Build 'qemu.ubuntu' finished after ...` |
+| `total` | first machine-readable line | `Build 'qemu.ubuntu' finished after ...` |
+
+- A retried provisioner's phase spans from the first start to the last end.
+  The parser requires an end after the final start in log order. The
+  `phase_attempts` metric counts each start.
+- Servers emit an `apt_desktop` pair around the skip message (about 0 s);
+  `apt_desktop` is optional for servers and required for desktops. The
+  edition comes from the raw log (the wrapper's `-var ubuntu_type=` in its
+  `packer build` trace, else the adapter's `SW_BENCH_ADAPTER expect
+  ubuntu_type=` header), so `bench.py reparse` needs only the raw logs.
+- Phases that start and end in the same second (the server skip, the arm64
+  no-op export) are valid; a `total` that is not positive is not.
+- `shutdown` includes the builder's disk conversion; `export` is the copy (or
+  move/reflink) of the qcow2 image, and on arm64 only the post-processor's
+  no-op.
+- Time between phases (provisioner `pause_before`, the validation
+  provisioner) counts only in `total`. The phase graph shows the median of
+  each run's time outside the named phases as `other`.
+  [Reading the phase chart](../../../scripts/bench/README.md#plot)
+- `total` excludes the wrapper's preparation before `packer build`
+  (`packer init`, arm64 firmware, ISO checksum and seed ISO); the core's
+  `wall_time` metric covers the whole wrapper.
+
+The phase boundaries come from the template's markers and the messages of
+Packer 1.16.3 and the QEMU plugin v1.1.8, documented in
+[Benchmark output](../../../build/packer/linux/ubuntu/README.md#benchmark-output).
+The parser is tested against fixture logs built from that format, not
+against recorded builds: the first measurement run verifies it against a
+real log (and fixes the parser and fixtures if a boundary differs, then
+heals the stored results with `bench.py reparse`).
+
+## Validity
+
+A run is valid only when every check passes:
+
+| Check | Fails when |
+|-------|------------|
+| `exit_code` | the wrapper exits non-zero (124: timeout) |
+| `packer.build` | Packer prints `Build '...' errored after`, reports a non-zero `error-count`, or never prints `finished after`. Other `ui,error` lines are guest stderr (for example apt warnings) and only counted (`ui_error_lines`) |
+| `phases.complete` | a required phase is missing (`apt_desktop` for desktops), or `total` is not positive |
+| `guest.<name>` | the validation provisioner prints `SW_BENCH_CHECK <name> fail <detail>` (kernel, systemd, network, dns, guest_agent, gdm3, renderer, apt_timers, dpkg_io, man_db, initramfs) |
+| `guest.validate` | the log holds no `SW_BENCH_CHECK` line at all |
+| `accelerator` | the variant asks for `kvm` or `tcg` and the wrapper chose the other one (for example a KVM fallback) or the log shows no decision (for example a failure before `packer build`), read from its `set -x` trace of `packer build` |
+| `artifact.exists` | no qcow2 image at the artifact path after the build |
+| `log.machine_readable` | the log holds no machine-readable line |
+
+The result line also records the accelerator the wrapper chose (`unknown`
+when the log shows no decision; the requested one stays in the variant's
+switches), the allocated qcow2 size (`st_blocks * 512`, like `du`, not the
+apparent size), and the versions of QEMU, `qemu-img`, Packer and the Packer
+QEMU plugin. The plugin version is the one Packer selects for the template
+(`packer plugins required`, first listed binary); it is missing when the
+plugin cache holds no matching plugin yet, so run `packer init` once first
+(see below).
+
+## Running in the devcontainer
+
+Prerequisites, checked once before a measurement:
+
+- `/dev/kvm` is available and writable in the container for the KVM rows;
+- Packer, QEMU and `xorriso` are installed (see
+  [Host dependencies](../../installation.md#host-dependencies));
+- the Ubuntu ISOs are in the cache. The wrapper downloads the arm64 ISO, but
+  expects the amd64 ISO at
+  `$DEV_ALCHEMY_CACHE_DIR/linux/ubuntu-<version>-live-server-amd64.iso`;
+  a regular `sailwright build ubuntu --type server --arch amd64` puts it
+  there;
+- nothing else builds in this checkout: the arm64 seed ISO is regenerated in
+  the checkout for every build, and concurrent builds of the same target are
+  unsupported;
+- the Packer plugin cache holds the QEMU plugin, so the session records its
+  version:
+  `packer init build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl`.
+
+The devcontainer sets `SAILWRIGHT_BENCH_DIR` to the dedicated benchmark
+volume. It keeps benchmark disk I/O off the container's overlay filesystem.
+Check the commands first with the configured output root.
+[Shared caches and benchmark data](../../../.devcontainer/README.md#shared-caches-and-benchmark-data)
+
+```bash
+python3 -m scripts.bench.bench run \
+  --matrix docs/benchmarks/qemu-linux-build/matrix-baseline.json --reps 1 --dry-run
+```
+
+### Baseline run
+
+[`matrix-baseline.json`](matrix-baseline.json) builds amd64 server and
+desktop with KVM and arm64 server with TCG, every `perf_*` switch at its
+default, once each (n = 1):
+
+```bash
+python3 -m scripts.bench.bench run \
+  --matrix docs/benchmarks/qemu-linux-build/matrix-baseline.json --reps 1
+```
+
+Exit code 0 means every run is valid, 1 that at least one is invalid (the
+output lists them), 2 a usage or harness error.
+
+### Checkout-local runs
+
+For checkout-local runs, pass `--bench-dir .bench` before `run` or set
+`SAILWRIGHT_BENCH_DIR=.bench`. The checkout's `.bench` directory is ignored
+by git. Use the devcontainer volume for results collected with the baseline
+method above.
+
+### Publishing and regenerating the graphs
+
+Copy only the sanitized `results.jsonl` of a session into
+`results/<session id>/` here, then create the plotting environment once
+(matplotlib only in this virtual environment, never globally) and render:
+
+```bash
+python3 -m venv .venv-bench
+.venv-bench/bin/pip install matplotlib==3.11.2
+# Replace the example with the directory of the session you copied.
+session_dir="docs/benchmarks/qemu-linux-build/results/20261205T000000Z-baseline"
+.venv-bench/bin/python -m scripts.bench.bench plot --session "$session_dir"
+```
+
+This writes `summary.md` and the SVG graphs next to `results.jsonl`.
+Regenerating with the same matplotlib version gives byte-identical files.
+`--summary-only` writes `summary.md` without matplotlib.
+
+## n = 1 policy
+
+The baseline runs each variant once. A single build takes from tens of
+minutes (KVM) to hours (TCG), and its purpose is to show where the time goes,
+not to rank small differences. `summary.md` flags n = 1 results as single
+measurements and graphs omit spread whiskers. Ablations that claim a speedup
+repeat the baseline and the variant (n ≥ 3, same session, shuffled order)
+and report median, min and max.
+
+## Results
+
+No measurements yet.
+
+| Host | Group | Variant | n | Total (s) | Report |
+|------|-------|---------|---|-----------|--------|
+| – | amd64 server, KVM | `baseline-amd64-kvm-server` | – | – | – |
+| – | arm64 server, TCG | `baseline-arm64-tcg-server` | – | – | – |
+| – | amd64 desktop, KVM | `baseline-amd64-kvm-desktop` | – | – | – |

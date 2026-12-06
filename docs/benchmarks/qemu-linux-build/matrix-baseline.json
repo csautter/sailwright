@@ -1,0 +1,22 @@
+{
+  "adapter": "packer_qemu_ubuntu",
+  "study": "qemu-linux-build",
+  "description": "Baseline: every perf switch at its default. Run with --reps 1 (n = 1).",
+  "variants": [
+    {
+      "name": "baseline-amd64-kvm-server",
+      "description": "amd64 guest on an amd64 host with KVM, Ubuntu Server",
+      "switches": {"arch": "amd64", "ubuntu_type": "server", "accelerator": "kvm"}
+    },
+    {
+      "name": "baseline-arm64-tcg-server",
+      "description": "arm64 guest under TCG emulation, Ubuntu Server",
+      "switches": {"arch": "arm64", "ubuntu_type": "server", "accelerator": "tcg"}
+    },
+    {
+      "name": "baseline-amd64-kvm-desktop",
+      "description": "amd64 guest on an amd64 host with KVM, Ubuntu Desktop",
+      "switches": {"arch": "amd64", "ubuntu_type": "desktop", "accelerator": "kvm"}
+    }
+  ]
+}

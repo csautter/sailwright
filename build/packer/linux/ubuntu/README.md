@@ -180,13 +180,144 @@ The Linux wrapper also uses the shared QEMU template,
 [linux-ubuntu-qemu.pkr.hcl](linux-ubuntu-qemu.pkr.hcl), after probing whether
 KVM acceleration is usable on the host.
 
-QEMU autoinstall uses the attached `cidata` seed plus the Packer boot command's
-`autoinstall ds=nocloud` kernel argument. The QEMU cloud-init seed intentionally
-leaves networking to Subiquity's default DHCP handling for `eth*`/`en*`
-interfaces. During ARM64 software emulation the installer can take longer than
-systemd's default D-Bus method timeout while applying netplan, so the QEMU seed
-extends the live installer's `busctl` timeout before Subiquity applies network
-configuration.
+### QEMU performance switches
+
+The shared QEMU template has `perf_*` Packer variables for VM performance
+experiments. Set them as `PKR_VAR_<name>` in the environment of
+`sailwright build` or the wrapper scripts; neither sets nor clears them. Every
+default reproduces the QEMU argv captured in
+[pkg/build/testdata/qemu-argv](../../../../pkg/build/testdata/qemu-argv/README.md),
+and the `pkg/build` tests check that byte for byte.
+
+| Variable | Values (default first) | Effect |
+|----------|------------------------|--------|
+| `perf_amd64_disk_interface` | `ide`, `virtio-scsi`, `virtio` | amd64 disk interface. `virtio-scsi` also adds the `virtio-scsi-pci` controller and `scsi-hd` device. |
+| `perf_disk_cache` | empty, `writeback`, `writethrough`, `none`, `unsafe`, `directsync` | Disk `cache=`. Empty: plugin default `writeback` on amd64, no `cache=` on arm64. |
+| `perf_disk_discard` | empty, `unmap`, `ignore` | Disk `discard=`. Empty: `ignore` on amd64, `unmap` on arm64. |
+| `perf_disk_detect_zeroes` | empty, `off`, `on`, `unmap` | Disk `detect-zeroes=`. Empty: `off` on amd64; on arm64 `unmap` while the effective discard is `unmap`, `on` otherwise. `unmap` needs `perf_disk_discard=unmap` on amd64 and `perf_disk_discard` empty or `unmap` on arm64. |
+| `perf_disk_aio` | empty, `threads`, `native`, `io_uring` | arm64 disk `aio=`; the QEMU plugin has no aio setting, so amd64 ignores it. `native` and `io_uring` are Linux-only (`threads` or empty on macOS); `native` needs `perf_disk_cache=none` or `directsync`; `io_uring` needs host kernel support. |
+| `perf_amd64_net_device` | `e1000`, `virtio-net`, `virtio-net-pci` | amd64 network device. |
+| `perf_amd64_tcg_cpu_model` | `Skylake-Client`, any QEMU CPU model | amd64 CPU model under TCG; KVM keeps `host`. |
+| `perf_arm64_tcg_cpu_model` | `max,sve=off,sme=off,pauth-impdef=on`, any QEMU CPU model | arm64 CPU model under TCG; KVM and HVF keep `host`. |
+| `perf_tcg_thread` | `multi`, `single` | TCG `thread=` on both architectures; no effect under KVM or HVF. |
+| `perf_tcg_tb_size` | `0`, a size in MiB | TCG `tb-size=`. `0` keeps 1024 (512 for arm64 on macOS CI). |
+| `perf_tcg_cpus` | `0`, a vCPU count | vCPUs (`-smp`) under TCG. `0` uses `cpus`; KVM and HVF always use `cpus`. |
+| `perf_arm64_machine_options` | empty, `,option=value...` | Appended to the arm64 `-machine` value, including a `PKR_VAR_arm64_machine` override, e.g. `,gic-version=3`. |
+| `perf_arm64_efi_code` | empty, a file path | arm64 UEFI code firmware. Empty: AAVMF `AAVMF_CODE.no-secboot.fd` in the cache. Commas in the path are escaped for the `-drive` argument. |
+| `perf_arm64_efi_vars` | empty, a file path | arm64 UEFI vars template that Packer copies to the output directory. Empty: AAVMF `AAVMF_VARS.fd` in the cache. |
+| `perf_export_method` | `cp`, `mv`, `reflink` | How the amd64 post-processor puts the disk into the cache. `mv` moves it out of the Packer output directory, which the wrappers delete afterwards. `reflink` runs `cp --reflink=auto`: a copy-on-write clone on file systems that support it (btrfs, XFS), a full copy otherwise; it needs GNU `cp`, so not on macOS. |
+
+```bash
+PKR_VAR_perf_tcg_thread=single PKR_VAR_perf_tcg_cpus=2 sailwright build ubuntu --type server --arch arm64
+```
+
+Invalid values fail at `packer build` through the variables' validation
+blocks. Disk switch combinations that QEMU rejects or silently degrades fail
+there too, with a message naming the required setting (Packer reports it as
+`no file exists at Incompatible disk switches: ...`). The template's QEMU plugin
+attributes go through `local.qemu_source`, the communicator through
+`local.qemu_argv_templating` and the export commands through
+`local.qcow2_export_commands`, so the tests evaluate exactly what the plugin
+receives. A test parses the template with the HCL parser and holds it to that
+shape with an allow-list, so comments and formatting cannot hide a change: one
+top-level `source "qemu" "ubuntu"` block, no other `source` block at any depth
+(also none inside `build`), `sources = ["source.qemu.ubuntu"]` as the only
+build binding, and only allow-listed source attributes, each argv attribute
+reading its `local.qemu_source` value. A new source attribute fails it until it
+is added to the allow-list and, if it reaches the QEMU argv, to the offline
+contract.
+
+### QEMU autoinstall and provisioning
+
+The QEMU template renders one [user-data template](cloud-init/qemu-server/user-data.pkrtpl)
+for both Ubuntu variants and architectures. On amd64 the QEMU plugin writes the
+rendered user-data and the variant's meta-data to its `cidata` CD via
+`cd_content`. On arm64 both wrappers render the same Packer local with
+`packer console` and build the seed ISO with `xorriso`. The explicit arm64
+`-drive` arguments replace the plugin's drive list, so the wrappers retain the
+existing virtio-blk seed attachment and seed ISO path. The arm64 seed ISO is
+regenerated before every build. Concurrent builds of the same target are
+unsupported because they share the output directory.
+
+The seed is read via the boot command's `autoinstall ds=nocloud` argument.
+It configures DHCP for Ethernet interfaces matching `e*` and extends the live
+installer's `busctl` timeout before Subiquity applies netplan under slow arm64
+emulation. The default renders the original seed bytes.
+
+Pass these booleans as `PKR_VAR_<name>=true`. They all default to `false`.
+Both image variants use the Ubuntu Server installer.
+
+| Option | Variable | Effect |
+|--------|----------|--------|
+| B1 | `perf_minimal_source` | Selects `ubuntu-server-minimal` as the installer source. |
+| B2a | `perf_autoinstall_virtual_kernel` | Selects `linux-virtual` during autoinstall. |
+| B2b | `perf_keep_installer_kernel` | Omits `linux-virtual` and `linux-tools-virtual` from the provisioner's package list. This can be combined with B2a. |
+| B3 | `perf_skip_optional_software` | Disables installer drivers, codecs and OEM package installation. |
+| B4 | `perf_disable_dhcp6` | Sets `dhcp6: false` in the seed's netplan configuration. |
+| B5 | `perf_mask_apt_timers` | Applies runtime masks to both apt-daily timers and their services, and to `unattended-upgrades.service`. Lets any apt-daily process already running finish. |
+| B6 | `perf_unsafe_dpkg_io` | Sets dpkg's `force-unsafe-io` and disables `man-db/auto-update` and its trigger marker. |
+| B7 | `perf_batch_apt` | Uses a single `apt-get install` for base and any desktop packages, with `--no-install-recommends`. Both update and install use `Acquire::Languages=none`. A combined desktop install runs in the desktop phase. |
+| B8 | `perf_initramfs_lz4` | Sets `COMPRESS=lz4` while provisioning and includes the `lz4` compressor in the package install. |
+
+When B5, B6 or B8 is enabled, the finalization provisioner removes the masks
+and configuration overrides used by the build, restores the Ubuntu default
+`man-db/auto-update=true` and the trigger marker if applicable, and runs
+`fstrim -av`. Apt timers resume on the next boot. Initramfs archives generated
+during provisioning keep their compression, and future updates use the
+guest's usual compression configuration.
+
+#### Benchmark output
+
+Guest provisioners emit `SW_BENCH_PHASE <name> start` and
+`SW_BENCH_PHASE <name> end` for `cloudinit`, `apt_base`, `apt_desktop` and
+`finalize`. An attempt that fails can emit a start without an end. A retry
+emits a new start. Servers emit a pair around the desktop skip.
+
+Use the timestamps of the following `packer build -machine-readable`
+`ui,say` messages for the surrounding phases. The boundaries below use
+decoded text. Packer escapes literal commas as `%!(PACKER_COMMA)`.
+
+| Phase | Start | End |
+|-------|-------|-----|
+| `boot` | `Starting VM, booting from CD-ROM` | `Typing the boot commands over VNC...` |
+| `install` | `Typing the boot commands over VNC...` | `Connected to SSH!` |
+| `shutdown` | `Gracefully halting virtual machine...` | `Running post-processor:  (type shell-local)` |
+| `export` | `Running post-processor:  (type shell-local)` | `Build 'qemu.ubuntu' finished after …` |
+
+Packer 1.16.3 prints two spaces after `post-processor:` for the unnamed HCL
+post-processor. The shutdown interval includes builder disk conversion when Packer emits
+`Converting hard drive...`. The arm64 export still runs the post-processor,
+which reports that no copy is needed. The messages come from
+[QEMU v1.1.8](https://github.com/hashicorp/packer-plugin-qemu/tree/v1.1.8/builder/qemu),
+its [SSH communicator](https://github.com/hashicorp/packer-plugin-sdk/blob/v0.6.13/communicator/step_connect_ssh.go),
+and [Packer core v1.16.3](https://github.com/hashicorp/packer/tree/v1.16.3).
+
+Set `perf_validate=true` to run the last guest provisioner. It emits
+`SW_BENCH_CHECK <name> pass|fail <detail>` once per applicable check. The
+detail is the remainder of the line and can include spaces. Set
+`perf_validate_strict=true` to fail the build after all enabled checks have
+reported. With the default strict setting, check failures are recorded in
+the output and Packer can finish the build.
+
+- `kernel` checks the running kernel flavour and the installed image and
+  initramfs for stock GRUB's first boot entry. Ubuntu's virtual kernel uses
+  a `-generic` release. The selected boot image must match
+  `linux-image-virtual` when provisioning or autoinstall selects
+  `linux-virtual`. B2b additionally requires the running and next-boot
+  kernels to match.
+- `systemd` requires `running`. A `degraded` system fails and lists any failed
+  units in the detail.
+- `network` checks for a global IPv4 address and default route. `dns` checks
+  IPv4 name resolution for the guest's first configured HTTP(S) apt mirror.
+- `guest_agent` checks that the agent is enabled or has Ubuntu's static unit
+  and matching udev activation rule. It must be active when the guest-agent
+  virtio port is present. In the installer VM, an agent configured for
+  activation may be inactive while waiting for the port.
+- On desktop images, `gdm3` checks that systemd loads GDM as the display manager and
+  `renderer` checks that the effective netplan renderer is NetworkManager.
+- `apt_timers`, `dpkg_io`, `man_db` and `initramfs` check for leftover
+  build masks, the dpkg override, disabled man-db updates and the initramfs
+  compression override.
 
 The Linux `create`/`start`/`stop`/`destroy` flow uses libvirt so the VM appears
 in `virt-manager`.

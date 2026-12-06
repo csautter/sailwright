@@ -309,6 +309,8 @@ next level of detail:
   agents in a devcontainer drive Sailwright on the host through an MCP gateway
   with host-side approval
 - [Host Test Protocol](./docs/host-test-protocol.md) for preparing and starting a requested host test
+- [Benchmark Harness](./scripts/bench/README.md) for repeatable, adapter-based benchmark studies (`make test-bench`)
+- [Benchmarks](./docs/benchmarks/README.md) for the benchmark studies, their method and results
 - [Demo Recordings](./docs/demo-recordings.md) for how the quick-start
   recordings and website terminal demo are produced
 - [Managed Application Data](./docs/managed-application-data.md) for cache,
