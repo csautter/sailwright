@@ -165,6 +165,12 @@ variable "perf_disk_detect_zeroes" {
   }
 }
 
+variable "perf_fstrim" {
+  type        = bool
+  default     = false
+  description = "Run fstrim in the guest after provisioning. Requires discard=unmap on the artifact disk."
+}
+
 variable "perf_disk_aio" {
   type        = string
   default     = ""
@@ -394,6 +400,7 @@ locals {
   # these messages instead of reaching QEMU.
   disk_option_errors = compact([
     local.disk_detect_zeroes == "unmap" && local.disk_discard != "unmap" ? "perf_disk_detect_zeroes=unmap needs perf_disk_discard=unmap (effective discard on ${var.arch} is ${local.disk_discard})" : "",
+    var.perf_fstrim && local.disk_discard != "unmap" ? "perf_fstrim=true needs perf_disk_discard=unmap (effective discard on ${var.arch} is ${local.disk_discard})" : "",
     var.arch == "arm64" && var.perf_disk_aio == "native" && !contains(["none", "directsync"], var.perf_disk_cache) ? "perf_disk_aio=native needs perf_disk_cache=none or perf_disk_cache=directsync" : "",
     var.arch == "arm64" && contains(["native", "io_uring"], var.perf_disk_aio) && !local.host_is_linux ? "perf_disk_aio=${var.perf_disk_aio} is Linux-only; use threads or leave it empty on ${var.host_os}" : "",
   ])
@@ -618,7 +625,7 @@ locals {
     "if [ -d /var/lib/man-db ]; then sudo -A touch /var/lib/man-db/auto-update; fi",
     ] : [], var.perf_initramfs_lz4 ? [
     "sudo -A rm -f ${local.initramfs_config}",
-  ] : [], local.restore_build ? ["sudo -A fstrim -av"] : [], ["echo 'SW_BENCH_PHASE finalize end'"])
+  ] : [], local.restore_build && !var.perf_fstrim ? ["sudo -A fstrim -av"] : [], ["echo 'SW_BENCH_PHASE finalize end'"])
 }
 
 source "qemu" "ubuntu" {
@@ -712,6 +719,12 @@ build {
       "SW_DPKG_IO_CONFIG=${local.dpkg_io_config}",
       "SW_INITRAMFS_CONFIG=${local.initramfs_config}",
     ]
+  }
+
+  provisioner "shell" {
+    except           = var.perf_fstrim ? [] : ["qemu.ubuntu"]
+    environment_vars = ["SUDO_ASKPASS=/tmp/askpass.sh"]
+    inline           = ["sudo -A fstrim -av"]
   }
 
   post-processor "shell-local" {

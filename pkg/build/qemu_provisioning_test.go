@@ -119,11 +119,11 @@ func TestUbuntuQemuProvisioningSwitches(t *testing.T) {
 	}
 }
 
-func TestUbuntuQemuBindsProvisionersInPhaseOrder(t *testing.T) {
-	t.Parallel()
+func ubuntuQemuProvisioners(t *testing.T, path string) (string, []*hclsyntax.Block) {
+	t.Helper()
 
-	template := readRepoFile(t, ubuntuQemuTemplatePath)
-	file, diags := hclsyntax.ParseConfig([]byte(template), ubuntuQemuTemplatePath, hcl.InitialPos)
+	template := readRepoFile(t, path)
+	file, diags := hclsyntax.ParseConfig([]byte(template), path, hcl.InitialPos)
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}
@@ -137,9 +137,27 @@ func TestUbuntuQemuBindsProvisionersInPhaseOrder(t *testing.T) {
 			}
 		}
 	}
+	return template, provisioners
+}
+
+func qemuProvisionerExpression(t *testing.T, template string, provisioner *hclsyntax.Block, name string) string {
+	t.Helper()
+
+	attr := provisioner.Body.Attributes[name]
+	if attr == nil {
+		t.Fatalf("provisioner at %s has no %s", provisioner.Range(), name)
+	}
+	source := attr.Expr.Range()
+	return template[source.Start.Byte:source.End.Byte]
+}
+
+func TestUbuntuQemuBindsProvisionersInPhaseOrder(t *testing.T) {
+	t.Parallel()
+
+	template, provisioners := ubuntuQemuProvisioners(t, ubuntuQemuTemplatePath)
 	phases := []string{"cloudinit_commands", "apt_base_commands", "apt_desktop_commands", "finalize_commands"}
-	if len(provisioners) != len(phases)+1 {
-		t.Fatalf("expected four phase provisioners and one validity provisioner, got %d", len(provisioners))
+	if len(provisioners) != len(phases)+2 {
+		t.Fatalf("expected four phase provisioners, validation and optional trim, got %d", len(provisioners))
 	}
 	for i, local := range phases {
 		attr := provisioners[i].Body.Attributes["inline"]
@@ -147,17 +165,12 @@ func TestUbuntuQemuBindsProvisionersInPhaseOrder(t *testing.T) {
 			t.Errorf("provisioner %d does not run local.%s", i, local)
 		}
 	}
-	last := provisioners[len(phases)].Body.Attributes
+	validate := provisioners[len(phases)]
 	expression := func(name string) string {
-		attr := last[name]
-		if attr == nil {
-			t.Fatalf("final provisioner has no %s", name)
-		}
-		source := attr.Expr.Range()
-		return template[source.Start.Byte:source.End.Byte]
+		return qemuProvisionerExpression(t, template, validate, name)
 	}
 	if !strings.HasSuffix(expression("script"), "/cloud-init/qemu-server/validate.sh\"") {
-		t.Fatal("final provisioner does not run guest validation")
+		t.Fatal("expected guest validation after finalization")
 	}
 	config := fmt.Sprintf("{except = %s, env = %s}", expression("except"), expression("environment_vars"))
 	config = strings.Join(strings.Fields(config), " ")
@@ -172,6 +185,103 @@ func TestUbuntuQemuBindsProvisionersInPhaseOrder(t *testing.T) {
 		if !slices.Contains(result["env"].([]any), any("SW_VALIDATE_STRICT="+enabled)) {
 			t.Errorf("perf_validate_strict=%s did not reach guest validation", enabled)
 		}
+	}
+}
+
+func TestUbuntuQemuPerfFstrim(t *testing.T) {
+	t.Parallel()
+
+	cases := loadQemuArgvCases(t)
+	const trim = "sudo -A fstrim -av"
+	for _, source := range []struct {
+		name, path, disk, finalize string
+		eval                       func(*testing.T, string, map[string]string, string) (string, error)
+	}{
+		{"installer", ubuntuQemuTemplatePath, "local.qemu_source.disk_detect_zeroes", "local.finalize_commands",
+			func(t *testing.T, arch string, vars map[string]string, expression string) (string, error) {
+				return evalUbuntuQemuExpression(t, cases, cases.find(t, "linux-"+arch+"-kvm-server"), vars, nil, expression)
+			}},
+		{"cloudimg", ubuntuCloudImageTemplatePath, "local.qemu_args[var.arch]", "local.finalize_environment",
+			func(t *testing.T, arch string, vars map[string]string, expression string) (string, error) {
+				return evalCloudImageTemplate(t, cloudImageTemplateVars("linux", arch, arch, vars), expression)
+			}},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			t.Parallel()
+			template, provisioners := ubuntuQemuProvisioners(t, source.path)
+			if len(provisioners) < 2 {
+				t.Fatal("expected validation and a final provisioner")
+			}
+			validate, last := provisioners[len(provisioners)-2], provisioners[len(provisioners)-1]
+			script := qemuProvisionerExpression(t, template, validate, "script")
+			if !strings.HasSuffix(script, "/cloud-init/qemu-server/validate.sh\"") || !slices.Equal(last.Labels, []string{"shell"}) {
+				t.Fatal("expected a final shell provisioner after guest validation and before builder shutdown")
+			}
+			attr := func(name string) string { return qemuProvisionerExpression(t, template, last, name) }
+			expression := fmt.Sprintf("jsonencode({except = %s, inline = %s, env = %s, finalize = %s, disk = %s})",
+				attr("except"), attr("inline"), attr("environment_vars"), source.finalize, source.disk)
+
+			for _, arch := range []string{"amd64", "arm64"} {
+				for _, tc := range []struct {
+					name, discard    string
+					enabled, restore bool
+				}{
+					{name: "default"},
+					{name: "restore", restore: true},
+					{name: "trim", enabled: true, discard: "unmap"},
+					{name: "trim_and_restore", enabled: true, restore: true, discard: "unmap"},
+					{name: "trim_with_default_discard", enabled: true},
+					{name: "trim_with_ignore", enabled: true, discard: "ignore"},
+				} {
+					t.Run(arch+"/"+tc.name, func(t *testing.T) {
+						t.Parallel()
+						vars := map[string]string{"perf_validate": "true", "perf_disk_discard": tc.discard}
+						if tc.enabled {
+							vars["perf_fstrim"] = "true"
+						}
+						if tc.restore {
+							vars["perf_mask_apt_timers"] = "true"
+						}
+						raw, err := source.eval(t, arch, vars, expression)
+						defaultIgnore := tc.discard == "" && source.name == "installer" && arch == "amd64"
+						if tc.enabled && (tc.discard == "ignore" || defaultIgnore) {
+							if err == nil {
+								t.Fatal("trim should require effective discard=unmap")
+							}
+							raw, err := source.eval(t, arch, vars, "jsonencode(local.disk_option_errors)")
+							want := fmt.Sprintf(`["perf_fstrim=true needs perf_disk_discard=unmap (effective discard on %s is ignore)"]`, arch)
+							if err != nil || strings.TrimSpace(raw) != want {
+								t.Errorf("disk option errors = %q, %v, want %s", raw, err, want)
+							}
+							return
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+						got := decodeQemuInputs(t, raw)
+						var wantExcept []any
+						if !tc.enabled {
+							wantExcept = []any{"qemu.ubuntu"}
+						}
+						if !slices.Equal(got["except"].([]any), wantExcept) ||
+							!slices.Equal(got["inline"].([]any), []any{trim}) ||
+							!slices.Equal(got["env"].([]any), []any{"SUDO_ASKPASS=/tmp/askpass.sh"}) {
+							t.Fatalf("unexpected final provisioner (except %v, inline %v, environment %v)", got["except"], got["inline"], got["env"])
+						}
+
+						finalize := got["finalize"].([]any)
+						wantLegacyTrim := tc.restore && !tc.enabled
+						if source.name == "installer" {
+							if slices.Contains(finalize, any(trim)) != wantLegacyTrim {
+								t.Errorf("unexpected legacy trim in %v", finalize)
+							}
+						} else if !slices.Contains(finalize, any(fmt.Sprintf("SW_RESTORE_BUILD=%t", wantLegacyTrim))) {
+							t.Errorf("unexpected legacy trim setting in %v", finalize)
+						}
+					})
+				}
+			}
+		})
 	}
 }
 

@@ -195,6 +195,7 @@ and the `pkg/build` tests check that byte for byte.
 | `perf_disk_cache` | empty, `writeback`, `writethrough`, `none`, `unsafe`, `directsync` | Disk `cache=`. Empty: plugin default `writeback` on amd64, no `cache=` on arm64. |
 | `perf_disk_discard` | empty, `unmap`, `ignore` | Disk `discard=`. Empty: `ignore` on amd64, `unmap` on arm64. |
 | `perf_disk_detect_zeroes` | empty, `off`, `on`, `unmap` | Disk `detect-zeroes=`. Empty: `off` on amd64; on arm64 `unmap` while the effective discard is `unmap`, `on` otherwise. `unmap` needs `perf_disk_discard=unmap` on amd64 and `perf_disk_discard` empty or `unmap` on arm64. |
+| `perf_fstrim` | `false`, `true` | Runs `fstrim -av` after provisioning and any guest validation, before shutdown. Both installer and cloud-image builds require effective `discard=unmap`. Set `perf_disk_discard=unmap` explicitly for amd64 installer builds. The arm64 installer and both cloud-image architectures default to `unmap`. |
 | `perf_disk_aio` | empty, `threads`, `native`, `io_uring` | arm64 disk `aio=`; the QEMU plugin has no aio setting, so amd64 ignores it. `native` and `io_uring` are Linux-only (`threads` or empty on macOS); `native` needs `perf_disk_cache=none` or `directsync`; `io_uring` needs host kernel support. |
 | `perf_amd64_net_device` | `e1000`, `virtio-net`, `virtio-net-pci` | amd64 network device. |
 | `perf_amd64_tcg_cpu_model` | `Skylake-Client`, any QEMU CPU model | amd64 CPU model under TCG; KVM keeps `host`. |
@@ -263,9 +264,10 @@ Both image variants use the Ubuntu Server installer.
 When B5, B6 or B8 is enabled, the finalization provisioner removes the masks
 and configuration overrides used by the build, restores the Ubuntu default
 `man-db/auto-update=true` and the trigger marker if applicable, and runs
-`fstrim -av`. Apt timers resume on the next boot. Initramfs archives generated
-during provisioning keep their compression, and future updates use the
-guest's usual compression configuration.
+`fstrim -av`. With `perf_fstrim=true`, the final provisioner runs that trim
+after any guest validation. Apt timers resume on the next boot. Initramfs
+archives generated during provisioning keep their compression, and future
+updates use the guest's usual compression configuration.
 
 For a proxy reachable through the QEMU user network, set
 `PKR_VAR_perf_apt_proxy=http://10.0.2.2:3142` when invoking the QEMU wrapper.

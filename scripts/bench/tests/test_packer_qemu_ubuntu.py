@@ -305,6 +305,32 @@ class TranslateTest(unittest.TestCase):
         self.assertEqual(dict(inv.env), {})
         self.assertEqual(dict(self.adapter.translate({"arch": "amd64", "accelerator": "kvm"}).env), {})
 
+    def test_fstrim_is_passed_and_recorded_as_a_boolean(self) -> None:
+        matrix = parse_matrix([
+            {"name": str(enabled).lower(), "switches": {
+                "arch": "amd64", "perf_fstrim": enabled, "perf_disk_discard": "unmap",
+            }}
+            for enabled in (False, True)
+        ])
+
+        def fake_build(adapter: pq.PackerQemuUbuntu, ctx: RunContext) -> int:
+            env = adapter.run_env(ctx, {})
+            self.assertEqual(env["PKR_VAR_perf_fstrim"], str(ctx.switches["perf_fstrim"]).lower())
+            adapter.artifact_path(ctx).write_bytes(b"image")
+            ctx.log_path.write_text(fixture("amd64-kvm-server.txt"))
+            return 0
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(pq.PackerQemuUbuntu, "_run_build", fake_build),
+            mock.patch.object(pq.PackerQemuUbuntu, "tool_versions", return_value={}),
+        ):
+            summary = core.Runner(pq.PackerQemuUbuntu, Path(tmp)).run(matrix, reps=1, seed=1)
+            self.assertEqual((summary.total, summary.invalid), (2, 0))
+            records = {row["variant"]["name"]: row for row in load_results(summary.results_path)}
+            self.assertIs(records["true"]["variant"]["switches"]["perf_fstrim"], True)
+            self.assertIs(records["false"]["variant"]["switches"]["perf_fstrim"], False)
+
     def test_invalid_switches(self) -> None:
         for switches in (
             {},
@@ -314,6 +340,7 @@ class TranslateTest(unittest.TestCase):
             {"arch": "amd64", "cpus": 0},
             {"arch": "amd64", "memory": "4096"},
             {"arch": "amd64", "perf_batch_apt": "yes"},
+            {"arch": "amd64", "perf_fstrim": "true"},
             {"arch": "amd64", "perf_tcg_cpus": -1},
             {"arch": "amd64", "perf_tcg_cpus": True},
             {"arch": "amd64", "perf_disk_cache": 1},
