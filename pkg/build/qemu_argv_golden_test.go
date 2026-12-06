@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -74,6 +75,12 @@ const requirePackerEnv = "SAILWRIGHT_REQUIRE_PACKER"
 func requirePacker(t *testing.T) string {
 	t.Helper()
 
+	// The fixtures were captured and verified with Unix paths only, and Windows
+	// runner images ship their own packer, whose console does not return on
+	// Windows here. Skip there even when packer is on PATH.
+	if runtime.GOOS == "windows" {
+		t.Skip("the golden QEMU argv tests run on Linux and macOS only")
+	}
 	packer, err := exec.LookPath("packer")
 	if err != nil {
 		if os.Getenv(requirePackerEnv) == "1" {
