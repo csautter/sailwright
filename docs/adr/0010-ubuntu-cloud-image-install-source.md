@@ -53,14 +53,30 @@ See `cmd/cmd/build.go`, `pkg/build/generic_build.go` and
   `SHA256SUMS` agree with the corresponding released Simple Streams
   records. Require a matching checked-in SHA-256 before opening either
   download as a disk. A missing or mismatched pin fails the build. Pinning
-  fixes the source disk bytes. The live apt step can still change the
-  resulting package versions, as it can today in
-  `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl`.
+  fixes the source disk bytes.
   [Noble release index](https://cloud-images.ubuntu.com/releases/noble/),
   [Dated release](https://cloud-images.ubuntu.com/releases/noble/release-20261017/),
   [Published checksums](https://cloud-images.ubuntu.com/releases/noble/release-20261017/SHA256SUMS),
   [Released Simple Streams](https://cloud-images.ubuntu.com/releases/streams/v1/com.ubuntu.cloud:released:download.json),
   [Canonical QEMU guide](https://ubuntu.com/docs/public-images/public-images-how-to/launch-qcow-with-qemu/).
+- **Apply available security updates during cloud builds.** The current
+  seed uses Subiquity's default `updates: security`, which applies updates
+  from the `-security` pocket before the first reboot when the archive is
+  reachable. A cloud build starts at the pinned serial's package versions.
+  The existing Packer `apt-get install` step only updates the requested
+  packages and dependencies needed for that transaction. Other packages
+  stay at the serial's versions unless the build upgrades them explicitly.
+  Run `unattended-upgrade` as a Packer provisioner after the package install
+  on both architectures, using Ubuntu's security update policy. Fail the
+  cloud build if package indexes cannot be refreshed or the upgrade fails.
+  This gives cloud artifacts available security fixes at build time even
+  between Renovate bumps. It adds download and install time to provisioning,
+  and builds from the same pin can ship different package versions as the
+  archive changes. See
+  `build/packer/linux/ubuntu/cloud-init/qemu-server/user-data.pkrtpl` and
+  `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl`.
+  [Subiquity updates](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html#updates),
+  [Ubuntu automatic updates](https://documentation.ubuntu.com/server/how-to/software/automatic-updates/#where-to-pick-updates-from).
 - **Authenticate each pin update.** Verify the dated `SHA256SUMS.gpg`
   signature over `SHA256SUMS` using a trusted Ubuntu cloud-image signing
   keyring before accepting the two digests. A reviewed pin is enough for
@@ -133,27 +149,35 @@ boot directly from the disk. See
 | Installer input and behavior | Cloud image recommendation and consequence |
 |---|---|
 | `identity` supplies the hostname, account and password hash. `ssh.install-server` enables OpenSSH, and Packer and deploy provisioning use the development login. See `build/packer/linux/ubuntu/cloud-init/qemu-server/user-data.pkrtpl`, `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl` and `pkg/provision/provision.go`. | Set the default guest hostname through metadata and explicitly create the same development account using `users`, with its password hash, primary and supplementary groups, and existing password-protected sudo behavior. Omit the `default` user entry to suppress creation of the stock cloud login. Set `ssh_pwauth` explicitly and keep superuser SSH disabled so the existing provisioning and credential guards remain applicable. See `docs/adr/0008-guest-network-security.md`. [Cloud-config modules](https://docs.cloud-init.io/en/26.1/reference/modules.html). |
-| The seed selects German installer language, `de_DE.UTF-8` locale and German keyboard. It sets no timezone. See `build/packer/linux/ubuntu/cloud-init/qemu-server/user-data.pkrtpl`. | Set `locale: de_DE.UTF-8` and `keyboard.layout: de`. Generate the locale if needed and check the installed language support against the baseline. Use `timezone: Etc/UTC` provisionally and compare with the installer image before deciding whether a timezone change is acceptable. Installer language has no interactive role when booting a preinstalled disk. [Cloud-init locale, keyboard and timezone](https://docs.cloud-init.io/en/26.1/reference/yaml_examples/index_boot.html). |
+| The seed selects German installer language, `de_DE.UTF-8` locale and German keyboard. It omits `timezone`, so Subiquity uses its `Etc/UTC` default. See `build/packer/linux/ubuntu/cloud-init/qemu-server/user-data.pkrtpl`. [Subiquity timezone](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html#timezone). | Set `locale: de_DE.UTF-8`, `keyboard.layout: de` and `timezone: Etc/UTC` to preserve the installer settings. Generate the locale if needed and check the installed language support against the baseline. Installer language has no interactive role when booting a preinstalled disk. [Cloud-init locale, keyboard and timezone](https://docs.cloud-init.io/en/26.1/reference/yaml_examples/index_boot.html). |
 | Netplan matches Ethernet names and uses DHCPv4 plus DHCPv6 unless disabled. The installer permits offline apt fallback and disables GeoIP. See `build/packer/linux/ubuntu/cloud-init/qemu-server/user-data.pkrtpl`. | Use equivalent v2 DHCP settings during the build and persist a Netplan configuration that matches Ethernet across provider NIC changes. Keep the default server renderer and use normal Noble apt repositories for provisioning. There is no installer-time mirror selection step. [Cloud-init v2 networking](https://docs.cloud-init.io/en/26.1/reference/network-config-format-v2.html). |
-| The seed contains an installer-only `busctl` workaround in `early-commands` and has no `packages` or `late-commands` keys. Packer installs packages after SSH with retries, then finalizes the guest. See `build/packer/linux/ubuntu/cloud-init/qemu-server/user-data.pkrtpl` and `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl`. | Omit the installer workaround. Require successful cloud-init completion before Packer refreshes apt indexes, installs packages and finalizes the guest. This preserves apt retries under TCG and fails the build if the seed cannot be applied. [Cloud-init boot stages](https://docs.cloud-init.io/en/26.1/explanation/boot.html), [Cloud-config modules](https://docs.cloud-init.io/en/26.1/reference/modules.html). |
+| The seed contains an installer-only `busctl` workaround in `early-commands` and has no `packages` or `late-commands` keys. Packer runs `cloud-init status --wait \|\| true`, ignoring the exit status, then installs packages over SSH with retries. See `build/packer/linux/ubuntu/cloud-init/qemu-server/user-data.pkrtpl` and `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl`. | Omit the installer workaround. Deliberately tighten the wait check for cloud builds because cloud-init applies the build seed. Accept only exit `0` from `cloud-init status --wait` before Packer provisions packages. Log diagnostics and fail the build on any nonzero exit, including `1` for failure and `2` for recoverable errors. Recoverable errors can therefore stop a build that could otherwise boot. Preserve the apt retries under TCG. [Cloud-init status exit codes](https://docs.cloud-init.io/en/26.1/reference/cli.html#status). |
 
 ### Disk sizing and cleanup
 
 - **Grow the working qcow2 before boot and the filesystem during the
-  build.** The current disk target is `64G` in
-  `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl` on amd64 and in
-  the arm64 disk creation in
+  build.** Use one configured virtual size for both architectures, with
+  the current `64G` target as the default. Reject targets smaller than
+  the source disk's virtual size. On amd64, let Packer's QEMU disk-image
+  mode clone the verified source with backing files disabled and resize
+  the working copy to the configured size. On arm64, the installer wrappers
+  pre-create a `64G` qcow2 at `artifact_output_path` and the template attaches
+  that file directly through `qemuargs`. Packer's `disk_image` and `disk_size`
+  settings do not size that drive. Keep the explicit attachment for cloud
+  builds. Have both wrappers use `qemu-img convert -O qcow2` on the verified
+  source to create a standalone copy at the staged `artifact_output_path`,
+  then use `qemu-img resize` to grow it before boot. This puts arm64 disk
+  sizing in the wrappers and preserves the installer QEMU arguments. See
+  `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl`,
   `build/packer/linux/ubuntu/linux-ubuntu-qemu.sh` and
-  `build/packer/linux/ubuntu/linux-ubuntu-on-macos.sh`. Use one configured
-  size for the cloud path. Boot a verified standalone working copy using
-  Packer's QEMU disk-image mode with backing files disabled, which clones
-  the source and uses `qemu-img resize` to apply the target size. Reject
-  smaller targets. Use cloud-init `growpart` on the root partition and
-  synchronous `resize_rootfs` to expand the filesystem. Check both
-  sizes before publishing and leave the disk's boot partitions in place.
-  This makes the configured capacity available on the first deployed boot.
+  `build/packer/linux/ubuntu/linux-ubuntu-on-macos.sh`.
   [Packer disk-image mode](https://developer.hashicorp.com/packer/integrations/hashicorp/qemu/latest/components/builder/qemu#disk_image),
-  [QEMU resize](https://www.qemu.org/docs/master/tools/qemu-img.html#commands),
+  [QEMU resize](https://www.qemu.org/docs/master/tools/qemu-img.html#commands).
+- **Verify the grown root before publishing.** On both architectures use
+  cloud-init `growpart` on the root partition and synchronous `resize_rootfs`
+  to expand the filesystem. Check the disk, root partition and filesystem
+  sizes before publishing and leave the boot partitions in place. This
+  makes the configured capacity available on the first deployed boot.
   [Cloud-init disk setup](https://docs.cloud-init.io/en/26.1/reference/yaml_examples/disk_setup.html).
 - **Clean and disable cloud-init immediately before power-off.** The
   installer currently removes the D-Bus machine ID and empties the system
@@ -187,8 +211,8 @@ the two provisioned artifacts to establish the final inventory.
 
 | Area | Installer image | Proposed cloud image and consequence |
 |---|---|---|
-| Debian packages | The ISO supplies the default Subiquity server selection. Packer ensures `openssh-server`, `linux-virtual`, `linux-tools-virtual`, `linux-cloud-tools-common`, `linux-tools-generic`, `net-tools`, `qemu-guest-agent` and `spice-vdagent`. See `build/packer/linux/ubuntu/cloud-init/qemu-server/user-data.pkrtpl` and `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl`. | Start with the Noble standard server manifests, which include `ubuntu-server`, `openssh-server`, `cloud-init` and `cloud-guest-utils`. Install or ensure the same explicit Packer package list, including guest agents and `net-tools`, which are absent from this upstream serial. Accept a different base inventory if requirements pass. Use `dpkg-query -W` and `apt-mark showmanual` on both images to identify and review the exact delta. [amd64 manifest](https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.manifest), [arm64 manifest](https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-arm64.manifest). |
-| Kernel | No kernel is specified in the default seed. Subiquity documents a generally generic server kernel with an ISO-specific default. Packer then installs `linux-virtual` and the validity check expects GRUB to select the kernel from `linux-image-virtual`. See `build/packer/linux/ubuntu/cloud-init/qemu-server/user-data.pkrtpl`, `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl` and `build/packer/linux/ubuntu/cloud-init/qemu-server/validate.sh`. [Subiquity kernel selection](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html#kernel). | Keep the upstream `linux-virtual` metapackage on both architectures. The example manifests contain `linux-image-virtual` and a versioned `-generic` kernel, with neither a `linux-generic` metapackage nor a `linux-kvm` kernel. ABI, extra modules and retained installer kernels can differ. Check the metapackage dependencies, module inventory, GRUB entry and matching initramfs, then confirm the selected kernel with `uname -r` after reboot. [amd64 manifest](https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.manifest), [arm64 manifest](https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-arm64.manifest). |
+| Debian packages | The ISO supplies the default Subiquity server selection. Subiquity applies `-security` updates before the first reboot when the archive is reachable. Packer ensures `openssh-server`, `linux-virtual`, `linux-tools-virtual`, `linux-cloud-tools-common`, `linux-tools-generic`, `net-tools`, `qemu-guest-agent` and `spice-vdagent`. See `build/packer/linux/ubuntu/cloud-init/qemu-server/user-data.pkrtpl` and `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl`. [Subiquity updates](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html#updates). | Start at the pinned Noble serial, which includes `ubuntu-server`, `openssh-server`, `cloud-init` and `cloud-guest-utils`. Use the same explicit Packer package list, including guest agents and `net-tools`, which are absent from this upstream serial. That install alone leaves packages outside the transaction at the serial's versions, so add the build-time security upgrade described above. Accept a different base inventory if requirements pass. Compare both images with `dpkg-query -W` and `apt-mark showmanual`. [amd64 manifest](https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.manifest), [arm64 manifest](https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-arm64.manifest). |
+| Kernel | Packer installs `linux-virtual`. On amd64 and arm64 the installer baseline records `6.8.0-155-generic` as the running kernel, next boot entry and image from `linux-image-virtual`. See `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl` and `build/packer/linux/ubuntu/cloud-init/qemu-server/validate.sh`. [Installer baseline results](../benchmarks/qemu-linux-build/results/20261205T195533Z-baseline/results.jsonl). | Keep the same Noble GA 6.8 `-generic` flavour via `linux-virtual` and `linux-image-virtual`. Serial `20261017` ships the older `6.8.0-147-generic` ABI on both architectures. Provisioning with `apt-get install linux-virtual` upgrades it when the live archive offers a newer candidate. The selected ABI can differ from the recorded baseline, and older kernels and extra modules may remain installed. Check the metapackage dependencies, module inventory, GRUB entry and matching initramfs, then confirm the selected kernel with `uname -r` after reboot. [amd64 manifest](https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.manifest), [arm64 manifest](https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-arm64.manifest). |
 | Users and groups | The seed creates one development login and delegates UID, GID and group defaults to Subiquity. See `build/packer/linux/ubuntu/cloud-init/qemu-server/user-data.pkrtpl`. | Create that login explicitly and skip the upstream cloud default login. Service accounts may differ with package choices. Compare interactive and service accounts with `getent passwd` and `getent group`, and verify the development account's UID/GID, groups, sudo and SSH behavior against the baseline. [Cloud-init users and groups](https://docs.cloud-init.io/en/26.1/reference/modules.html#users-and-groups). |
 | Partitions and filesystems | The seed requests Subiquity's `direct` layout. Expect GPT and an ext4 root without LVM, with a BIOS boot partition on amd64 or a FAT EFI System Partition on arm64. Exact partition sizes and swap must be read from the built artifacts. See `build/packer/linux/ubuntu/cloud-init/qemu-server/user-data.pkrtpl` and `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl`. [Subiquity storage layout](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html#storage). | Keep the Noble cloud layout. Canonical's Noble build recipe creates GPT with an ext4 root (1), a FAT32 ESP (15) and a separate ext4 boot filesystem (16) on both architectures, plus a BIOS boot partition (14) on amd64. Exact geometry, swap and mounts of the selected serial require disk inspection. Verify with `lsblk -f`, `sfdisk --dump`, `findmnt`, `swapon --show` and `df`. [Noble disk build source](https://git.launchpad.net/ubuntu/+source/livecd-rootfs/tree/live-build/ubuntu-cpc/hooks.d/base/disk-image-uefi.binary?h=ubuntu/noble). |
 | Firmware | amd64 boots BIOS and arm64 boots UEFI. See `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl`. | Keep the same firmware selections. The amd64 cloud disk brings EFI boot files as well as BIOS GRUB. Check the active boot mode and verify arm64 with fresh EFI variables. [Noble disk build source](https://git.launchpad.net/ubuntu/+source/livecd-rootfs/tree/live-build/ubuntu-cpc/hooks.d/base/disk-image-uefi.binary?h=ubuntu/noble). |
@@ -206,8 +230,9 @@ For the follow-up implementation:
 1. Compare both sources on each architecture. Inspect the artifact with
    `qemu-img info --backing-chain` to confirm one standalone qcow2 and the
    requested virtual size. Take the system inventories above after guest
-   provisioning and boot. Verify locale, keyboard, timezone, network and
-   installer-specific kernel and swap differences before accepting the delta.
+   provisioning and boot. Check the security upgrade result in the build
+   log. Verify locale, keyboard, `Etc/UTC`, network and installer-specific
+   kernel and swap differences before accepting the delta.
 2. Deploy two clones from one cloud-built artifact without the build seed
    on each provider. Verify distinct machine IDs and SSH host-key
    fingerprints, stable values across reboots, working address discovery,
@@ -239,22 +264,27 @@ and lets the team verify the deploy contract before considering a new default.
    image opt-in, or a staged change to the server default after verification.
 2. Should every build also verify the GPG signature, or should signature
    verification stay at pin update time? Recommend pin update time.
-3. Should amd64 OVMF boot be a release gate as well as SeaBIOS? Recommend
+3. Should cloud builds apply security updates during provisioning, or rely
+   on Renovate serial bumps for packages outside the provisioning list and
+   its dependencies? Recommend build-time security updates and measuring
+   their cost in the provisioning phase.
+4. Should amd64 OVMF boot be a release gate as well as SeaBIOS? Recommend
    gating on SeaBIOS for the current deploy providers.
-4. Can cloud builds keep the upstream GPT layout if usable root capacity
+5. Can cloud builds keep the upstream GPT layout if usable root capacity
    and boot checks pass? Recommend keeping it.
-5. Can cloud builds keep the upstream kernel package set if the
+6. Can cloud builds keep the upstream kernel package set if the
    `linux-virtual` boot and device checks pass, or should retained kernels
    and modules match the installer inventory? Recommend keeping the
    upstream set.
-6. Should base Debian packages match the installer inventory, or is the
+7. Should base Debian packages match the installer inventory, or is the
    same explicit provisioning list and verified runtime behavior enough?
    Recommend the latter.
-7. Should the cloud path keep the upstream `snapd` package and seed, match
+8. Should the cloud path keep the upstream `snapd` package and seed, match
    the measured installer inventory, or remove Snap support? Recommend
    keeping the upstream state.
-8. Should first boot use the proposed seedless deployment, or should UTM
+9. Should first boot use the proposed seedless deployment, or should UTM
    and libvirt each attach a new per-instance seed? Recommend seedless
    deployment.
-9. Should the cloud build explicitly set UTC if the measured installer
-   timezone differs, or match the installer? Recommend matching the installer.
+10. Should cloud builds require exit `0` from `cloud-init status --wait`,
+    or also accept exit `2` with a logged warning? Recommend accepting
+    only `0`.
