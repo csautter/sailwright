@@ -80,6 +80,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -114,6 +115,7 @@ HEADER_PREFIX = "SW_BENCH_ADAPTER"
 APT_PROXY_ENV = "PKR_VAR_perf_apt_proxy"
 APT_PROXY_PORT = 3142
 APT_PROXY_URL = f"http://10.0.2.2:{APT_PROXY_PORT}"
+APT_CACHE_BIND_ADDRESS = "127.0.0.1"
 APT_CACHE_START_TIMEOUT_S = 10
 APT_CACHE_LOG = "apt-cacher-ng.log"
 WARMUP_LOG = "warm-up.log"
@@ -439,7 +441,7 @@ class PackerQemuUbuntu(Adapter):
         self,
         run_command: Runner | None = None,
         *,
-        apt_cache: Callable[[Path], AbstractContextManager[None]] | None = None,
+        apt_cache: Callable[[Path], AbstractContextManager[Callable[[], None]]] | None = None,
     ) -> None:
         self._run_command = run_command or _run_version_command
         self._apt_cache = apt_cache or _apt_cache
@@ -564,7 +566,7 @@ class PackerQemuUbuntu(Adapter):
         if mode == "off":
             yield
             return
-        with self._apt_cache(self.run_dir(ctx)):
+        with self._apt_cache(self.run_dir(ctx)) as require_running:
             if mode == "warm":
                 warmup = self._warmup_context(ctx)
                 warmup.run_dir.mkdir()
@@ -574,6 +576,7 @@ class PackerQemuUbuntu(Adapter):
                         raise RuntimeError(f"APT cache warm-up failed with exit code {status}. See {WARMUP_LOG}")
                 finally:
                     shutil.rmtree(warmup.run_dir)
+                require_running()
             yield
 
     @staticmethod
@@ -687,35 +690,44 @@ def _stop(proc: subprocess.Popen) -> int:
 
 
 @contextmanager
-def _apt_cache(run_dir: Path) -> Iterator[None]:
+def _apt_cache(run_dir: Path) -> Iterator[Callable[[], None]]:
     directory = run_dir / "apt-cacher-ng"
     cache_dir = directory / "cache"
     cache_dir.mkdir(parents=True)
     pid_file = directory / "pid"
     command = [
         "/usr/sbin/apt-cacher-ng", "-c", "/etc/apt-cacher-ng",
-        "ForeGround=1", "BindAddress=127.0.0.1", f"Port={APT_PROXY_PORT}", "SocketPath=",
+        "ForeGround=1", f"BindAddress={APT_CACHE_BIND_ADDRESS}", f"Port={APT_PROXY_PORT}", "SocketPath=",
         f"CacheDir={cache_dir}", f"LogDir={directory}", f"PidFile={pid_file}",
     ]
     with (run_dir / APT_CACHE_LOG).open("w", encoding="utf-8") as log:
         proc = subprocess.Popen(
             command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
         )
+
+        def require_running() -> None:
+            status = proc.poll()
+            if status is not None:
+                raise RuntimeError(f"apt-cacher-ng exited during the run with status {status}. See {APT_CACHE_LOG}")
+
         try:
-            # The daemon writes its PID after binding. Wait for our own process,
-            # so an existing service on the required port never counts as ready.
+            # Wait for our foreground daemon's PID file and a listening socket.
             deadline = time.monotonic() + APT_CACHE_START_TIMEOUT_S
             while proc.poll() is None:
                 try:
                     if pid_file.read_text(encoding="ascii").strip() == str(proc.pid):
+                        with socket.create_connection((APT_CACHE_BIND_ADDRESS, APT_PROXY_PORT), timeout=0.1):
+                            pass
                         break
-                except FileNotFoundError:
+                except (FileNotFoundError, ConnectionError, TimeoutError):
                     pass
                 if time.monotonic() >= deadline:
                     raise RuntimeError(f"apt-cacher-ng did not start in time. See {APT_CACHE_LOG}")
                 time.sleep(0.05)
-            else:
-                raise RuntimeError(f"apt-cacher-ng exited at startup with status {proc.returncode}. See {APT_CACHE_LOG}")
-            yield
+            status = proc.poll()
+            if status is not None:
+                raise RuntimeError(f"apt-cacher-ng exited at startup with status {status}. See {APT_CACHE_LOG}")
+            yield require_running
+            require_running()
         finally:
             _stop(proc)

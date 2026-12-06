@@ -29,6 +29,7 @@ from scripts.bench import core
 from scripts.bench.adapter import RunContext, resolve_adapter
 from scripts.bench.adapters import packer_qemu_ubuntu as pq
 from scripts.bench.core import load_matrix, load_results, parse_matrix, parsed_to_records
+from scripts.bench.hostinfo import HostInfo
 from scripts.bench.sanitize import Sanitizer
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "packer_qemu_ubuntu"
@@ -537,7 +538,7 @@ class AptProxyTest(unittest.TestCase):
             self.assertEqual(list(cache.iterdir()), [])
             now += 10
             try:
-                yield
+                yield lambda: None
             finally:
                 now += 10
                 calls[mode].append("stop")
@@ -595,7 +596,7 @@ class AptProxyTest(unittest.TestCase):
         def fake_cache(_run_dir: Path):
             events.append("start")
             try:
-                yield
+                yield lambda: None
             finally:
                 events.append("stop")
 
@@ -653,6 +654,8 @@ class AptProxyTest(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(pq.subprocess, "Popen") as launch,
+            mock.patch.object(pq.socket, "create_connection", side_effect=[ConnectionRefusedError, mock.DEFAULT]) as probe,
+            mock.patch.object(pq.time, "sleep"),
             mock.patch.object(pq, "_stop") as stop,
         ):
             run_dir = Path(tmp)
@@ -675,7 +678,72 @@ class AptProxyTest(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt), pq._apt_cache(run_dir):
                 raise KeyboardInterrupt
             launch.assert_called_once()
+            self.assertEqual(probe.call_args_list, [mock.call(("127.0.0.1", pq.APT_PROXY_PORT), timeout=mock.ANY)] * 2)
             stop.assert_called_once_with(daemon)
+
+    def test_cache_daemon_exit_invalidates_run(self) -> None:
+        host = HostInfo(
+            label="linux-amd64-unknown", cpu_model="unknown", cpu_cores=None, ram_bytes=None,
+            os="linux", os_release="unknown", arch="amd64",
+        )
+        for mode, failed_phase, expected_builds in (
+            ("cold", "startup", []),
+            ("warm", "warm-up", ["warm-up"]),
+            ("cold", "measured", ["measured"]),
+            ("warm", "measured", ["warm-up", "measured"]),
+        ):
+            with (
+                self.subTest(mode=mode, failed_phase=failed_phase),
+                tempfile.TemporaryDirectory() as tmp,
+                mock.patch.object(pq.subprocess, "Popen") as launch,
+                mock.patch.object(pq.socket, "create_connection") as probe,
+                mock.patch.object(pq, "_stop") as stop,
+                mock.patch.object(pq.PackerQemuUbuntu, "tool_versions", return_value={}),
+            ):
+                daemon = launch.return_value
+                daemon.pid = 42
+                daemon.poll.return_value = None
+                builds = []
+
+                def start(args, **_kwargs):
+                    options = dict(arg.split("=", 1) for arg in args[3:])
+                    Path(options["PidFile"]).write_text(str(daemon.pid))
+                    return daemon
+
+                def connect(*_args, **_kwargs):
+                    if failed_phase == "startup":
+                        daemon.poll.return_value = 1
+                    return mock.DEFAULT
+
+                def fake_build(adapter: pq.PackerQemuUbuntu, ctx: RunContext) -> int:
+                    phase = "warm-up" if ctx.log_path.name == pq.WARMUP_LOG else "measured"
+                    builds.append(phase)
+                    if phase == failed_phase:
+                        daemon.poll.return_value = 1
+                    adapter.artifact_path(ctx).write_bytes(b"image")
+                    ctx.log_path.write_text(fixture("amd64-kvm-server.txt"))
+                    return 0
+
+                launch.side_effect = start
+                probe.side_effect = connect
+                matrix = parse_matrix([{"name": mode, "switches": {"arch": "amd64", "apt_proxy": mode}}])
+                runner = core.Runner(
+                    pq.PackerQemuUbuntu, Path(tmp), sanitizer=Sanitizer(),
+                    host=host, environment="host", commit="unknown",
+                )
+                with mock.patch.object(pq.PackerQemuUbuntu, "_run_build", fake_build):
+                    summary = runner.run(matrix, reps=1)
+
+                self.assertEqual(builds, expected_builds)
+                launch.assert_called_once()
+                probe.assert_called_once()
+                stop.assert_called_once_with(daemon)
+                self.assertEqual(summary.invalid, 1)
+                (row,) = load_results(summary.results_path)
+                self.assertEqual(row["apt_proxy"], mode)
+                failure = next(c for c in row["validity"]["checks"] if c["name"] == "adapter_error.run")
+                detail = "at startup" if failed_phase == "startup" else "during the run"
+                self.assertIn(f"apt-cacher-ng exited {detail} with status 1", failure["detail"])
 
 
 class ArtifactTest(unittest.TestCase):
