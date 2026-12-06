@@ -73,6 +73,10 @@ build. The warm-up has its own local log. If it exits unsuccessfully, that
 repetition reports an invalid result and skips the measured build. The
 harness stops the daemon after each repetition.
 
+The warm-up build also warms the host page cache and any host-side dependency
+or ISO caches, which can contribute to the measured difference between warm
+and cold runs.
+
 `--dry-run` shows the mode and any warm-up build. Each result row includes
 the mode in `apt_proxy`.
 
