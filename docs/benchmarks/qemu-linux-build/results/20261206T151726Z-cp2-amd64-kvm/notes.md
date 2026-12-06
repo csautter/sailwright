@@ -25,6 +25,18 @@ Spread is max minus min. Deltas use the checkpoint 2 baseline median of
 | `b9-warm` | B9, benchmark apt proxy with a prefilled cache | 552 | 531 | 553 | 22 | -81 | -12.8 |
 | `c1-cloudimg` | C1, pinned Ubuntu cloud image with the apt proxy off | 543 | 513 | 575 | 62 | -90 | -14.2 |
 
+## Caveat about the baseline median
+
+Runs 6–8 (B9 cold r1, baseline r1 and A1 r1) fell into a slow `install`
+window. Baseline r1 was the 633 s median run. Baseline r3 also had an
+`apt_base` outlier.
+
+Deltas against the 633 s median overstate gains by up to about 60 s.
+Against the undisturbed 571 s baseline run, A1+A2+A3 saves 59 s, A2 saves
+36 s, C1 saves 28 s and B9 warm saves 19 s. A1, A3 and B9 cold are slower
+than that run. The re-measurement's baseline median is 587 s.
+[Re-measurement results](../20261206T204407Z-cp2-amd64-kvm-rerun/notes.md)
+
 ## Baseline noise
 
 The baseline totals were 571, 633 and 852 s. The third baseline run took
