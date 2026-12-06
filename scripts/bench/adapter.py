@@ -35,6 +35,9 @@ from typing import Any, ClassVar
 ADAPTER_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 ADAPTER_PACKAGE = __name__.rsplit(".", 1)[0] + ".adapters"
 APT_PROXY_MODES = ("off", "cold", "warm")
+# Install sources of the build; rows without the field were built from the installer.
+INSTALL_SOURCES = ("installer", "cloudimg")
+DEFAULT_INSTALL_SOURCE = INSTALL_SOURCES[0]
 
 
 class AdapterError(Exception):

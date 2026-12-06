@@ -20,6 +20,9 @@ Switch                 Effect
                        ``auto`` (default: whatever the wrapper decides)
 ``cpus``, ``memory``   wrapper ``--cpus`` / ``--memory`` (whole numbers)
 ``apt_proxy``           managed apt-cacher-ng mode (``off``, ``cold`` or ``warm``)
+``install_source``     ``installer`` (default) or ``cloudimg``: wrapper
+                       ``--install-source cloudimg``, server only; the
+                       installer-only ``perf_*`` switches are rejected
 ``perf_<name>``        ``PKR_VAR_perf_<name>``; booleans become ``true`` /
                        ``false``. Only the template's ``perf_*`` variables are
                        accepted. The adapter sets ``perf_validate`` and
@@ -45,11 +48,13 @@ Phase          Start                                        End
 =============  ===========================================  ==============================================
 ``boot``       ``Starting VM, booting from CD-ROM``         ``Typing the boot commands over VNC...``
 ``install``    ``Typing the boot commands over VNC...``     ``Connected to SSH!``
+``cloud_boot`` ``Starting VM, booting disk image``          ``Connected to SSH!``
 ``cloudinit``  first ``SW_BENCH_PHASE cloudinit start``     last ``SW_BENCH_PHASE cloudinit end``
 ``apt_base``   first ``SW_BENCH_PHASE apt_base start``      last ``SW_BENCH_PHASE apt_base end``
 ``apt_desktop`` first ``SW_BENCH_PHASE apt_desktop start``  last ``SW_BENCH_PHASE apt_desktop end``
 ``finalize``   first ``SW_BENCH_PHASE finalize start``      last ``SW_BENCH_PHASE finalize end``
-``shutdown``   ``Gracefully halting virtual machine...``    ``Running post-processor: (type shell-local)``
+``shutdown``   ``Gracefully halting virtual machine...``    ``Running post-processor: (type shell-local)``;
+                                                            cloud image: ``Build '<name>' finished after ...``
 ``export``     ``Running post-processor: (type shell-local)`` ``Build '<name>' finished after ...``
 ``total``      first machine-readable line                  ``Build '<name>' finished after ...``
 =============  ===========================================  ==============================================
@@ -67,6 +72,14 @@ phase is always required by the ``phases.complete`` check, which also fails a
 ``total`` that is not positive. The edition comes from the raw log: the
 wrapper's ``-var ubuntu_type=`` in its ``packer build`` trace, else the
 adapter's ``SW_BENCH_ADAPTER expect ubuntu_type=`` header line.
+
+The install source comes from the raw log as well: the template named in the
+wrapper's ``packer build`` trace, else the ``SW_BENCH_ADAPTER expect
+install_source=`` header, else ``installer``. A cloud image build boots the
+disk directly and writes the artifact without a post-processor, so it reports
+``cloud_boot`` instead of ``boot`` and ``install`` and has no ``export`` phase;
+those installer-only phases are optional there and ``cloud_boot`` is required.
+For installer builds ``cloud_boot`` is optional.
 
 The ``accelerator`` of a record is the wrapper's decision found in the log
 (``unknown`` without one); the requested accelerator stays in the variant's
@@ -91,6 +104,8 @@ from typing import Any
 
 from ..adapter import (
     APT_PROXY_MODES,
+    DEFAULT_INSTALL_SOURCE,
+    INSTALL_SOURCES,
     Adapter,
     Check,
     Invocation,
@@ -105,6 +120,7 @@ from ..adapter import (
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = "build/packer/linux/ubuntu/linux-ubuntu-qemu.sh"
 TEMPLATE = "build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl"
+CLOUD_TEMPLATE = "build/packer/linux/ubuntu/linux-ubuntu-qemu-cloudimg.pkr.hcl"
 OUTPUT_SUBDIR = "packer-output"
 MACHINE_READABLE_ENV = "DEV_ALCHEMY_PACKER_MACHINE_READABLE"
 FORCE_TCG_ENV = "DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION"
@@ -127,9 +143,27 @@ WARMUP_LOG = "warm-up.log"
 ARCHES = ("amd64", "arm64")
 UBUNTU_TYPES = ("server", "desktop")
 ACCELERATORS = ("kvm", "tcg", "auto")
+# Phases of an installer build in log order. A cloud image build reports
+# cloud_boot in place of boot and install (CLOUD_PHASE_ORDER).
 PHASE_ORDER = ("boot", "install", "cloudinit", "apt_base", "apt_desktop", "finalize", "shutdown", "export", "total")
+ALL_PHASES = (*PHASE_ORDER[:2], "cloud_boot", *PHASE_ORDER[2:])
+CLOUD_PHASE_ORDER = tuple(n for n in ALL_PHASES if n not in ("boot", "install", "apt_desktop", "export"))
 MARKER_PHASES = ("cloudinit", "apt_base", "apt_desktop", "finalize")
 OPTIONAL_PHASES = frozenset({"apt_desktop"})
+# Phases that only one install source produces; the other source may lack them.
+INSTALLER_ONLY_PHASES = frozenset({"boot", "install", "export"})
+CLOUD_ONLY_PHASES = frozenset({"cloud_boot"})
+# Installer-only template switches; the cloud image template rejects them.
+INSTALLER_ONLY_SWITCHES = frozenset(
+    {
+        "perf_amd64_disk_interface",
+        "perf_export_method",
+        "perf_minimal_source",
+        "perf_autoinstall_virtual_kernel",
+        "perf_keep_installer_kernel",
+        "perf_skip_optional_software",
+    }
+)
 
 # The template's perf_* variables and their value kinds. A test keeps this in
 # step with the template. The adapter manages validation and the proxy URL.
@@ -166,6 +200,7 @@ FORCED_ENV = {"PKR_VAR_perf_validate": "true", MACHINE_READABLE_ENV: "1"}
 
 _MACHINE_LINE = re.compile(r"^(\d{9,}),([^,]*),([^,]+),(.*)$")
 _BOOT_START = re.compile(r"Starting VM, booting from CD-ROM")
+_CLOUD_BOOT_START = re.compile(r"Starting VM, booting disk image")
 _BOOT_TYPING = re.compile(r"Typing the boot commands over VNC\.\.\.")
 _SSH_CONNECTED = re.compile(r"Connected to SSH!")
 _HALTING = re.compile(r"Gracefully halting virtual machine\.\.\.")
@@ -177,6 +212,7 @@ _CHECK = re.compile(r"(?:^|\s)SW_BENCH_CHECK ([A-Za-z0-9_.-]+) (pass|fail)(?: (.
 _HEADER_EXPECT = re.compile(r"^" + HEADER_PREFIX + r" expect accelerator=([a-z]+)\s*$", re.MULTILINE)
 _HEADER_EDITION = re.compile(r"^" + HEADER_PREFIX + r" expect ubuntu_type=([a-z]+)\s*$", re.MULTILINE)
 _HEADER_APT_PROXY = re.compile(r"^" + HEADER_PREFIX + r" expect apt_proxy=(off|cold|warm)$", re.MULTILINE)
+_HEADER_INSTALL_SOURCE = re.compile(r"^" + HEADER_PREFIX + r" expect install_source=([a-z]+)\s*$", re.MULTILINE)
 _TRACE_BUILD = re.compile(r"^\++ packer build\b.*$", re.MULTILINE)
 _FORCE_MSG = re.compile(r"forcing software emulation|falling back to software emulation")
 _KVM_MSG = re.compile(r"KVM acceleration probe succeeded")
@@ -263,6 +299,17 @@ def detect_edition(log_text: str) -> str | None:
     return expected[-1] if expected and expected[-1] in UBUNTU_TYPES else None
 
 
+def detect_install_source(log_text: str) -> str:
+    """installer or cloudimg: the template in the wrapper's ``packer build`` trace, else the adapter header."""
+    for trace in reversed(_TRACE_BUILD.findall(log_text)):
+        if CLOUD_TEMPLATE in trace:
+            return "cloudimg"
+        if TEMPLATE in trace:
+            return "installer"
+    expected = _HEADER_INSTALL_SOURCE.findall(log_text)
+    return expected[-1] if expected and expected[-1] in INSTALL_SOURCES else DEFAULT_INSTALL_SOURCE
+
+
 def parse_log(log_text: str) -> ParsedLog:
     """Phases, checks and metrics of one raw log. Pure function of the text."""
     parsed = ParsedLog()
@@ -282,6 +329,9 @@ def parse_log(log_text: str) -> ParsedLog:
     ssh = _first(events, _SSH_CONNECTED, after=typing)
     add(_span("boot", boot_start, typing))
     add(_span("install", typing, ssh))
+    cloud_start = _first(events, _CLOUD_BOOT_START)
+    if cloud_start is not None:
+        add(_span("cloud_boot", cloud_start, _first(events, _SSH_CONNECTED, after=cloud_start)))
 
     starts: dict[str, list[int]] = {}
     ends: dict[str, int] = {}
@@ -305,21 +355,27 @@ def parse_log(log_text: str) -> ParsedLog:
             add(_span(name, starts[name][0], ends.get(name)))
             parsed.metrics.append(Metric("phase_attempts", len(starts[name]), "count", phase=name))
 
+    cloud = detect_install_source(log_text) == "cloudimg"
     halting = _first(events, _HALTING)
-    post = _first(events, _POST_PROCESSOR, after=halting)
-    finished = _first(events, _BUILD_FINISHED, after=post)
-    add(_span("shutdown", halting, post))
-    add(_span("export", post, finished))
+    if cloud:
+        # The guest writes the artifact disk directly; no post-processor runs.
+        add(_span("shutdown", halting, _first(events, _BUILD_FINISHED, after=halting)))
+    else:
+        post = _first(events, _POST_PROCESSOR, after=halting)
+        finished = _first(events, _BUILD_FINISHED, after=post)
+        add(_span("shutdown", halting, post))
+        add(_span("export", post, finished))
     add(_span("total", lines[0][0] if lines else None, _first(events, _BUILD_FINISHED)))
 
     problems = []
     if "total" in phases and phases["total"].duration_s <= 0:
         problems.append(f"total not positive ({phases.pop('total').duration_s:.0f} s)")
-    parsed.phases = [phases[n] for n in PHASE_ORDER if n in phases]
+    parsed.phases = [phases[n] for n in ALL_PHASES if n in phases]
 
     optional = OPTIONAL_PHASES if detect_edition(log_text) != "desktop" else frozenset()
+    optional |= INSTALLER_ONLY_PHASES if cloud else CLOUD_ONLY_PHASES
     # A non-positive total is reported once, as such, not also as missing.
-    missing = [n for n in PHASE_ORDER if n not in phases and n not in optional and not (n == "total" and problems)]
+    missing = [n for n in ALL_PHASES if n not in phases and n not in optional and not (n == "total" and problems)]
     if missing:
         problems.insert(0, "missing: " + ", ".join(missing))
     parsed.checks.append(Check("phases.complete", not problems, "; ".join(problems) if problems else "all required phases found"))
@@ -404,13 +460,17 @@ def collect_tool_versions(run: Runner = _run_version_command, template: str | Pa
 # ----------------------------------------------------------------- adapter
 
 
-def _ubuntu_version(arch: str) -> str | None:
+def _ubuntu_version(arch: str, install_source: str = DEFAULT_INSTALL_SOURCE) -> str | None:
     try:
         text = (REPO_ROOT / WRAPPER).read_text(encoding="utf-8")
     except OSError:
         return None
     m = re.search(rf'^UBUNTU_LIVE_SERVER_{arch.upper()}_VERSION="([^"]+)"', text, re.MULTILINE)
-    return m.group(1) if m else None
+    if install_source != "cloudimg":
+        return m.group(1) if m else None
+    serial = re.search(rf'^UBUNTU_CLOUDIMG_{arch.upper()}_SERIAL="([^"]+)"', text, re.MULTILINE)
+    release = ".".join(m.group(1).split(".")[:2]) if m else "unknown"
+    return f"{release} cloud image {serial.group(1)}" if serial else None
 
 
 def _perf_value(name: str, value: Any) -> str:
@@ -467,7 +527,17 @@ class PackerQemuUbuntu(Adapter):
         proxy_mode = switches.get("apt_proxy", "off")
         if proxy_mode not in APT_PROXY_MODES:
             raise ValueError("switch apt_proxy must be off, cold or warm")
+        install_source = switches.get("install_source", DEFAULT_INSTALL_SOURCE)
+        if install_source not in INSTALL_SOURCES:
+            raise ValueError(f"switch install_source must be one of {', '.join(INSTALL_SOURCES)}, got {install_source!r}")
         args = ["--arch", arch, "--ubuntu-type", ubuntu_type]
+        if install_source == "cloudimg":
+            if ubuntu_type != "server":
+                raise ValueError("switch install_source=cloudimg supports only ubuntu_type server")
+            unsupported = sorted(INSTALLER_ONLY_SWITCHES & switches.keys())
+            if unsupported:
+                raise ValueError(f"switches {', '.join(unsupported)} do not apply to install_source=cloudimg")
+            args += ["--install-source", "cloudimg"]
         env: dict[str, str] = {}
         if accelerator == "tcg":
             env[FORCE_TCG_ENV] = "1"
@@ -477,7 +547,7 @@ class PackerQemuUbuntu(Adapter):
             if key in switches:
                 args += [f"--{key}", _whole(key, switches[key])]
         for key, value in switches.items():
-            if key in ("arch", "ubuntu_type", "accelerator", "cpus", "memory", "apt_proxy"):
+            if key in ("arch", "ubuntu_type", "accelerator", "cpus", "memory", "apt_proxy", "install_source"):
                 continue
             if key == "perf_validate":
                 raise ValueError("switch perf_validate is not allowed: benchmark runs always validate")
@@ -555,10 +625,11 @@ class PackerQemuUbuntu(Adapter):
 
     def describe(self, ctx: RunContext, base: Mapping[str, str] | None = None) -> str:
         mode = ctx.switches.get("apt_proxy", "off")
+        source = ctx.switches.get("install_source", DEFAULT_INSTALL_SOURCE)
         measured = self._describe_build(ctx, base)
         if mode == "off":
-            return f"{measured} # apt_proxy=off"
-        lines = [f"apt_proxy={mode}: start apt-cacher-ng with an empty cache"]
+            return f"{measured} # apt_proxy=off install_source={source}"
+        lines = [f"apt_proxy={mode} install_source={source}: start apt-cacher-ng with an empty cache"]
         if mode == "warm":
             lines.append(f"  warm-up (unmeasured): {self._describe_build(self._warmup_context(ctx), base)}")
         lines.extend([f"  measured: {measured}", "  stop apt-cacher-ng"])
@@ -609,6 +680,7 @@ class PackerQemuUbuntu(Adapter):
             fh.write(f"{HEADER_PREFIX} expect ubuntu_type={ctx.switches.get('ubuntu_type', 'server')}\n")
             fh.write(f"{HEADER_PREFIX} command {self._describe_build(ctx)}\n")
             fh.write(f"{HEADER_PREFIX} expect apt_proxy={ctx.switches.get('apt_proxy', 'off')}\n")
+            fh.write(f"{HEADER_PREFIX} expect install_source={ctx.switches.get('install_source', DEFAULT_INSTALL_SOURCE)}\n")
             fh.flush()
             proc = subprocess.Popen(
                 self.command(ctx),
@@ -662,10 +734,11 @@ class PackerQemuUbuntu(Adapter):
 
     def subject(self, switches: Mapping[str, Any]) -> Subject:
         arch = switches.get("arch") if switches.get("arch") in ARCHES else "unknown"
+        source = switches.get("install_source", DEFAULT_INSTALL_SOURCE)
         return Subject(
             os="ubuntu",
             arch=arch,
-            os_version=_ubuntu_version(arch) if arch in ARCHES else None,
+            os_version=_ubuntu_version(arch, source) if arch in ARCHES else None,
             edition=switches.get("ubuntu_type", "server") if switches.get("ubuntu_type", "server") in UBUNTU_TYPES else None,
             builder="packer-qemu",
         )

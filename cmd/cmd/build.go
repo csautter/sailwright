@@ -270,6 +270,8 @@ var (
 	noCache      bool
 	buildVerbose bool
 	buildEngine  string
+	// installSource selects the Ubuntu server install source of a single QEMU build.
+	installSource string
 )
 
 func printAvailableBuildCombinations() error {
@@ -320,6 +322,10 @@ Example:
 
 		osType = alchemy_build.TargetType(osName, osType)
 
+		if osName == "all" && alchemy_build.NormalizedInstallSource(installSource) != alchemy_build.InstallSourceInstaller {
+			return fmt.Errorf("❌ --install-source %s needs a single target, e.g. sailwright build ubuntu --type server", installSource)
+		}
+
 		if osName == "all" {
 			buildableVirtualMachines := availableBuildVirtualMachines()
 			if buildEngine == "" {
@@ -369,13 +375,22 @@ Example:
 		}
 		VirtualMachineConfig.NoCache = noCache
 		VirtualMachineConfig.Verbose = buildVerbose
-
-		pulled, err := offerPrebuiltArtifact(cmd, VirtualMachineConfig)
-		if err != nil {
+		if alchemy_build.NormalizedInstallSource(installSource) != alchemy_build.InstallSourceInstaller {
+			VirtualMachineConfig.InstallSource = installSource
+		}
+		if err := alchemy_build.ValidateInstallSource(VirtualMachineConfig); err != nil {
 			return fmt.Errorf("❌ %w", err)
 		}
-		if pulled {
-			return nil
+
+		// The published image comes from the installer, so a cloud image build is always local.
+		if alchemy_build.NormalizedInstallSource(VirtualMachineConfig.InstallSource) == alchemy_build.InstallSourceInstaller {
+			pulled, err := offerPrebuiltArtifact(cmd, VirtualMachineConfig)
+			if err != nil {
+				return fmt.Errorf("❌ %w", err)
+			}
+			if pulled {
+				return nil
+			}
 		}
 
 		fmt.Printf("🔧 Building VM for OS: %s, Type: %s, Architecture: %s, Engine: %s\n", osName, osType, arch, alchemy_build.DisplayVirtualizationEngine(VirtualMachineConfig.VirtualizationEngine))
@@ -423,5 +438,6 @@ func init() {
 	buildCmd.Flags().BoolVar(&headless, "headless", false, "Run QEMU without a display window, keep Hyper-V builds from opening vmconnect, and do not open a VNC viewer (VNC recording still runs on supported hosts)")
 	buildCmd.Flags().BoolVarP(&buildVerbose, "verbose", "v", false, "Enable verbose Packer logging (sets PACKER_LOG=1)")
 	buildCmd.Flags().BoolVar(&noCache, "no-cache", false, "Force a rebuild even when the build artifact already exists")
+	buildCmd.Flags().StringVar(&installSource, "install-source", alchemy_build.InstallSourceInstaller, "Ubuntu server install source for QEMU builds: installer (live-server ISO) or cloudimg (pinned cloud image)")
 	buildCmd.Flags().BoolVar(&noPrebuiltOffer, "no-prebuilt", false, "Build locally without offering to pull the published Ubuntu image")
 }

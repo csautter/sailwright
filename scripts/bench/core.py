@@ -30,6 +30,8 @@ from typing import Any, TypeVar
 
 from .adapter import (
     APT_PROXY_MODES,
+    DEFAULT_INSTALL_SOURCE,
+    INSTALL_SOURCES,
     Adapter,
     AdapterError,
     Check,
@@ -80,6 +82,17 @@ class Variant:
     def apt_proxy(self) -> str:
         mode = self.switches.get("apt_proxy", "off")
         return mode if mode in APT_PROXY_MODES else "off"
+
+    @property
+    def install_source(self) -> str:
+        source = self.switches.get("install_source", DEFAULT_INSTALL_SOURCE)
+        return source if source in INSTALL_SOURCES else DEFAULT_INSTALL_SOURCE
+
+
+def record_install_source(record: Mapping[str, Any]) -> str:
+    """The install source of a result line; older lines without the field were installer builds."""
+    source = record.get("install_source", DEFAULT_INSTALL_SOURCE)
+    return source if source in INSTALL_SOURCES else DEFAULT_INSTALL_SOURCE
 
 
 @dataclass(frozen=True)
@@ -382,7 +395,9 @@ def sanitize_record(record: dict[str, Any], sanitizer: Sanitizer) -> dict[str, A
     out["host"] = host
     variant = dict(record["variant"])
     variant["switches"] = {
-        k: v if k == "apt_proxy" and v in APT_PROXY_MODES else sanitizer.sanitize(v)
+        k: v
+        if (k == "apt_proxy" and v in APT_PROXY_MODES) or (k == "install_source" and v in INSTALL_SOURCES)
+        else sanitizer.sanitize(v)
         for k, v in record["variant"]["switches"].items()
     }
     out["variant"] = variant
@@ -637,6 +652,7 @@ class Runner:
             "environment": self.environment,
             "accelerator": accelerator,
             "apt_proxy": variant.apt_proxy,
+            "install_source": variant.install_source,
             "variant": {"name": variant.name, "switches": dict(variant.switches), "hash": variant_hash(variant.switches)},
             "repetition": rep,
             "n_reps": common["n_reps"],
@@ -718,6 +734,7 @@ class Runner:
             "environment": self.environment,
             "accelerator": "unknown",
             "apt_proxy": variant.apt_proxy,
+            "install_source": variant.install_source,
             "variant": {"name": variant.name, "switches": {}, "hash": variant_hash({})},
             "repetition": rep,
             "n_reps": common["n_reps"],

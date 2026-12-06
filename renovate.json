@@ -379,6 +379,20 @@
         "{ \"releases\": $map(releases[$match(version, /^[a-f0-9]{64} \\*ubuntu-[0-9]{2}\\.[0-9]{2}(\\.[0-9]+)?-live-server-arm64\\.iso$/)], function($v) { { \"version\": $replace($split($v.version, \" *ubuntu-\")[1], /-live-server-arm64\\.iso$/, \"\"), \"digest\": $split($v.version, \" *ubuntu-\")[0] } }) }"
       ]
     },
+    "ubuntu-cloudimg-noble-amd64": {
+      "defaultRegistryUrlTemplate": "https://cloud-images.ubuntu.com/releases/streams/v1/com.ubuntu.cloud:released:download.json",
+      "format": "json",
+      "transformTemplates": [
+        "{ \"releases\": $append([], $filter($each($lookup(products, \"com.ubuntu.cloud:server:24.04:amd64\").versions, function($v, $k) { $type($v.items.`disk1.img`.sha256) = \"string\" ? { \"version\": $k, \"digest\": $v.items.`disk1.img`.sha256 } : undefined }), function($r) { $exists($r) })) }"
+      ]
+    },
+    "ubuntu-cloudimg-noble-arm64": {
+      "defaultRegistryUrlTemplate": "https://cloud-images.ubuntu.com/releases/streams/v1/com.ubuntu.cloud:released:download.json",
+      "format": "json",
+      "transformTemplates": [
+        "{ \"releases\": $append([], $filter($each($lookup(products, \"com.ubuntu.cloud:server:24.04:arm64\").versions, function($v, $k) { $type($v.items.`disk1.img`.sha256) = \"string\" ? { \"version\": $k, \"digest\": $v.items.`disk1.img`.sha256 } : undefined }), function($r) { $exists($r) })) }"
+      ]
+    },
     "virtio-win": {
       "defaultRegistryUrlTemplate": "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/",
       "format": "html"
@@ -449,6 +463,17 @@
         "ubuntu-live-server-arm64"
       ],
       "groupName": "Ubuntu live server artifacts"
+    },
+    {
+      "description": "The Simple Streams index is about 18 MiB (3.5 MiB compressed); both architectures share one serial, so they update together",
+      "matchPackageNames": [
+        "ubuntu-cloudimg-noble-amd64",
+        "ubuntu-cloudimg-noble-arm64"
+      ],
+      "groupName": "Ubuntu cloud images",
+      "prBodyNotes": [
+        "**Manual step required:** verify the GPG signature of the new serial's `SHA256SUMS` as described in `build/packer/linux/ubuntu/README.md` before merging."
+      ]
     },
     {
       "matchDatasources": [

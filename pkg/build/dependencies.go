@@ -160,6 +160,16 @@ const (
 	ubuntuLiveServerArm64Version = "24.04.5"
 	ubuntuLiveServerArm64SHA256  = "f12484464c7d4d73e2167e0a7dbda1e669f8fae9bcf778dc0944937034b320cb"
 
+	// Ubuntu 24.04 cloud image serials and the SHA256 of their disk1.img, see
+	// build/packer/linux/ubuntu/README.md for the update and GPG procedure.
+	// renovate: datasource=custom.ubuntu-cloudimg-noble-amd64 depName=ubuntu-cloudimg-noble-amd64 versioning=regex:^(?<major>[0-9]{8})(?:\.(?<minor>[0-9]+))?$
+	ubuntuCloudImageAMD64Serial = "20261017"
+	ubuntuCloudImageAMD64SHA256 = "04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94"
+
+	// renovate: datasource=custom.ubuntu-cloudimg-noble-arm64 depName=ubuntu-cloudimg-noble-arm64 versioning=regex:^(?<major>[0-9]{8})(?:\.(?<minor>[0-9]+))?$
+	ubuntuCloudImageArm64Serial = "20261017"
+	ubuntuCloudImageArm64SHA256 = "50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e"
+
 	// renovate: datasource=custom.virtio-win depName=virtio-win versioning=loose
 	virtioWinVersion = "0.1.302-1"
 
@@ -210,6 +220,69 @@ func ubuntuLiveServerISOURL(arch, version string) string {
 		return fmt.Sprintf("https://releases.ubuntu.com/%s/%s", version, name)
 	}
 	return fmt.Sprintf("https://cdimage.ubuntu.com/ubuntu/releases/%s/release/%s", version, name)
+}
+
+// ubuntuCloudImageName is the upstream file name of the Noble server cloud image.
+func ubuntuCloudImageName(arch string) string {
+	return fmt.Sprintf("ubuntu-24.04-server-cloudimg-%s.img", arch)
+}
+
+// ubuntuCloudImageCacheName carries the serial, so a pin update changes the cache path.
+func ubuntuCloudImageCacheName(arch, serial string) string {
+	return fmt.Sprintf("ubuntu-24.04-server-cloudimg-%s-%s.img", serial, arch)
+}
+
+func ubuntuCloudImagePath(arch, serial string) string {
+	return GetDirectoriesInstance().CachePath("linux", ubuntuCloudImageCacheName(arch, serial))
+}
+
+// ubuntuCloudImageURL returns the dated release URL of serial, which stays stable after
+// newer serials are published.
+func ubuntuCloudImageURL(arch, serial string) string {
+	return fmt.Sprintf("https://cloud-images.ubuntu.com/releases/noble/release-%s/%s", serial, ubuntuCloudImageName(arch))
+}
+
+// ubuntuCloudImagePin returns the pinned serial and SHA256 of arch.
+func ubuntuCloudImagePin(arch string) (serial, sha256 string, err error) {
+	switch arch {
+	case "amd64":
+		return ubuntuCloudImageAMD64Serial, ubuntuCloudImageAMD64SHA256, nil
+	case "arm64":
+		return ubuntuCloudImageArm64Serial, ubuntuCloudImageArm64SHA256, nil
+	}
+	return "", "", fmt.Errorf("no Ubuntu cloud image is pinned for architecture %q", arch)
+}
+
+func ubuntuCloudImageDependency(arch string) WebFileDependency {
+	serial, sha256, err := ubuntuCloudImagePin(arch)
+	if err != nil {
+		panic(err)
+	}
+	path := ubuntuCloudImagePath(arch, serial)
+	related := []VirtualMachineConfig{}
+	for _, host := range []struct {
+		os     HostOsType
+		engine VirtualizationEngine
+	}{{HostOsDarwin, VirtualizationEngineUtm}, {HostOsLinux, VirtualizationEngineQemu}} {
+		related = append(related, VirtualMachineConfig{
+			OS:                   "ubuntu",
+			UbuntuType:           "server",
+			Arch:                 arch,
+			HostOs:               host.os,
+			VirtualizationEngine: host.engine,
+			InstallSource:        InstallSourceCloudImage,
+		})
+	}
+	return WebFileDependency{
+		LocalPath:        path,
+		Checksum:         "sha256:" + sha256,
+		Source:           ubuntuCloudImageURL(arch, serial),
+		RelatedVmConfigs: related,
+		PrepareHook: func() {
+			prepareVersionedWebFileCache(path, "sha256:"+sha256, "ubuntu-24.04-server-cloudimg-*-"+arch+".img", "")
+		},
+		FailureHint: fmt.Sprintf("if the download failed the checksum, the Ubuntu cloud image %s pin %s is wrong (see build/packer/linux/ubuntu/README.md)", arch, serial),
+	}
 }
 
 func virtioWinISOFileVersion(version string) string {
@@ -600,7 +673,8 @@ func webFileDependencyMatchesVMConfig(dep WebFileDependency, vmconfig VirtualMac
 			relatedConfig.OS == vmconfig.OS &&
 			relatedConfig.Arch == vmconfig.Arch &&
 			relatedConfig.UbuntuType == vmconfig.UbuntuType &&
-			string(relatedConfig.VirtualizationEngine) == string(vmconfig.VirtualizationEngine) {
+			string(relatedConfig.VirtualizationEngine) == string(vmconfig.VirtualizationEngine) &&
+			NormalizedInstallSource(relatedConfig.InstallSource) == NormalizedInstallSource(vmconfig.InstallSource) {
 			return true
 		}
 	}
@@ -1200,7 +1274,25 @@ func getWebFileDependencies() []WebFileDependency {
 				HostOs:               HostOsLinux,
 				VirtualizationEngine: VirtualizationEngineQemu,
 			},
+			VirtualMachineConfig{
+				OS:                   "ubuntu",
+				UbuntuType:           "server",
+				Arch:                 "arm64",
+				HostOs:               HostOsDarwin,
+				VirtualizationEngine: VirtualizationEngineUtm,
+				InstallSource:        InstallSourceCloudImage,
+			},
+			VirtualMachineConfig{
+				OS:                   "ubuntu",
+				UbuntuType:           "server",
+				Arch:                 "arm64",
+				HostOs:               HostOsLinux,
+				VirtualizationEngine: VirtualizationEngineQemu,
+				InstallSource:        InstallSourceCloudImage,
+			},
 		),
+		ubuntuCloudImageDependency("amd64"),
+		ubuntuCloudImageDependency("arm64"),
 	}
 }
 

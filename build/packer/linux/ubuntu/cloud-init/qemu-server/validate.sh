@@ -164,6 +164,59 @@ else
 	check_result initramfs fail "build compression override present"
 fi
 
+# Cloud image builds (install_source=cloudimg) seal the guest for a seedless
+# first boot. Installer builds skip these checks.
+if [ "${SW_INSTALL_SOURCE:-installer}" = cloudimg ]; then
+	cloud_init_rc=$(cat /tmp/sailwright-cloud-init-status 2>/dev/null)
+	if [ "$cloud_init_rc" = 0 ]; then
+		check_result cloud_init pass "status exit 0"
+	else
+		check_result cloud_init fail "status exit ${cloud_init_rc:-unknown}"
+	fi
+
+	if [ -e /etc/cloud/cloud-init.disabled ]; then
+		check_result cloud_init_disabled pass "cloud-init.disabled present"
+	else
+		check_result cloud_init_disabled fail "cloud-init.disabled missing"
+	fi
+
+	root_source=$(findmnt -no SOURCE /)
+	root_disk=$(lsblk -no PKNAME "$root_source" | head -n 1)
+	disk_bytes=$(lsblk -bdno SIZE "/dev/$root_disk")
+	filesystem_bytes=$(df -B1 --output=size / | tail -n 1 | tr -d ' ')
+	rootfs_detail="disk=${disk_bytes:-unknown} filesystem=${filesystem_bytes:-unknown} expected_disk=$SW_DISK_SIZE_BYTES"
+	if [ "$disk_bytes" = "$SW_DISK_SIZE_BYTES" ] && [ -n "$filesystem_bytes" ] &&
+		[ "$filesystem_bytes" -ge $((SW_DISK_SIZE_BYTES * 90 / 100)) ]; then
+		check_result rootfs pass "$rootfs_detail"
+	else
+		check_result rootfs fail "$rootfs_detail"
+	fi
+
+	host_key_unit=$(systemctl is-enabled sailwright-ssh-host-keys.service 2>/dev/null)
+	if [ "$host_key_unit" = enabled ]; then
+		check_result ssh_host_key_unit pass enabled
+	else
+		check_result ssh_host_key_unit fail "enablement=${host_key_unit:-unknown}"
+	fi
+
+	host_keys=$(sudo -A sh -c 'ls /etc/ssh/ssh_host_* 2>/dev/null' | wc -l | tr -d ' ')
+	if [ "$host_keys" = 0 ]; then
+		check_result ssh_host_keys pass "no host keys in the image"
+	else
+		check_result ssh_host_keys fail "host key files: $host_keys"
+	fi
+
+	# sshd -T needs a host key; use a throwaway one so the image keeps none.
+	key_dir=$(mktemp -d)
+	if ssh-keygen -q -t ed25519 -N '' -f "$key_dir/host_key" >/dev/null &&
+		sudo -A sshd -T -o "HostKey=$key_dir/host_key" 2>/dev/null | grep -qx 'passwordauthentication yes'; then
+		check_result ssh_password_auth pass "PasswordAuthentication yes"
+	else
+		check_result ssh_password_auth fail "PasswordAuthentication is not yes"
+	fi
+	rm -rf "$key_dir"
+fi
+
 if [ "$SW_VALIDATE_STRICT" = true ]; then
 	exit "$failed"
 fi

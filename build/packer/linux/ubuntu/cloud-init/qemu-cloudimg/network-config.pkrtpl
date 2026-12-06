@@ -1,0 +1,7 @@
+version: 2
+ethernets:
+  default:
+    match:
+      name: "e*"
+    dhcp4: true
+    dhcp6: ${!disable_dhcp6}

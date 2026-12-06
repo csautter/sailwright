@@ -1,0 +1,1015 @@
+package build
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+)
+
+const (
+	ubuntuCloudImageTemplatePath = "build/packer/linux/ubuntu/linux-ubuntu-qemu-cloudimg.pkr.hcl"
+	ubuntuCloudImageSeedDir      = ubuntuQemuSeedDir + "/qemu-cloudimg"
+)
+
+// cloudImageTemplateVars returns the variables the wrappers pass to the cloud image
+// template, with the scratch paths replaced by fixed test values.
+func cloudImageTemplateVars(hostOS, hostArch, arch string, extra map[string]string) map[string]string {
+	vars := map[string]string{
+		"host_os":                   hostOS,
+		"host_arch":                 hostArch,
+		"arch":                      arch,
+		"use_hardware_acceleration": "true",
+		"is_ci":                     "false",
+		"cache_dir":                 "/cache",
+		"build_output_dir":          "/out",
+		"qmp_socket_path":           "/qmp.sock",
+		"artifact_output_path":      "/cache/ubuntu/qemu-ubuntu-server-packer-" + arch + ".qcow2",
+		"iso_url":                   "/cache/linux/cloud.img",
+		"iso_checksum":              "sha256:" + strings.Repeat("0", 64),
+		"cidata_iso_path":           "/seed/cidata.iso",
+		"ubuntu_type":               "server",
+		"headless":                  "true",
+		"vnc_port":                  "5959",
+		"cpus":                      "4",
+		"memory":                    "4096",
+	}
+	for key, value := range extra {
+		vars[key] = value
+	}
+	return vars
+}
+
+// evalCloudImageTemplate evaluates expression with packer console on the cloud
+// image template.
+func evalCloudImageTemplate(t *testing.T, vars map[string]string, expression string) (string, error) {
+	t.Helper()
+
+	packer := requirePacker(t)
+	keys := make([]string, 0, len(vars))
+	for key := range vars {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	args := []string{"console"}
+	for _, key := range keys {
+		args = append(args, "-var", key+"="+vars[key])
+	}
+	args = append(args, ubuntuCloudImageTemplatePath)
+
+	// #nosec G204 -- fixed packer subcommand with test-controlled arguments.
+	cmd := exec.Command(packer, args...)
+	cmd.Dir = repoPath(t, ".")
+	cmd.Env = packerConsoleEnv(t, nil)
+	cmd.Stdin = strings.NewReader(expression + "\n")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("packer console: %w\n%s%s", err, stdout.String(), stderr.String())
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+type cloudImageRendering struct {
+	QemuArgs      [][]string     `json:"qemu_args"`
+	Source        map[string]any `json:"source"`
+	UserData      string         `json:"user_data"`
+	MetaData      string         `json:"meta_data"`
+	NetworkConfig string         `json:"network_config"`
+	Cloudinit     []string       `json:"cloudinit"`
+	AptBase       []string       `json:"apt_base"`
+	Packages      []string       `json:"packages"`
+	Environment   []string       `json:"environment"`
+}
+
+func renderCloudImageTemplate(t *testing.T, vars map[string]string) cloudImageRendering {
+	t.Helper()
+
+	raw, err := evalCloudImageTemplate(t, vars, "jsonencode({"+strings.Join([]string{
+		"qemu_args = local.qemu_args[var.arch]",
+		"source = local.qemu_source",
+		"user_data = local.user_data",
+		"meta_data = local.meta_data",
+		"network_config = local.network_config",
+		"cloudinit = local.cloudinit_commands",
+		"apt_base = local.apt_base_commands",
+		"packages = local.base_packages",
+		"environment = local.finalize_environment",
+	}, ", ")+"})")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rendering cloudImageRendering
+	if err := json.Unmarshal([]byte(raw), &rendering); err != nil {
+		t.Fatalf("decode cloud image rendering %q: %v", raw, err)
+	}
+	return rendering
+}
+
+func flattenQemuArgs(args [][]string) string {
+	parts := make([]string, 0, len(args))
+	for _, arg := range args {
+		parts = append(parts, strings.Join(arg, " "))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func TestUbuntuCloudImageTemplateRendersBothArchitectures(t *testing.T) {
+	t.Parallel()
+
+	installerPassword := regexp.MustCompile(`password: "(\$6\$[^"]+)"`).FindStringSubmatch(readRepoFile(t, ubuntuQemuSeedDir+"/qemu-server/user-data.pkrtpl"))
+	if installerPassword == nil {
+		t.Fatal("no password hash in the installer seed")
+	}
+	installerPackages := evalUbuntuQemuJSON(t, "linux-amd64-kvm-server", nil, nil, `{packages = local.base_packages}`)["packages"]
+
+	for _, tc := range []struct {
+		name, hostOS, hostArch, arch string
+		wantArgs                     []string
+		rejectArgs                   []string
+	}{
+		{name: "linux-amd64-kvm", hostOS: "linux", hostArch: "amd64", arch: "amd64",
+			wantArgs: []string{
+				"-machine q35,vmport=off,i8042=off,hpet=off",
+				"-accel kvm",
+				"-global PIIX4_PM.disable_s3=1",
+				"-netdev user,id=user.0,hostfwd=tcp:127.0.0.1:{{ .SSHHostPort }}-:22",
+			},
+			rejectArgs: []string{"pflash", "efivars"}},
+		{name: "linux-arm64-kvm", hostOS: "linux", hostArch: "arm64", arch: "arm64",
+			wantArgs: []string{
+				"-machine virt,highmem=on",
+				"-cpu host",
+				"-drive file=/cache/qemu-uefi/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd,if=pflash,unit=0,format=raw,readonly=on",
+				"-drive file={{ .OutputDir }}/efivars.fd,if=pflash,unit=1,format=raw",
+			}},
+		{name: "darwin-arm64-hvf", hostOS: "darwin", hostArch: "arm64", arch: "arm64",
+			wantArgs: []string{"-accel hvf", "-machine virt-10.0,highmem=on"}},
+		{name: "linux-arm64-tcg", hostOS: "linux", hostArch: "amd64", arch: "arm64",
+			wantArgs: []string{"-accel tcg,thread=multi,tb-size=1024"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := renderCloudImageTemplate(t, cloudImageTemplateVars(tc.hostOS, tc.hostArch, tc.arch, nil))
+			args := flattenQemuArgs(r.QemuArgs)
+			assertContainsAll(t, "qemu args", args, append(tc.wantArgs,
+				"-device virtio-blk-pci,drive=disk,serial=deadbeef,bootindex=0",
+				"-drive if=none,media=disk,id=disk,format=qcow2,file.filename=/cache/ubuntu/qemu-ubuntu-server-packer-"+tc.arch+".qcow2,discard=unmap,detect-zeroes=unmap",
+				"-drive if=none,id=cidata,format=raw,file=/seed/cidata.iso,readonly=true",
+				"-device virtio-blk-pci,drive=cidata",
+			)...)
+			for _, reject := range tc.rejectArgs {
+				if strings.Contains(args, reject) {
+					t.Errorf("qemu args contain %q:\n%s", reject, args)
+				}
+			}
+			// The cloud image in the cache is never a VM drive: the VM boots the converted copy.
+			if strings.Contains(args, "/cache/linux/cloud.img") {
+				t.Errorf("qemu args attach the cached cloud image:\n%s", args)
+			}
+
+			for key, want := range map[string]any{
+				"disk_image":       true,
+				"use_backing_file": true,
+				"skip_resize_disk": true,
+				"iso_url":          "/cache/linux/cloud.img",
+				"iso_checksum":     "sha256:" + strings.Repeat("0", 64),
+				"vm_name":          "linux-ubuntu-server-cloudimg-packer-" + tc.arch,
+				"efi_boot":         tc.arch == "arm64",
+				"output_directory": "/out",
+			} {
+				if got := r.Source[key]; got != want {
+					t.Errorf("qemu source %s = %v, want %v", key, got, want)
+				}
+			}
+			if tc.arch == "arm64" && r.Source["efi_firmware_vars"] != "/cache/qemu-uefi/usr/share/AAVMF/AAVMF_VARS.fd" {
+				t.Errorf("arm64 must start from the pristine AAVMF vars template, got %v", r.Source["efi_firmware_vars"])
+			}
+
+			assertContainsAll(t, "user-data", r.UserData,
+				"#cloud-config\n",
+				"  - name: packer\n",
+				"groups: [adm, cdrom, dip, lxd, plugdev, sudo, users]",
+				`passwd: "`+installerPassword[1]+`"`,
+				"lock_passwd: false",
+				"ssh_pwauth: true",
+				"disable_root: true",
+				"locale: de_DE.UTF-8",
+				"keyboard:\n  layout: de\n",
+				"timezone: Etc/UTC",
+				"growpart:\n  mode: auto\n",
+				"resize_rootfs: true",
+				"package_update: false",
+				"package_upgrade: false",
+			)
+			for _, reject := range []string{"- default", "NOPASSWD", "apt:", "proxy"} {
+				if strings.Contains(r.UserData, reject) {
+					t.Errorf("user-data contains %q:\n%s", reject, r.UserData)
+				}
+			}
+			if !regexp.MustCompile(`^instance-id: sailwright-cloudimg-[0-9a-f-]{36}\nlocal-hostname: ubuntu-server\n$`).MatchString(r.MetaData) {
+				t.Errorf("unexpected meta-data %q", r.MetaData)
+			}
+			if r.NetworkConfig != "version: 2\nethernets:\n  default:\n    match:\n      name: \"e*\"\n    dhcp4: true\n    dhcp6: true\n" {
+				t.Errorf("unexpected network-config %q", r.NetworkConfig)
+			}
+
+			got := make([]any, 0, len(r.Packages))
+			for _, pkg := range r.Packages {
+				got = append(got, pkg)
+			}
+			if fmt.Sprint(got) != fmt.Sprint(installerPackages) {
+				t.Errorf("packages %v, want the installer list %v", got, installerPackages)
+			}
+
+			cloudinit := strings.Join(r.Cloudinit, "\n")
+			assertContainsAll(t, "cloud-init wait", cloudinit,
+				"echo 'SW_BENCH_PHASE cloudinit start'",
+				"sudo -A cloud-init status --wait >/dev/null || cloud_init_rc=$?",
+				"/tmp/sailwright-cloud-init-status",
+				`if [ "$cloud_init_rc" -ne 0 ]`,
+				"cloud-init status --long",
+				"/var/log/cloud-init.log",
+				"exit 1",
+				"echo 'SW_BENCH_PHASE cloudinit end'",
+			)
+			wantApt := []string{
+				"echo 'SW_BENCH_PHASE apt_base start'",
+				"echo 'Updating package lists...'",
+				"sudo -A apt-get update -q --error-on=any",
+				"echo 'Installing base packages...'",
+				"sudo -A apt-get install -y " + strings.Join(r.Packages, " "),
+				"echo 'Installing security updates...'",
+				"sudo -A unattended-upgrade --verbose",
+				"echo 'SW_BENCH_PHASE apt_base end'",
+			}
+			if !slices.Equal(r.AptBase, wantApt) {
+				t.Errorf("apt_base commands\n%q\nwant\n%q", r.AptBase, wantApt)
+			}
+			if !slices.Contains(r.Environment, "SW_DISK_SIZE_BYTES=68719476736") {
+				t.Errorf("finalize environment %v lacks the 64 GiB default disk size", r.Environment)
+			}
+		})
+	}
+}
+
+func TestUbuntuCloudImageTemplateGivesEachBuildANewInstanceID(t *testing.T) {
+	t.Parallel()
+
+	vars := cloudImageTemplateVars("linux", "amd64", "amd64", nil)
+	first := renderCloudImageTemplate(t, vars).MetaData
+	second := renderCloudImageTemplate(t, vars).MetaData
+	if first == second {
+		t.Errorf("two renderings share the instance-id: %q", first)
+	}
+}
+
+func TestUbuntuCloudImageTemplateAppliesPerfSwitches(t *testing.T) {
+	t.Parallel()
+
+	r := renderCloudImageTemplate(t, cloudImageTemplateVars("linux", "amd64", "amd64", map[string]string{
+		"perf_apt_proxy":          "http://10.0.2.2:3142",
+		"perf_disable_dhcp6":      "true",
+		"perf_batch_apt":          "true",
+		"perf_disk_cache":         "unsafe",
+		"perf_disk_discard":       "ignore",
+		"perf_disk_detect_zeroes": "off",
+		"cloud_disk_size_gib":     "20",
+	}))
+	assertContainsAll(t, "user-data", r.UserData, "apt:\n  proxy: \"http://10.0.2.2:3142\"\n")
+	if !strings.Contains(r.NetworkConfig, "dhcp6: false") {
+		t.Errorf("network-config keeps DHCPv6: %q", r.NetworkConfig)
+	}
+	assertContainsAll(t, "apt_base", strings.Join(r.AptBase, "\n"),
+		"sudo -A apt-get -o Acquire::Languages=none -o 'Acquire::http::Proxy=http://10.0.2.2:3142' update -q --error-on=any")
+	assertContainsAll(t, "qemu args", flattenQemuArgs(r.QemuArgs), "discard=ignore,detect-zeroes=off,cache=unsafe")
+	for _, want := range []string{"SW_APT_PROXY=true", "SW_DISABLE_DHCP6=true", "SW_DISK_SIZE_BYTES=21474836480"} {
+		if !slices.Contains(r.Environment, want) {
+			t.Errorf("finalize environment %v lacks %s", r.Environment, want)
+		}
+	}
+}
+
+// packer console does not run variable validation blocks and packer validate needs
+// the QEMU plugin, so evaluate each validation condition directly.
+func TestUbuntuCloudImageTemplateRejectsUnsupportedSettings(t *testing.T) {
+	t.Parallel()
+
+	template := readRepoFile(t, ubuntuCloudImageTemplatePath)
+	for _, tc := range []struct {
+		name, invalid, message string
+	}{
+		{"ubuntu_type", "desktop", "supports only ubuntu_type=server"},
+		{"cidata_iso_path", "", "must name the CIDATA ISO"},
+		{"cloud_disk_size_gib", "3", "whole number of at least 4"},
+		{"cloud_disk_size_gib", "10.5", "whole number of at least 4"},
+		{"perf_amd64_disk_interface", "virtio", "does not apply to the cloud image install source"},
+		{"perf_export_method", "mv", "does not apply to the cloud image install source"},
+		{"perf_minimal_source", "true", "does not apply to the cloud image install source"},
+		{"perf_autoinstall_virtual_kernel", "true", "does not apply to the cloud image install source"},
+		{"perf_keep_installer_kernel", "true", "does not apply to the cloud image install source"},
+		{"perf_skip_optional_software", "true", "does not apply to the cloud image install source"},
+	} {
+		t.Run(tc.name+"="+tc.invalid, func(t *testing.T) {
+			t.Parallel()
+
+			block, ok := textBetween(template, "variable \""+tc.name+"\" {\n", "\n}\n")
+			if !ok {
+				t.Fatalf("variable %s is not declared", tc.name)
+			}
+			condition := regexp.MustCompile(`(?m)^\s*condition\s*=\s*(.+)$`).FindStringSubmatch(block)
+			message := regexp.MustCompile(`(?m)^\s*error_message\s*=\s*"(.+)"$`).FindStringSubmatch(block)
+			if condition == nil || message == nil || !strings.Contains(message[1], tc.message) {
+				t.Fatalf("variable %s has no validation with a message about %q", tc.name, tc.message)
+			}
+			// The wrappers' values and the defaults pass; the invalid value fails.
+			invalid := cloudImageTemplateVars("linux", "amd64", "amd64", map[string]string{tc.name: tc.invalid})
+			for want, vars := range map[string]map[string]string{
+				"true":  cloudImageTemplateVars("linux", "amd64", "amd64", nil),
+				"false": invalid,
+			} {
+				got, err := evalCloudImageTemplate(t, vars, condition[1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != want {
+					t.Errorf("validation of %s=%q: got %s, want %s", tc.name, vars[tc.name], got, want)
+				}
+			}
+		})
+	}
+}
+
+// The installer template, its seed and its wrapper arguments stay untouched by the
+// cloud image: the golden tests cover the template, this covers the wrapper argv.
+func TestQemuUbuntuBuildArgsAddInstallSourceOnlyForCloudImage(t *testing.T) {
+	base := VirtualMachineConfig{
+		OS: "ubuntu", UbuntuType: "server", Arch: "amd64",
+		HostOs: HostOsLinux, VirtualizationEngine: VirtualizationEngineQemu,
+		VncPort: 5901, Cpus: 2, MemoryMB: 2048,
+	}
+	for source, want := range map[string]bool{"": false, InstallSourceInstaller: false, InstallSourceCloudImage: true} {
+		config := base
+		config.InstallSource = source
+		args := qemuUbuntuBuildArgs(config, "/wrapper.sh")
+		index := slices.Index(args, "--install-source")
+		if got := index >= 0; got != want {
+			t.Errorf("install source %q: --install-source present = %v, want %v (%v)", source, got, want, args)
+		}
+		if want && (index+1 >= len(args) || args[index+1] != InstallSourceCloudImage) {
+			t.Errorf("install source %q: args %v", source, args)
+		}
+	}
+}
+
+func TestValidateInstallSource(t *testing.T) {
+	server := VirtualMachineConfig{OS: "ubuntu", UbuntuType: "server", Arch: "arm64", HostOs: HostOsLinux, VirtualizationEngine: VirtualizationEngineQemu}
+	for _, tc := range []struct {
+		name   string
+		modify func(*VirtualMachineConfig)
+		want   string
+	}{
+		{name: "empty means installer", modify: func(c *VirtualMachineConfig) { c.OS = "windows11"; c.UbuntuType = "" }},
+		{name: "installer everywhere", modify: func(c *VirtualMachineConfig) { c.InstallSource = InstallSourceInstaller; c.UbuntuType = "desktop" }},
+		{name: "cloud image on Linux QEMU", modify: func(c *VirtualMachineConfig) { c.InstallSource = InstallSourceCloudImage }},
+		{name: "cloud image on macOS UTM", modify: func(c *VirtualMachineConfig) {
+			c.InstallSource = InstallSourceCloudImage
+			c.HostOs = HostOsDarwin
+			c.VirtualizationEngine = VirtualizationEngineUtm
+		}},
+		{name: "unknown source", modify: func(c *VirtualMachineConfig) { c.InstallSource = "netboot" }, want: `invalid install source "netboot"`},
+		{name: "desktop", modify: func(c *VirtualMachineConfig) {
+			c.InstallSource = InstallSourceCloudImage
+			c.UbuntuType = "desktop"
+		}, want: "only available for the server type"},
+		{name: "other OS", modify: func(c *VirtualMachineConfig) {
+			c.InstallSource = InstallSourceCloudImage
+			c.OS = "windows11"
+		}, want: "only available for ubuntu"},
+		{name: "Hyper-V", modify: func(c *VirtualMachineConfig) {
+			c.InstallSource = InstallSourceCloudImage
+			c.HostOs = HostOsWindows
+			c.VirtualizationEngine = VirtualizationEngineHyperv
+		}, want: "only available for QEMU builds"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := server
+			tc.modify(&config)
+			err := ValidateInstallSource(config)
+			if tc.want == "" && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("error %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestUbuntuCloudImagePinsAreConsistent(t *testing.T) {
+	t.Parallel()
+
+	serialFormat := regexp.MustCompile(`^[0-9]{8}(\.[0-9]+)?$`)
+	shaFormat := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	for _, arch := range []string{"amd64", "arm64"} {
+		serial, sha, err := ubuntuCloudImagePin(arch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !serialFormat.MatchString(serial) || !shaFormat.MatchString(sha) {
+			t.Errorf("%s pin %q / %q is malformed", arch, serial, sha)
+		}
+		wantURL := "https://cloud-images.ubuntu.com/releases/noble/release-" + serial + "/ubuntu-24.04-server-cloudimg-" + arch + ".img"
+		if got := ubuntuCloudImageURL(arch, serial); got != wantURL {
+			t.Errorf("URL %q, want %q", got, wantURL)
+		}
+		dep := ubuntuCloudImageDependency(arch)
+		if dep.Source != wantURL || dep.Checksum != "sha256:"+sha {
+			t.Errorf("%s dependency %s %s does not follow the pin", arch, dep.Source, dep.Checksum)
+		}
+		if filepath.Base(dep.LocalPath) != "ubuntu-24.04-server-cloudimg-"+serial+"-"+arch+".img" {
+			t.Errorf("%s cache name %q does not carry the serial", arch, filepath.Base(dep.LocalPath))
+		}
+
+		upper := strings.ToUpper(arch)
+		for _, script := range []string{ubuntuQemuScriptPath, ubuntuMacOSQemuScriptPath} {
+			wrapper := readRepoFile(t, script)
+			assertContainsAll(t, script, wrapper,
+				fmt.Sprintf("UBUNTU_CLOUDIMG_%s_SERIAL=\"%s\"\n", upper, serial),
+				fmt.Sprintf("UBUNTU_CLOUDIMG_%s_SHA256=\"%s\"\n", upper, sha),
+				"https://cloud-images.ubuntu.com/releases/noble/release-${serial}/ubuntu-24.04-server-cloudimg-${arch}.img",
+				"$cache_dir/linux/ubuntu-24.04-server-cloudimg-${serial}-${arch}.img",
+			)
+		}
+	}
+	if _, _, err := ubuntuCloudImagePin("riscv64"); err == nil {
+		t.Error("an unpinned architecture returned a pin")
+	}
+}
+
+// Renovate updates the serial and the digest of each architecture together, from
+// the Simple Streams index, in one grouped pull request.
+func TestRenovateUpdatesUbuntuCloudImagePins(t *testing.T) {
+	t.Parallel()
+
+	var config struct {
+		CustomManagers []struct {
+			ManagerFilePatterns []string `json:"managerFilePatterns"`
+			MatchStrings        []string `json:"matchStrings"`
+			DepNameTemplate     string   `json:"depNameTemplate"`
+		} `json:"customManagers"`
+		CustomDatasources map[string]struct {
+			DefaultRegistryURLTemplate string   `json:"defaultRegistryUrlTemplate"`
+			Format                     string   `json:"format"`
+			Transform                  []string `json:"transformTemplates"`
+		} `json:"customDatasources"`
+		PackageRules []struct {
+			MatchPackageNames []string `json:"matchPackageNames"`
+			GroupName         string   `json:"groupName"`
+		} `json:"packageRules"`
+	}
+	if err := json.Unmarshal([]byte(readRepoFile(t, "renovate.json")), &config); err != nil {
+		t.Fatal(err)
+	}
+	grouped := map[string]bool{}
+	for _, rule := range config.PackageRules {
+		if rule.GroupName == "Ubuntu cloud images" {
+			for _, name := range rule.MatchPackageNames {
+				grouped[name] = true
+			}
+		}
+	}
+
+	for _, arch := range []string{"amd64", "arm64"} {
+		depName := "ubuntu-cloudimg-noble-" + arch
+		datasource, ok := config.CustomDatasources[depName]
+		if !ok {
+			t.Fatalf("no custom datasource %s", depName)
+		}
+		if datasource.Format != "json" || datasource.DefaultRegistryURLTemplate != "https://cloud-images.ubuntu.com/releases/streams/v1/com.ubuntu.cloud:released:download.json" ||
+			len(datasource.Transform) != 1 || !strings.Contains(datasource.Transform[0], `"com.ubuntu.cloud:server:24.04:`+arch+`"`) ||
+			!strings.Contains(datasource.Transform[0], `"digest"`) {
+			t.Errorf("datasource %s does not read serial and digest of %s from the Simple Streams index: %+v", depName, arch, datasource)
+		}
+		if !grouped[depName] {
+			t.Errorf("%s is not in the Ubuntu cloud images group", depName)
+		}
+
+		serial, sha, err := ubuntuCloudImagePin(arch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"pkg/build/dependencies.go", ubuntuQemuScriptPath, ubuntuMacOSQemuScriptPath} {
+			content := readRepoFile(t, path)
+			found := false
+			for _, manager := range config.CustomManagers {
+				covers := false
+				for _, pattern := range manager.ManagerFilePatterns {
+					re, err := regexp.Compile(strings.TrimSuffix(strings.TrimPrefix(pattern, "/"), "/"))
+					if err == nil && re.MatchString(path) {
+						covers = true
+					}
+				}
+				if !covers {
+					continue
+				}
+				for _, matchString := range manager.MatchStrings {
+					re, err := regexp.Compile(matchString)
+					if err != nil {
+						continue
+					}
+					for _, match := range re.FindAllStringSubmatch(content, -1) {
+						name := match[re.SubexpIndex("depName")]
+						if re.SubexpIndex("depName") < 0 || name != depName {
+							continue
+						}
+						found = true
+						if got := match[re.SubexpIndex("currentValue")]; got != serial {
+							t.Errorf("%s: Renovate captures serial %q, want %q", path, got, serial)
+						}
+						if index := re.SubexpIndex("currentDigest"); index < 0 || match[index] != sha {
+							t.Errorf("%s: Renovate does not capture the %s digest next to the serial", path, arch)
+						}
+					}
+				}
+			}
+			if !found {
+				t.Errorf("%s: no Renovate regex manager updates %s", path, depName)
+			}
+		}
+	}
+}
+
+func TestUbuntuCloudImageDependenciesFollowInstallSource(t *testing.T) {
+	t.Parallel()
+
+	config := func(arch, source string) VirtualMachineConfig {
+		return VirtualMachineConfig{OS: "ubuntu", UbuntuType: "server", Arch: arch, HostOs: HostOsLinux,
+			VirtualizationEngine: VirtualizationEngineQemu, InstallSource: source}
+	}
+	matching := func(vm VirtualMachineConfig) []string {
+		var names []string
+		for _, dep := range getWebFileDependencies() {
+			if webFileDependencyMatchesVMConfig(dep, vm) {
+				names = append(names, filepath.Base(dep.LocalPath))
+			}
+		}
+		return names
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		serial, _, err := ubuntuCloudImagePin(arch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cloudImage := ubuntuCloudImageCacheName(arch, serial)
+		cloud := matching(config(arch, InstallSourceCloudImage))
+		if !slices.Contains(cloud, cloudImage) {
+			t.Errorf("%s cloud image build does not download %s: %v", arch, cloudImage, cloud)
+		}
+		for _, name := range cloud {
+			if strings.Contains(name, "live-server") {
+				t.Errorf("%s cloud image build downloads the installer ISO %s", arch, name)
+			}
+		}
+		for _, source := range []string{"", InstallSourceInstaller} {
+			if slices.Contains(matching(config(arch, source)), cloudImage) {
+				t.Errorf("%s installer build downloads the cloud image", arch)
+			}
+		}
+		if arch == "arm64" && !slices.ContainsFunc(cloud, func(name string) bool { return strings.HasPrefix(name, "qemu-efi-aarch64") }) {
+			t.Errorf("arm64 cloud image build does not download the AAVMF firmware: %v", cloud)
+		}
+	}
+}
+
+func TestBuildReusesArtifactOnlyFromRequestedInstallSource(t *testing.T) {
+	t.Parallel()
+
+	newConfig := func(t *testing.T, source string) (VirtualMachineConfig, string) {
+		artifact := filepath.Join(t.TempDir(), "qemu-ubuntu-server-packer-amd64.qcow2")
+		return VirtualMachineConfig{OS: "ubuntu", UbuntuType: "server", Arch: "amd64", HostOs: HostOsLinux,
+			VirtualizationEngine: VirtualizationEngineQemu, InstallSource: source,
+			ExpectedBuildArtifacts: []string{artifact}}, artifact
+	}
+	for _, tc := range []struct {
+		name      string
+		recorded  string
+		unmarked  bool
+		requested string
+		reuse     bool
+	}{
+		{name: "unmarked counts as installer", unmarked: true, requested: "", reuse: true},
+		{name: "unmarked rebuilds for cloud image", unmarked: true, requested: InstallSourceCloudImage},
+		{name: "installer reused by installer", recorded: InstallSourceInstaller, requested: InstallSourceInstaller, reuse: true},
+		{name: "installer rebuilt for cloud image", recorded: "", requested: InstallSourceCloudImage},
+		{name: "cloud image reused by cloud image", recorded: InstallSourceCloudImage, requested: InstallSourceCloudImage, reuse: true},
+		{name: "cloud image rebuilt for installer", recorded: InstallSourceCloudImage, requested: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			config, artifact := newConfig(t, tc.requested)
+			writeTestFile(t, artifact, "image")
+			if !tc.unmarked {
+				if err := markBuildArtifactsCompleteWithInstallSource([]string{artifact}, false, tc.recorded); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reuse, err := checkIfBuildArtifactsExist(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reuse != tc.reuse {
+				t.Errorf("build reuses the artifact = %v, want %v", reuse, tc.reuse)
+			}
+			// Deploys use any usable artifact, whatever it was built from.
+			exists, err := BuildArtifactsExistQuiet(config)
+			if err != nil || !exists {
+				t.Errorf("deploy existence check = %v, %v; want true", exists, err)
+			}
+		})
+	}
+}
+
+func TestInstallerCompletionMarkerHasNoInstallSource(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	installer := filepath.Join(dir, "installer.qcow2")
+	cloud := filepath.Join(dir, "cloud.qcow2")
+	writeTestFile(t, installer, "image")
+	writeTestFile(t, cloud, "image")
+	if err := markBuildArtifactsCompleteWithInstallSource([]string{installer}, false, InstallSourceInstaller); err != nil {
+		t.Fatal(err)
+	}
+	if err := markBuildArtifactsCompleteWithInstallSource([]string{cloud}, false, InstallSourceCloudImage); err != nil {
+		t.Fatal(err)
+	}
+	read := func(artifact string) string {
+		data, err := os.ReadFile(artifactCompletionMarkerPath(artifact))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if marker := read(installer); strings.Contains(marker, "install_source") {
+		t.Errorf("installer marker records an install source: %s", marker)
+	}
+	if marker := read(cloud); !regexp.MustCompile(`"install_source":\s*"cloudimg"`).MatchString(marker) {
+		t.Errorf("cloud image marker lacks its install source: %s", marker)
+	}
+	assertArtifactState(t, ArtifactStateExists, installer, cloud)
+}
+
+// cloudImageWrapperFixture prepares a project root with the wrappers, both templates,
+// the seed helpers and shims for the host tools.
+func cloudImageWrapperFixture(t *testing.T, script string) string {
+	t.Helper()
+
+	root := t.TempDir()
+	writeTemplateInto(t, root, readRepoFile(t, ubuntuQemuTemplatePath))
+	writeQemuTestFile(t, root, ubuntuCloudImageTemplatePath, readRepoFile(t, ubuntuCloudImageTemplatePath), 0o600)
+	for _, file := range []string{"user-data.pkrtpl", "meta-data.pkrtpl", "network-config.pkrtpl", "finalize.sh"} {
+		path := ubuntuCloudImageSeedDir + "/" + file
+		writeQemuTestFile(t, root, path, readRepoFile(t, path), 0o600)
+	}
+	for _, path := range []string{script, ubuntuQemuSeedDir + "/qemu-server/create-cidata.sh", ubuntuQemuSeedDir + "/qemu-server/validate.sh"} {
+		writeQemuTestFile(t, root, path, readRepoFile(t, path), 0o600)
+	}
+	writeQemuTestFile(t, root, "scripts/macos/download-arm64-uefi.sh", "exit 0\n", 0o600)
+	for _, firmware := range []string{"AAVMF_CODE.no-secboot.fd", "AAVMF_VARS.fd"} {
+		writeQemuTestFile(t, root, "cache/qemu-uefi/usr/share/AAVMF/"+firmware, "fixture", 0o600)
+	}
+	const shim = `#!/usr/bin/env bash
+printf '%s\n' "${0##*/} $*" >> "$TEST_CALLS"
+case "${0##*/}" in
+    uname) if [[ "$1" == -s ]]; then echo "$TEST_HOST_OS"; else echo x86_64; fi ;;
+    sha256sum|shasum) echo "$TEST_IMAGE_CHECKSUM fixture" ;;
+    curl) exit 1 ;;
+    qemu-img)
+        case "$1" in
+            info) if [[ "$2" == --output=json ]]; then printf '{\n    "virtual-size": %s,\n    "format": "qcow2"\n}\n' "$TEST_VIRTUAL_SIZE"; fi ;;
+            convert|resize) ;;
+            *) exit 99 ;;
+        esac ;;
+    packer)
+        case "$1" in
+            init) exit 0 ;;
+            console) exec "$TEST_PACKER" "$@" ;;
+            build) printf '%s\n' "$@" > "$TEST_BUILD_ARGS" ;;
+            *) exit 99 ;;
+        esac ;;
+    *) exit 99 ;;
+esac
+`
+	for _, name := range []string{"uname", "sha256sum", "shasum", "qemu-img", "packer", "curl"} {
+		writeQemuTestFile(t, root, "bin/"+name, shim, 0o700)
+	}
+	return root
+}
+
+func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("the Ubuntu wrappers need a Unix shell")
+	}
+	packer := requirePacker(t)
+	if _, err := exec.LookPath("xorriso"); err != nil {
+		t.Skip("xorriso is needed to create and extract the CIDATA seed")
+	}
+
+	for script, host := range map[string]string{
+		ubuntuQemuScriptPath:      "Linux",
+		ubuntuMacOSQemuScriptPath: "Darwin",
+	} {
+		for _, tc := range []struct {
+			name, arch, ubuntuType, diskSize, checksum string
+			virtualSize                                int64
+			wantError                                  string
+		}{
+			{name: "amd64", arch: "amd64", ubuntuType: "server"},
+			{name: "arm64 with 20G", arch: "arm64", ubuntuType: "server", diskSize: "20"},
+			{name: "checksum mismatch", arch: "amd64", ubuntuType: "server", checksum: strings.Repeat("f", 64), wantError: "Checksum mismatch"},
+			{name: "disk smaller than image", arch: "amd64", ubuntuType: "server", diskSize: "4", virtualSize: 5 << 30, wantError: "smaller than the cloud image"},
+			{name: "invalid disk size", arch: "amd64", ubuntuType: "server", diskSize: "3", wantError: "Invalid cloud disk size"},
+			{name: "desktop", arch: "amd64", ubuntuType: "desktop", wantError: "builds only the server type"},
+		} {
+			t.Run(host+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				root := cloudImageWrapperFixture(t, script)
+				serial, sha, err := ubuntuCloudImagePin(tc.arch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				image := filepath.Join(root, "cache/linux", ubuntuCloudImageCacheName(tc.arch, serial))
+				writeQemuTestFile(t, root, "cache/linux/"+ubuntuCloudImageCacheName(tc.arch, serial), "fixture", 0o600)
+				checksum := sha
+				if tc.checksum != "" {
+					checksum = tc.checksum
+				}
+				virtualSize := tc.virtualSize
+				if virtualSize == 0 {
+					virtualSize = 3758096384
+				}
+				dir := t.TempDir()
+				calls := filepath.Join(dir, "calls")
+				buildArgs := filepath.Join(dir, "build.args")
+				artifact := filepath.Join(dir, "staged.qcow2")
+				env := map[string]string{
+					"PATH":                     filepath.Join(root, "bin") + string(os.PathListSeparator) + os.Getenv("PATH"),
+					"DEV_ALCHEMY_APP_DATA_DIR": root,
+					"DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION": "true",
+					"TEST_HOST_OS":        host,
+					"TEST_IMAGE_CHECKSUM": checksum,
+					"TEST_VIRTUAL_SIZE":   fmt.Sprint(virtualSize),
+					"TEST_PACKER":         packer,
+					"TEST_CALLS":          calls,
+					"TEST_BUILD_ARGS":     buildArgs,
+				}
+				if tc.diskSize != "" {
+					env["PKR_VAR_cloud_disk_size_gib"] = tc.diskSize
+				}
+				cmd := exec.Command("bash", script, "--project-root", root, "--arch", tc.arch, "--ubuntu-type", tc.ubuntuType,
+					"--install-source", "cloudimg", "--artifact-output-path", artifact)
+				cmd.Dir = root
+				cmd.Env = packerConsoleEnv(t, env)
+				output, err := cmd.CombinedOutput()
+				callLog, _ := os.ReadFile(calls)
+				if tc.wantError != "" {
+					if err == nil || !strings.Contains(string(output), tc.wantError) {
+						t.Fatalf("wrapper error %v, want %q\n%s", err, tc.wantError, output)
+					}
+					if strings.Contains(string(callLog), "qemu-img convert") || strings.Contains(string(callLog), "packer build") {
+						t.Errorf("wrapper continued after the failure:\n%s", callLog)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("wrapper failed: %v\n%s", err, output)
+				}
+
+				size := "64G"
+				if tc.diskSize != "" {
+					size = tc.diskSize + "G"
+				}
+				assertContainsAll(t, "tool calls", string(callLog),
+					"qemu-img convert -O qcow2 "+image+" "+artifact+"\n",
+					"qemu-img resize "+artifact+" "+size+"\n",
+				)
+				if strings.Contains(string(callLog), "qemu-img create") {
+					t.Errorf("cloud image build created an empty disk:\n%s", callLog)
+				}
+				data, err := os.ReadFile(buildArgs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				args := strings.Split(strings.TrimSpace(string(data)), "\n")
+				if args[len(args)-1] != ubuntuCloudImageTemplatePath {
+					t.Errorf("packer build template %q, want %q", args[len(args)-1], ubuntuCloudImageTemplatePath)
+				}
+				var cidata string
+				for _, arg := range args {
+					if value, ok := strings.CutPrefix(arg, "cidata_iso_path="); ok {
+						cidata = value
+					}
+				}
+				assertContainsAll(t, "packer build args", string(data),
+					"iso_url="+image+"\n",
+					"iso_checksum=sha256:"+sha+"\n",
+					"artifact_output_path="+artifact+"\n",
+					"ubuntu_type=server\n",
+					"cloud_disk_size_gib="+strings.TrimSuffix(size, "G")+"\n",
+				)
+				if cidata == "" || strings.HasPrefix(cidata, root) {
+					t.Errorf("the CIDATA seed %q must be outside the cache and the project", cidata)
+				}
+				if _, err := os.Stat(cidata); !os.IsNotExist(err) {
+					t.Errorf("the CIDATA seed %s outlives the build: %v", cidata, err)
+				}
+				if strings.Contains(string(callLog), "live-server") {
+					t.Errorf("cloud image build touched the installer ISO:\n%s", callLog)
+				}
+			})
+		}
+	}
+}
+
+// The wrapper renders the CIDATA seed into a separate directory; this extracts it to
+// check that the three NoCloud files carry the template's renderings.
+func TestUbuntuCloudImageSeedHasNoCloudFiles(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("the seed helper needs a Unix shell")
+	}
+	packer := requirePacker(t)
+	if _, err := exec.LookPath("xorriso"); err != nil {
+		t.Skip("xorriso is needed to create and extract the CIDATA seed")
+	}
+
+	root := cloudImageWrapperFixture(t, ubuntuQemuScriptPath)
+	dir := t.TempDir()
+	seed := filepath.Join(dir, "cidata.iso")
+	vars := cloudImageTemplateVars("linux", "amd64", "amd64", map[string]string{"perf_disable_dhcp6": "true"})
+	args := []string{ubuntuQemuSeedDir + "/qemu-server/create-cidata.sh", ubuntuCloudImageTemplatePath, "cloudimg"}
+	keys := make([]string, 0, len(vars))
+	for key := range vars {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		args = append(args, "-var", key+"="+vars[key])
+	}
+	cmd := exec.Command("bash", args...)
+	cmd.Dir = root
+	cmd.Env = packerConsoleEnv(t, map[string]string{
+		"PATH":          filepath.Join(root, "bin") + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"CIDATA_OUTPUT": seed,
+		"TEST_PACKER":   packer,
+		"TEST_CALLS":    filepath.Join(dir, "calls"),
+	})
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("seed helper failed: %v\n%s", err, output)
+	}
+	extract := filepath.Join(dir, "seed")
+	if output, err := exec.Command("xorriso", "-osirrox", "on", "-indev", seed, "-extract", "/", extract).CombinedOutput(); err != nil {
+		t.Fatalf("extract seed: %v\n%s", err, output)
+	}
+	if output, err := exec.Command("xorriso", "-indev", seed, "-pvd_info").CombinedOutput(); err != nil || !regexp.MustCompile(`Volume Id\s*:\s*cidata\b`).Match(output) {
+		t.Errorf("seed volume is not cidata: %v\n%s", err, output)
+	}
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(extract, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	assertContainsAll(t, "user-data", read("user-data"), "#cloud-config\n", "ssh_pwauth: true")
+	assertContainsAll(t, "meta-data", read("meta-data"), "instance-id: sailwright-cloudimg-", "local-hostname: ubuntu-server")
+	assertContainsAll(t, "network-config", read("network-config"), "version: 2\n", "dhcp6: false")
+}
+
+func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("the guest validation script needs a Unix shell")
+	}
+	const diskBytes = "68719476736"
+	for _, tc := range []struct {
+		name   string
+		config map[string]string
+		files  map[string]string
+		failed []string
+	}{
+		{name: "sealed image"},
+		{name: "degraded cloud-init", files: map[string]string{"tmp/sailwright-cloud-init-status": "2\n"}, failed: []string{"cloud_init"}},
+		{name: "cloud-init still enabled and keys left", files: map[string]string{
+			"etc/cloud/cloud-init.disabled": "", "etc/ssh/ssh_host_ed25519_key": "key",
+		}, failed: []string{"cloud_init_disabled", "ssh_host_keys"}},
+		{name: "root file system not grown", config: map[string]string{"TEST_FS_BYTES": "3000000000"}, failed: []string{"rootfs"}},
+		{name: "disk not resized", config: map[string]string{"TEST_DISK_BYTES": "3758096384"}, failed: []string{"rootfs"}},
+		{name: "host key unit missing and password auth off", config: map[string]string{
+			"TEST_HOST_KEY_UNIT": "disabled", "TEST_PASSWORD_AUTH": "no",
+		}, failed: []string{"ssh_host_key_unit", "ssh_password_auth"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			validator := readRepoFile(t, ubuntuQemuSeedDir+"/qemu-server/validate.sh")
+			for _, path := range []string{"/etc/", "/tmp/sailwright-"} {
+				validator = strings.ReplaceAll(validator, path, dir+path)
+			}
+			// Only the cloud image checks matter here: stop the generic checks early.
+			start := strings.Index(validator, "# Cloud image builds")
+			if start < 0 {
+				t.Fatal("validate.sh has no cloud image section")
+			}
+			validator = validator[:strings.Index(validator, "# Ubuntu's linux-virtual")] + validator[start:]
+			writeQemuTestFile(t, dir, "validate.sh", validator, 0o600)
+			files := map[string]string{
+				"tmp/sailwright-cloud-init-status": "0\n",
+				"etc/cloud/cloud-init.disabled":    "",
+			}
+			for name, content := range tc.files {
+				if _, ok := files[name]; ok && content == "" {
+					delete(files, name)
+					continue
+				}
+				files[name] = content
+			}
+			for name, content := range files {
+				writeQemuTestFile(t, dir, name, content, 0o600)
+			}
+			const shim = `#!/bin/sh
+case "${0##*/}" in
+    sudo) shift; exec "$@" ;;
+    findmnt) echo /dev/vda1 ;;
+    lsblk)
+        case "$*" in
+            "-no PKNAME /dev/vda1") echo vda ;;
+            "-bdno SIZE /dev/vda") echo "$TEST_DISK_BYTES" ;;
+            *) exit 99 ;;
+        esac ;;
+    df) printf '        1B-blocks\n%s\n' "$TEST_FS_BYTES" ;;
+    systemctl) [ "$*" = "is-enabled sailwright-ssh-host-keys.service" ] || exit 99; echo "$TEST_HOST_KEY_UNIT" ;;
+    ssh-keygen) : > "$7"; : > "$7.pub" ;;
+    sshd) [ "$1" = -T ] || exit 99; echo "passwordauthentication $TEST_PASSWORD_AUTH" ;;
+    *) exit 99 ;;
+esac
+`
+			for _, command := range []string{"sudo", "findmnt", "lsblk", "df", "systemctl", "ssh-keygen", "sshd"} {
+				writeQemuTestFile(t, dir, "bin/"+command, shim, 0o700)
+			}
+			env := map[string]string{
+				"PATH":               filepath.Join(dir, "bin") + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"SW_INSTALL_SOURCE":  "cloudimg",
+				"SW_DISK_SIZE_BYTES": diskBytes,
+				"SW_VALIDATE_STRICT": "true",
+				"TEST_DISK_BYTES":    diskBytes,
+				"TEST_FS_BYTES":      "66000000000",
+				"TEST_HOST_KEY_UNIT": "enabled",
+				"TEST_PASSWORD_AUTH": "yes",
+			}
+			for key, value := range tc.config {
+				env[key] = value
+			}
+			cmd := exec.Command("sh", filepath.Join(dir, "validate.sh"))
+			for key, value := range env {
+				cmd.Env = append(cmd.Env, key+"="+value)
+			}
+			output, err := cmd.CombinedOutput()
+			if (err != nil) != (len(tc.failed) > 0) {
+				t.Errorf("strict validity check error %v with failures %v\n%s", err, tc.failed, output)
+			}
+			format := regexp.MustCompile(`^SW_BENCH_CHECK ([a-z0-9_]+) (pass|fail) (.+)$`)
+			var got, failed []string
+			for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+				match := format.FindStringSubmatch(line)
+				if match == nil {
+					t.Errorf("unexpected validity check output %q", line)
+					continue
+				}
+				got = append(got, match[1])
+				if match[2] == "fail" {
+					failed = append(failed, match[1])
+				}
+			}
+			want := []string{"cloud_init", "cloud_init_disabled", "rootfs", "ssh_host_key_unit", "ssh_host_keys", "ssh_password_auth"}
+			if !slices.Equal(got, want) || !slices.Equal(failed, tc.failed) {
+				t.Errorf("checks %v failed %v, want checks %v failed %v\n%s", got, failed, want, tc.failed, output)
+			}
+		})
+	}
+}

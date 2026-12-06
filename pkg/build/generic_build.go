@@ -460,7 +460,21 @@ func getFreeVncPort(config *VirtualMachineConfig) int {
 }
 
 func checkIfBuildArtifactsExist(config VirtualMachineConfig) (bool, error) {
-	return BuildArtifactsExist(config)
+	exists, err := BuildArtifactsExist(config)
+	if err != nil || !exists {
+		return exists, err
+	}
+	// A build reuses an artifact only if it came from the requested install source.
+	// Deploys keep using any usable artifact, so this check stays in the build path.
+	artifacts, err := resolveExpectedBuildArtifacts(config)
+	if err != nil {
+		return false, err
+	}
+	if artifact, recorded, mismatch := installSourceMismatch(artifacts, config); mismatch {
+		log.Printf("Build artifact %s was built from install source %s, but %s is requested; rebuilding.", artifact, recorded, NormalizedInstallSource(config.InstallSource))
+		return false, nil
+	}
+	return true, nil
 }
 
 func prepareBuildArtifactsForBuild(config VirtualMachineConfig, extraEnv ...string) (bool, func(bool) error, error) {
@@ -520,7 +534,7 @@ func prepareBuildArtifactsForBuild(config VirtualMachineConfig, extraEnv ...stri
 			if err := promoteStagedBuildArtifacts(artifacts, stagedArtifacts); err != nil {
 				return err
 			}
-			return markBuildArtifactsComplete(artifacts, config.OS == "ubuntu" && config.VirtualizationEngine == VirtualizationEngineHyperv)
+			return markBuildArtifactsCompleteWithInstallSource(artifacts, config.OS == "ubuntu" && config.VirtualizationEngine == VirtualizationEngineHyperv, config.InstallSource)
 		}
 		log.Printf("Removing staged build artifact(s) after failed or interrupted build: %v", stagedArtifacts)
 		return removeBuildArtifacts(stagedArtifacts)

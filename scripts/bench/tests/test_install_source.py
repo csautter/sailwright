@@ -1,0 +1,155 @@
+"""Install source selection: the cloud image path through the adapter, parser and result rows."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from scripts.bench import core
+from scripts.bench.adapters import packer_qemu_ubuntu as pq
+from scripts.bench.core import Matrix, Variant, record_install_source
+from scripts.bench.schema import validate_result
+from scripts.bench.tests.fake_adapters import FakeBuildAdapter
+from scripts.bench.tests.test_core import make_runner, read_lines
+from scripts.bench.tests.test_packer_qemu_ubuntu import checks, context, failed, fixture, phases
+
+CLOUD_FIXTURE = "amd64-kvm-server-cloudimg.txt"
+RESULT_ROW = Path(__file__).parent / "fixtures" / "results" / "results-n1.jsonl"
+
+
+class CloudImageParserTest(unittest.TestCase):
+    def test_cloud_fixture_reports_boot_to_ssh_as_cloud_boot(self) -> None:
+        text = fixture(CLOUD_FIXTURE)
+        parsed = pq.parse_log(text)
+        self.assertEqual(pq.detect_install_source(text), "cloudimg")
+        self.assertEqual(
+            phases(parsed),
+            {
+                "cloud_boot": 47.0,
+                "cloudinit": 28.0,
+                "apt_base": 190.0,
+                "finalize": 15.0,
+                "shutdown": 12.0,
+                "total": 341.0,
+            },
+        )
+        self.assertEqual([p.name for p in parsed.phases], list(pq.CLOUD_PHASE_ORDER))
+        self.assertEqual(failed(parsed), [])
+        self.assertEqual(checks(parsed)["phases.complete"], (True, "all required phases found"))
+        for name in ("cloud_init", "cloud_init_disabled", "rootfs", "ssh_host_key_unit", "ssh_host_keys", "ssh_password_auth"):
+            self.assertTrue(checks(parsed)[f"guest.{name}"][0], name)
+
+    def test_cloud_run_requires_cloud_boot_and_its_own_phases(self) -> None:
+        text = fixture(CLOUD_FIXTURE)
+        no_boot = "\n".join(line for line in text.splitlines() if "booting disk image" not in line)
+        self.assertEqual(checks(pq.parse_log(no_boot))["phases.complete"], (False, "missing: cloud_boot"))
+        no_finalize = "\n".join(line for line in text.splitlines() if "SW_BENCH_PHASE finalize" not in line)
+        self.assertEqual(checks(pq.parse_log(no_finalize))["phases.complete"], (False, "missing: finalize"))
+        not_sealed = text.replace("cloud_init_disabled pass", "cloud_init_disabled fail")
+        self.assertEqual(failed(pq.parse_log(not_sealed)), ["guest.cloud_init_disabled"])
+
+    def test_installer_fixtures_keep_their_phases(self) -> None:
+        for name in ("amd64-kvm-server.txt", "arm64-tcg-server.txt", "amd64-kvm-desktop.txt"):
+            with self.subTest(fixture=name):
+                text = fixture(name)
+                parsed = pq.parse_log(text)
+                self.assertEqual(pq.detect_install_source(text), "installer")
+                self.assertNotIn("cloud_boot", phases(parsed))
+                self.assertIn("install", phases(parsed))
+                self.assertEqual(checks(parsed)["phases.complete"][0], True)
+
+    def test_install_source_falls_back_to_the_adapter_header(self) -> None:
+        text = fixture(CLOUD_FIXTURE)
+        headers_only = "\n".join(line for line in text.splitlines() if not line.startswith("+ packer build"))
+        self.assertEqual(pq.detect_install_source(headers_only), "cloudimg")
+        bare = "\n".join(line for line in headers_only.splitlines() if "expect install_source" not in line)
+        self.assertEqual(pq.detect_install_source(bare), "installer")
+
+
+class CloudImageSwitchTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.adapter = pq.PackerQemuUbuntu()
+
+    def test_cloud_image_adds_only_the_install_source_argument(self) -> None:
+        installer = self.adapter.translate({"arch": "arm64", "perf_disk_cache": "none"})
+        default = self.adapter.translate({"arch": "arm64", "install_source": "installer", "perf_disk_cache": "none"})
+        cloud = self.adapter.translate({"arch": "arm64", "install_source": "cloudimg", "perf_disk_cache": "none"})
+        self.assertEqual(installer, default)
+        self.assertNotIn("--install-source", installer.args)
+        self.assertEqual(list(cloud.args), [*installer.args, "--install-source", "cloudimg"])
+        self.assertEqual(cloud.env, installer.env)
+
+    def test_cloud_image_rejects_unsupported_switches(self) -> None:
+        for switches, message in (
+            ({"install_source": "netboot"}, "install_source must be one of"),
+            ({"install_source": "cloudimg", "ubuntu_type": "desktop"}, "supports only ubuntu_type server"),
+            ({"install_source": "cloudimg", "perf_minimal_source": True}, "perf_minimal_source do not apply"),
+            ({"install_source": "cloudimg", "perf_export_method": "mv"}, "perf_export_method do not apply"),
+        ):
+            with self.subTest(switches=switches):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.adapter.translate({"arch": "amd64", **switches})
+
+    def test_apt_proxy_works_on_the_cloud_path(self) -> None:
+        cloud = self.adapter.translate({"arch": "amd64", "install_source": "cloudimg", "apt_proxy": "cold"})
+        self.assertEqual(cloud.env[pq.APT_PROXY_ENV], pq.APT_PROXY_URL)
+
+    def test_dry_run_shows_the_install_source(self) -> None:
+        matrix = Matrix(
+            variants=(
+                Variant("installer", {"arch": "amd64"}),
+                Variant("cloud", {"arch": "amd64", "install_source": "cloudimg"}),
+                Variant("cloud-proxy", {"arch": "amd64", "install_source": "cloudimg", "apt_proxy": "warm"}),
+            )
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            lines = core.dry_run(pq.PackerQemuUbuntu, matrix, 1, Path(tmp), seed=1)
+        shown = {line.split(": ", 1)[0].split("-", 1)[1].rsplit("-r", 1)[0]: line for line in lines}
+        self.assertTrue(shown["installer"].endswith("# apt_proxy=off install_source=installer"))
+        self.assertNotIn("--install-source", shown["installer"])
+        self.assertTrue(shown["cloud"].endswith("# apt_proxy=off install_source=cloudimg"))
+        self.assertIn("--install-source cloudimg", shown["cloud"])
+        self.assertIn("apt_proxy=warm install_source=cloudimg: start apt-cacher-ng", shown["cloud-proxy"])
+
+    def test_cloud_run_writes_the_header_the_parser_reads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = context(Path(tmp), {"arch": "amd64", "install_source": "cloudimg"}, self.adapter)
+            ctx.log_path.touch()
+            with mock.patch.object(self.adapter, "command", return_value=["true"]):
+                self.adapter.run(ctx)
+            text = ctx.log_path.read_text()
+        self.assertIn("SW_BENCH_ADAPTER expect install_source=cloudimg\n", text)
+        self.assertEqual(pq.detect_install_source(text), "cloudimg")
+
+    def test_subject_names_the_cloud_image_serial(self) -> None:
+        subject = self.adapter.subject({"arch": "amd64", "install_source": "cloudimg"})
+        self.assertRegex(subject.os_version or "", r"^\d+\.\d+ cloud image \d{8}(\.\d+)?$")
+        self.assertNotIn("cloud image", self.adapter.subject({"arch": "amd64"}).os_version or "")
+
+
+class InstallSourceRowTest(unittest.TestCase):
+    def test_rows_record_the_install_source(self) -> None:
+        matrix = Matrix(variants=(Variant("a", {}), Variant("b", {"install_source": "cloudimg"})))
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = make_runner(FakeBuildAdapter, Path(tmp)).run(matrix, reps=1, seed=1)
+            rows = {row["variant"]["name"]: row for row in read_lines(summary.results_path)}
+        self.assertEqual(rows["a"]["install_source"], "installer")
+        self.assertEqual(rows["b"]["install_source"], "cloudimg")
+        self.assertEqual(rows["b"]["variant"]["switches"]["install_source"], "cloudimg")
+
+    def test_field_is_optional_and_has_a_closed_enum(self) -> None:
+        row = json.loads(RESULT_ROW.read_text().splitlines()[0])
+        self.assertNotIn("install_source", row)
+        self.assertEqual(validate_result(row), [])
+        self.assertEqual(record_install_source(row), "installer")
+        for source in ("installer", "cloudimg"):
+            self.assertEqual(validate_result({**row, "install_source": source}), [])
+            self.assertEqual(record_install_source({**row, "install_source": source}), source)
+        self.assertTrue(validate_result({**row, "install_source": "netboot"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

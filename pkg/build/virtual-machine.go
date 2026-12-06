@@ -1,6 +1,7 @@
 package build
 
 import (
+	"fmt"
 	"path"
 	"runtime"
 	"sort"
@@ -49,6 +50,50 @@ type VirtualMachineConfig struct {
 	// several builds run in parallel: Ctrl+C then reaches sailwright, and a prompt in
 	// the build fails instead of stopping it.
 	DetachedFromTerminal bool
+	// InstallSource selects how a QEMU Ubuntu server image is installed. Empty means
+	// InstallSourceInstaller; see ValidateInstallSource.
+	InstallSource string
+}
+
+const (
+	// InstallSourceInstaller installs Ubuntu from the live-server ISO with autoinstall.
+	InstallSourceInstaller = "installer"
+	// InstallSourceCloudImage starts from the pinned Ubuntu cloud image (opt-in).
+	InstallSourceCloudImage = "cloudimg"
+)
+
+// NormalizedInstallSource returns the install source of config, with empty meaning
+// InstallSourceInstaller.
+func NormalizedInstallSource(installSource string) string {
+	if installSource == "" {
+		return InstallSourceInstaller
+	}
+	return installSource
+}
+
+// ValidateInstallSource rejects install sources the build of config cannot use. The
+// cloud image is available for Ubuntu server builds with the QEMU wrappers only: QEMU
+// on Linux hosts and UTM (QEMU) on macOS hosts.
+func ValidateInstallSource(config VirtualMachineConfig) error {
+	switch NormalizedInstallSource(config.InstallSource) {
+	case InstallSourceInstaller:
+		return nil
+	case InstallSourceCloudImage:
+	default:
+		return fmt.Errorf("invalid install source %q: use %s or %s", config.InstallSource, InstallSourceInstaller, InstallSourceCloudImage)
+	}
+	if config.OS != "ubuntu" {
+		return fmt.Errorf("install source %s is only available for ubuntu, not %s", InstallSourceCloudImage, config.OS)
+	}
+	if config.UbuntuType != "server" {
+		return fmt.Errorf("install source %s is only available for the server type, not %s", InstallSourceCloudImage, config.UbuntuType)
+	}
+	qemuWrapper := (config.HostOs == HostOsLinux && config.VirtualizationEngine == VirtualizationEngineQemu) ||
+		(config.HostOs == HostOsDarwin && config.VirtualizationEngine == VirtualizationEngineUtm)
+	if !qemuWrapper {
+		return fmt.Errorf("install source %s is only available for QEMU builds, not %s", InstallSourceCloudImage, DisplayVirtualizationEngine(config.VirtualizationEngine))
+	}
+	return nil
 }
 
 func AvailableVirtualMachineConfigs() []VirtualMachineConfig {

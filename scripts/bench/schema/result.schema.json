@@ -66,6 +66,7 @@
     "environment": {"enum": ["host", "container"]},
     "accelerator": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$", "description": "Open string: kvm, hvf, tcg, whpx, ... or unknown."},
     "apt_proxy": {"enum": ["off", "cold", "warm"], "description": "APT proxy cache mode. Older rows may omit this field."},
+    "install_source": {"enum": ["installer", "cloudimg"], "description": "Install source of the build. Older rows omit this field; read them as installer."},
     "variant": {
       "type": "object",
       "additionalProperties": false,

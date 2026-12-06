@@ -1,0 +1,27 @@
+#cloud-config
+# NoCloud seed for the opt-in cloud image install source. The account, locale and
+# keyboard match the installer seed in ../qemu-server/user-data.pkrtpl. Provisioning
+# persists the network and SSH settings and disables cloud-init before shutdown.
+users:
+  - name: packer
+    gecos: packer
+    shell: /bin/bash
+    groups: [adm, cdrom, dip, lxd, plugdev, sudo, users]
+    lock_passwd: false
+    passwd: "$6$K0/99yci1FVwggFy$/v7bEfr0MBcNq6teIkKkTjHMzJo9UE8q0IdrIORqycbldC.WgYtDhVdlEfqNgM7kN/zEuJX1KAr4kRAgHKn/.." # mkpasswd --method=SHA-512
+ssh_pwauth: true
+disable_root: true
+locale: de_DE.UTF-8
+keyboard:
+  layout: de
+timezone: Etc/UTC
+growpart:
+  mode: auto
+  devices: ["/"]
+resize_rootfs: true
+package_update: false
+package_upgrade: false
+%{ if apt_proxy != "" ~}
+apt:
+  proxy: ${jsonencode(apt_proxy)}
+%{ endif ~}

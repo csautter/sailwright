@@ -63,6 +63,9 @@ type artifactCompletionMarker struct {
 	// LinuxCloneIdentity is set only by local Hyper-V Ubuntu builds whose shutdown
 	// clears machine identity before export. Pulls cannot infer this from bytes.
 	LinuxCloneIdentity bool `json:"linux_clone_identity,omitempty"`
+	// InstallSource records the install source of a QEMU Ubuntu build. It is written
+	// only for the cloud image; an empty value or no marker means the installer.
+	InstallSource string `json:"install_source,omitempty"`
 }
 
 func artifactCompletionMarkerPath(artifact string) string {
@@ -165,16 +168,25 @@ func MarkBuildArtifactsComplete(artifacts []string) error {
 }
 
 func markBuildArtifactsComplete(artifacts []string, linuxCloneIdentity bool) error {
+	return markBuildArtifactsCompleteWithInstallSource(artifacts, linuxCloneIdentity, "")
+}
+
+// markBuildArtifactsCompleteWithInstallSource records installSource in the markers.
+// The installer is stored as an empty value, so installer markers keep their content.
+func markBuildArtifactsCompleteWithInstallSource(artifacts []string, linuxCloneIdentity bool, installSource string) error {
+	if NormalizedInstallSource(installSource) == InstallSourceInstaller {
+		installSource = ""
+	}
 	var errs []error
 	for _, artifact := range artifacts {
-		if err := writeArtifactCompletionMarker(artifact, linuxCloneIdentity); err != nil {
+		if err := writeArtifactCompletionMarker(artifact, linuxCloneIdentity, installSource); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func writeArtifactCompletionMarker(artifact string, linuxCloneIdentity bool) error {
+func writeArtifactCompletionMarker(artifact string, linuxCloneIdentity bool, installSource string) error {
 	info, err := os.Stat(artifact)
 	if err != nil {
 		return fmt.Errorf("inspect completed build artifact %s: %w", artifact, err)
@@ -189,7 +201,30 @@ func writeArtifactCompletionMarker(artifact string, linuxCloneIdentity bool) err
 		SailwrightVersion:  sailwrightVersion(),
 		Size:               size,
 		LinuxCloneIdentity: linuxCloneIdentity,
+		InstallSource:      installSource,
 	})
+}
+
+// artifactInstallSource returns the install source recorded for artifact. Artifacts
+// without a marker or without a recorded source count as installer builds.
+func artifactInstallSource(artifact string) string {
+	marker, err := readArtifactCompletionMarker(artifact)
+	if err != nil {
+		return InstallSourceInstaller
+	}
+	return NormalizedInstallSource(marker.InstallSource)
+}
+
+// installSourceMismatch returns the first artifact whose recorded install source
+// differs from the one config requests.
+func installSourceMismatch(artifacts []string, config VirtualMachineConfig) (artifact, recorded string, mismatch bool) {
+	requested := NormalizedInstallSource(config.InstallSource)
+	for _, artifact := range artifacts {
+		if recorded := artifactInstallSource(artifact); recorded != requested {
+			return artifact, recorded, true
+		}
+	}
+	return "", "", false
 }
 
 // HasLinuxCloneIdentity reports whether a matching completed local build was

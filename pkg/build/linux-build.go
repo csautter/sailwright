@@ -7,12 +7,20 @@ import (
 )
 
 func runQemuUbuntuBuild(ctx context.Context, config VirtualMachineConfig, relativeScriptPath string) error {
+	if err := ValidateInstallSource(config); err != nil {
+		return err
+	}
 	config, err := withStagedBuildArtifacts(config)
 	if err != nil {
 		return err
 	}
 
 	scriptPath := filepath.Join(GetDirectoriesInstance().GetDirectories().ProjectDir, relativeScriptPath)
+	return RunBuildScript(ctx, config, "bash", qemuUbuntuBuildArgs(config, scriptPath), arm64QemuMachineEnv(config)...)
+}
+
+// qemuUbuntuBuildArgs returns the wrapper arguments of a staged QEMU Ubuntu build.
+func qemuUbuntuBuildArgs(config VirtualMachineConfig, scriptPath string) []string {
 	args := []string{
 		scriptPath,
 		"--project-root", GetDirectoriesInstance().GetDirectories().ProjectDir,
@@ -26,13 +34,17 @@ func runQemuUbuntuBuild(ctx context.Context, config VirtualMachineConfig, relati
 	if stagedArtifact, ok := firstStagedBuildArtifact(config); ok {
 		args = append(args, "--artifact-output-path", stagedArtifact)
 	}
+	// Installer builds keep their argv unchanged: the flag is passed only for the cloud image.
+	if NormalizedInstallSource(config.InstallSource) == InstallSourceCloudImage {
+		args = append(args, "--install-source", InstallSourceCloudImage)
+	}
 	if config.Headless {
 		args = append(args, "--headless")
 	}
 	if config.Verbose {
 		args = append(args, "--verbose")
 	}
-	return RunBuildScript(ctx, config, "bash", args, arm64QemuMachineEnv(config)...)
+	return args
 }
 
 func RunQemuUbuntuBuildOnLinux(ctx context.Context, config VirtualMachineConfig) error {
