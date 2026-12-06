@@ -15,6 +15,7 @@ import json
 import os
 import re
 import select
+import shlex
 import signal
 import subprocess
 import sys
@@ -28,9 +29,11 @@ from unittest import mock
 from scripts.bench import core
 from scripts.bench.adapter import RunContext, resolve_adapter
 from scripts.bench.adapters import packer_qemu_ubuntu as pq
-from scripts.bench.core import load_matrix, load_results, parse_matrix, parsed_to_records
+from scripts.bench.core import load_matrix, load_results, parse_matrix, parsed_to_records, reparse_session
+from scripts.bench.disk import allocated_bytes, allocated_tree_bytes
 from scripts.bench.hostinfo import HostInfo
 from scripts.bench.sanitize import Sanitizer
+from scripts.bench.tests.fake_adapters import PLANTED_HOST, PLANTED_USER
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "packer_qemu_ubuntu"
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -591,6 +594,7 @@ class AptProxyTest(unittest.TestCase):
             for mode in ("off", "cold", "warm")
         ])
         calls = {variant.name: [] for variant in matrix.variants}
+        apt_sizes = {}
         now = 0
 
         @contextlib.contextmanager
@@ -599,12 +603,15 @@ class AptProxyTest(unittest.TestCase):
             mode = "warm" if "-warm-" in run_dir.name else "cold"
             calls[mode].append("start")
             cache = run_dir / "apt-cacher-ng"
-            cache.mkdir()
-            self.assertEqual(list(cache.iterdir()), [])
+            data = cache / "cache"
+            data.mkdir(parents=True)
+            self.assertEqual(list(data.iterdir()), [])
             now += 10
             try:
                 yield lambda: None
             finally:
+                (data / "daemon-state").write_bytes(b"flush")
+                apt_sizes[run_dir.name] = allocated_tree_bytes(data)
                 now += 10
                 calls[mode].append("stop")
 
@@ -616,13 +623,14 @@ class AptProxyTest(unittest.TestCase):
             warmup = ctx.run_dir.name == "warm-up"
             if warmup:
                 calls[mode].append("warm-up")
-                (ctx.run_dir.parent / "apt-cacher-ng" / "package.deb").touch()
+                (ctx.run_dir.parent / "apt-cacher-ng" / "cache" / "package.deb").write_bytes(b"prefetched")
                 now += 100
             else:
                 calls[mode].append("measure")
                 if mode != "off":
                     cache = ctx.run_dir / "apt-cacher-ng"
-                    self.assertEqual((cache / "package.deb").exists(), mode == "warm")
+                    self.assertEqual((cache / "cache" / "package.deb").exists(), mode == "warm")
+                    (cache / "cache" / "downloaded.deb").write_bytes(b"downloaded")
                     proxy_request(cache, int(time.time()))
                 self.assertFalse((ctx.run_dir / "warm-up").exists())
                 now += 7
@@ -650,6 +658,8 @@ class AptProxyTest(unittest.TestCase):
                 self.assertEqual(row["apt_proxy"], mode)
                 self.assertEqual(row["variant"]["switches"]["apt_proxy"], mode)
                 self.assertEqual(next(m for m in row["metrics"] if m["name"] == "wall_time")["value"], 7)
+                cache_sizes = [m["value"] for m in row["metrics"] if m["name"] == "input_cache_apt_bytes"]
+                self.assertEqual(cache_sizes, [] if mode == "off" else [apt_sizes[row["run_id"]]])
                 run_dir = summary.session_dir / "runs" / row["run_id"]
                 self.assertEqual((run_dir / row["raw_log"]).read_text(), fixture("amd64-kvm-server.txt"))
                 self.assertEqual((run_dir / pq.WARMUP_LOG).exists(), mode == "warm")
@@ -819,6 +829,7 @@ class ArtifactTest(unittest.TestCase):
             adapter = pq.PackerQemuUbuntu()
             ctx = context(run_dir, {"arch": "amd64"}, adapter)
             self.assertIsNone(adapter.artifact_size(ctx))
+            self.assertIsNone(adapter.artifact_apparent_size(ctx))
             self.assertEqual([c.passed for c in adapter.post_run_checks(ctx)], [False])
             image = adapter.artifact_path(ctx)
             with image.open("wb") as fh:  # sparse: 64 MiB apparent, a few KiB written
@@ -827,7 +838,79 @@ class ArtifactTest(unittest.TestCase):
             size = adapter.artifact_size(ctx)
             self.assertEqual(size, image.stat().st_blocks * 512)
             self.assertLess(size, image.stat().st_size)
+            self.assertEqual(adapter.artifact_apparent_size(ctx), 64 * 2**20)
             self.assertEqual([c.passed for c in adapter.post_run_checks(ctx)], [True])
+
+
+class DiskMetricsSanitizationTest(unittest.TestCase):
+    def test_artifact_and_cache_metrics_keep_only_numbers_and_fixed_names(self) -> None:
+        matrix = parse_matrix([
+            {"name": source, "switches": {"arch": "amd64", "install_source": source, "apt_proxy": "cold"}}
+            for source in ("installer", "cloudimg")
+        ])
+        fixture_names = {"installer": "amd64-kvm-server.txt", "cloudimg": "amd64-kvm-server-cloudimg.txt"}
+        expected = {}
+
+        @contextlib.contextmanager
+        def fake_cache(run_dir: Path):
+            cache = run_dir / "apt-cacher-ng" / "cache"
+            cache.mkdir(parents=True)
+            yield lambda: None
+            (cache / f"{PLANTED_HOST}-package.deb").write_bytes(b"package")
+            expected[run_dir.name]["input_cache_apt_bytes"] = allocated_tree_bytes(cache)
+
+        def fake_build(adapter: pq.PackerQemuUbuntu, ctx: RunContext) -> int:
+            source = ctx.switches["install_source"]
+            media = media_dir / ("installer.iso" if source == "installer" else "cloud.img")
+            media.write_bytes(b"media")
+            trace = fixture(fixture_names[source])
+            ctx.log_path.write_text(re.sub(r"iso_url=\S+", lambda _: shlex.quote(f"iso_url={media}"), trace))
+            proxy_request(ctx.run_dir / "apt-cacher-ng", int(time.time()))
+            image = adapter.artifact_path(ctx)
+            with image.open("wb") as fh:
+                fh.write(b"image")
+                fh.truncate(8 * 2**20)
+            expected[ctx.run_id] = {
+                "artifact_size": allocated_bytes(image.stat()),
+                "artifact_apparent_size": image.stat().st_size,
+                "run_dir_peak_bytes": allocated_tree_bytes(ctx.run_dir),
+                f"input_cache_{'iso' if source == 'installer' else 'cloudimg'}_bytes": allocated_bytes(media.stat()),
+            }
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            media_dir = Path(tmp) / f"{PLANTED_USER}'s cache"
+            media_dir.mkdir()
+            bench_dir = Path(tmp) / f"{PLANTED_USER}-bench"
+            sanitizer = Sanitizer(hostnames=[PLANTED_HOST], usernames=[PLANTED_USER])
+            with (
+                mock.patch.object(pq, "_apt_cache", fake_cache),
+                mock.patch.object(pq.PackerQemuUbuntu, "_run_build", fake_build),
+                mock.patch.object(pq.PackerQemuUbuntu, "tool_versions", return_value={}),
+            ):
+                summary = core.Runner(pq.PackerQemuUbuntu, bench_dir, sanitizer=sanitizer).run(matrix, reps=1, seed=1)
+            self.assertEqual(summary.invalid, 0)
+            for reparse in (False, True):
+                if reparse:
+                    result = reparse_session(summary.session_dir, sanitizer=sanitizer)
+                    self.assertEqual(result.rebuilt, 2)
+                for row in load_results(summary.results_path):
+                    with self.subTest(source=row["install_source"], reparse=reparse):
+                        disk_metrics = {m["name"]: m for m in row["metrics"] if m["unit"] == "bytes"}
+                        self.assertEqual({name: m["value"] for name, m in disk_metrics.items()}, expected[row["run_id"]])
+                        self.assertTrue(all(type(m["value"]) is int for m in disk_metrics.values()))
+                        text = json.dumps(row)
+                        for private in (PLANTED_USER, PLANTED_HOST, str(media_dir), "installer.iso", "cloud.img", "package.deb"):
+                            self.assertNotIn(private, text)
+
+    def test_missing_media_and_proxy_cache_are_omitted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            adapter = pq.PackerQemuUbuntu()
+            ctx = context(Path(tmp), {"arch": "amd64", "apt_proxy": "warm"})
+            self.assertEqual(adapter.input_cache_sizes(ctx), {})
+            missing = shlex.quote(f"iso_url={Path(tmp) / 'missing.iso'}")
+            ctx.log_path.write_text(f"+ packer build -var {missing}\n")
+            self.assertEqual(adapter.input_cache_sizes(ctx), {})
 
 
 class DescriptionTest(unittest.TestCase):

@@ -22,6 +22,7 @@ from unittest import mock
 
 from scripts.bench import bench, plot
 from scripts.bench.core import load_results
+from scripts.bench.schema import validate_result
 
 RESULTS = Path(__file__).resolve().parent / "fixtures" / "results"
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -30,6 +31,22 @@ HAS_MATPLOTLIB = plot.matplotlib_available()
 
 def report(name: str, baseline: str | None = None) -> plot.Report:
     return plot.build_report(load_results(RESULTS / name), baseline=baseline)
+
+
+def disk_report() -> plot.Report:
+    rows = load_results(RESULTS / "results-n3.jsonl")
+    for row in rows:
+        variant = row["variant"]["name"]
+        rep = row["repetition"]
+        if variant.startswith("baseline"):
+            sizes = {"artifact_apparent_size": 4000, "run_dir_peak_bytes": 2000 * rep, "input_cache_iso_bytes": 2500}
+        elif variant.startswith("batch-apt"):
+            sizes = {"input_cache_cloudimg_bytes": 750, "input_cache_apt_bytes": 9999 if rep == 2 else 100 * rep}
+        else:  # an older row without the new metrics
+            continue
+        row["metrics"].extend({"name": name, "value": mib * 2**20, "unit": "bytes", "source": "run"} for name, mib in sizes.items())
+        assert not validate_result(row)
+    return plot.build_report(rows)
 
 
 def table_rows(markdown: str) -> dict[str, list[str]]:
@@ -93,6 +110,18 @@ class SummaryTest(unittest.TestCase):
             first = plot.write_summary(report("results-n3.jsonl"), Path(tmp) / "a").read_bytes()
             second = plot.write_summary(report("results-n3.jsonl"), Path(tmp) / "b").read_bytes()
             self.assertEqual(first, second)
+
+    def test_disk_medians_exclude_invalid_and_missing_samples(self) -> None:
+        text = plot.render_summary(disk_report())
+        rows = table_rows(text)
+        self.assertIn(
+            "| Allocated artifact (MiB) | Apparent artifact (MiB) | Peak run dir (MiB) | "
+            "ISO cache (MiB) | Cloud image cache (MiB) | APT cache (MiB) |",
+            text,
+        )
+        self.assertEqual(rows["baseline-amd64-kvm-server"][5:11], ["2048", "4000", "4000", "2500", "–", "–"])
+        self.assertEqual(rows["batch-apt-amd64-kvm-server"][6:11], ["–", "–", "–", "750", "200"])
+        self.assertEqual(rows["disk-cache-unsafe-amd64-kvm-server"][6:11], ["–"] * 5)
 
     def test_phase_chart_uses_per_run_residuals_and_measured_total_whiskers(self) -> None:
         plt = mock.Mock()
@@ -178,6 +207,18 @@ class GraphTest(unittest.TestCase):
             text = plot.plot_heatmap(plot._pyplot(), report("results-mixed-accelerators.jsonl"), Path(tmp)).read_text()
             self.assertIn("auto-amd64-server (ubuntu-server-amd64-kvm)", text)
             self.assertIn("auto-amd64-server (ubuntu-server-amd64-tcg)", text)
+
+    def test_disk_plot_renders_every_recorded_size_series(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = plot.plot_artifact_size(plot._pyplot(), disk_report(), Path(tmp))
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual(path.name, "artifact-size.svg")
+            for label in (
+                "Allocated artifact", "Apparent artifact", "Peak run dir", "ISO cache", "Cloud image cache", "APT cache",
+            ):
+                self.assertIn(label, text)
+            self.assertIn(">3.91</text>", text)  # 4,000 MiB in GiB
+            self.assertIn(">0.20</text>", text)  # 200 MiB in GiB, omitting the invalid run
 
     def test_waterfall_order(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -170,12 +170,36 @@ A run is valid only when every check passes:
 
 The result line also records the accelerator the wrapper chose (`unknown`
 when the log shows no decision; the requested one stays in the variant's
-switches), the allocated qcow2 size (`st_blocks * 512`, like `du`, not the
-apparent size), and the versions of QEMU, `qemu-img`, Packer and the Packer
+switches) and the versions of QEMU, `qemu-img`, Packer and the Packer
 QEMU plugin. The plugin version is the one Packer selects for the template
 (`packer plugins required`, first listed binary); it is missing when the
 plugin cache holds no matching plugin yet, so run `packer init` once first
 (see below).
+
+## Disk usage
+
+| Metric | Measurement in bytes |
+|--------|----------------------|
+| `artifact_size` | Allocated bytes (`st_blocks * 512`) of the finished qcow2 |
+| `artifact_apparent_size` | File length (`st_size`) of the finished qcow2, including sparse holes |
+| `run_dir_peak_bytes` | Peak sampled allocation of the run directory during the measured build |
+| `input_cache_iso_bytes` | Allocated bytes of the installer ISO selected by the wrapper |
+| `input_cache_cloudimg_bytes` | Allocated bytes of the pinned cloud image selected by the wrapper |
+| `input_cache_apt_bytes` | Allocated bytes of the apt-cacher-ng cache directory after the daemon stops, for `cold` and `warm` runs |
+
+The adapter gets the media path from the measured build's local wrapper
+trace and records its size if the file is available at the end of the run.
+Cache metrics describe the footprint of the inputs used by the build,
+including files that were already cached. The APT cache lives inside the
+run directory, so its contents also contribute to the sampled peak. The
+warm-up build is outside the sampling window, and its populated cache
+contributes to the first sample. The external installer and cloud image
+caches are measured separately. Only numeric sizes and fixed metric names
+are published.
+
+`summary.md` and `artifact-size.svg` show medians from valid runs with each
+metric. Earlier sessions retain their allocated artifact size reports.
+[Sampling interval, overhead and limits](../../../scripts/bench/README.md#disk-usage-metrics)
 
 ## Running in the devcontainer
 

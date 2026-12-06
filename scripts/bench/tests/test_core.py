@@ -6,11 +6,12 @@ import json
 import os
 import socket
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.bench import bench
+from scripts.bench import bench, core
 from scripts.bench.adapter import AdapterError, Subject, register_adapter, resolve_adapter
 from scripts.bench.core import (
     BenchError,
@@ -26,6 +27,7 @@ from scripts.bench.core import (
     reparse_session,
     variant_hash,
 )
+from scripts.bench.disk import allocated_bytes, allocated_tree_bytes
 from scripts.bench.hostinfo import HostInfo, cpu_slug, detect_environment, host_label
 from scripts.bench.sanitize import Sanitizer
 from scripts.bench.schema import validate_result
@@ -70,6 +72,92 @@ class TempDirTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
+
+
+class DiskSamplerTest(TempDirTest):
+    def test_scans_allocations_without_following_symlinks_or_counting_hard_links_twice(self) -> None:
+        tree = self.tmp / "tree"
+        tree.mkdir()
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "data").write_bytes(b"outside" * 4096)
+        self.assertIsNone(allocated_tree_bytes(tree / "missing"))
+        if os.name == "nt":
+            self.skipTest("creating symlinks may require privileges on Windows")
+        link = tree / "link"
+        link.symlink_to(outside, target_is_directory=True)
+        self.assertIsNone(allocated_tree_bytes(link))
+        nested = tree / "nested"
+        nested.mkdir()
+        data = nested / "one"
+        data.write_bytes(b"data" * 4096)
+        os.link(data, tree / "two")
+        expected = sum(allocated_bytes(p.lstat()) for p in (tree, link, nested, data))
+        self.assertEqual(allocated_tree_bytes(tree), expected)
+
+    def test_missing_entry_during_walk_is_skipped(self) -> None:
+        entry = mock.Mock()
+        entry.stat.side_effect = FileNotFoundError
+        with mock.patch.object(os, "scandir") as scan:
+            scan.return_value.__enter__.return_value = [entry]
+            self.assertEqual(allocated_tree_bytes(self.tmp), allocated_bytes(self.tmp.stat()))
+        entry.stat.assert_called_once_with(follow_symlinks=False)
+
+    def test_peak_retains_the_sample_before_the_tree_shrank(self) -> None:
+        observed = threading.Event()
+        expected = []
+        scratch = self.tmp / "temporary.img"
+        scratch.write_bytes(b"data" * 65536)
+        scratch_size = allocated_bytes(scratch.stat())
+
+        def measure(path):
+            size = allocated_tree_bytes(path)
+            if size is not None and size >= scratch_size:
+                expected.append(size)
+                observed.set()
+            return size
+
+        original_build = FakeBuildAdapter.run
+
+        def build(adapter, ctx):
+            staged = scratch.rename(ctx.run_dir / scratch.name)
+            self.assertTrue(observed.wait(timeout=2))
+            staged.unlink()
+            return original_build(adapter, ctx)
+
+        runner = make_runner(FakeBuildAdapter, self.tmp, disk_sample_interval_s=0.005)
+        with mock.patch.object(FakeBuildAdapter, "run", build), mock.patch.object(core, "allocated_tree_bytes", measure):
+            summary = runner.run(Matrix(variants=(Variant("growing", {}),)), reps=1, seed=1)
+        self.assertEqual(summary.invalid, 0)
+        row, = load_results(summary.results_path)
+        peak, = [metric for metric in row["metrics"] if metric["name"] == core.RUN_DIR_PEAK_METRIC]
+        self.assertEqual(peak, {"name": core.RUN_DIR_PEAK_METRIC, "value": max(expected), "unit": "bytes", "source": "core"})
+
+    def test_takes_final_sample_and_stops_on_success_failure_and_exception(self) -> None:
+        original_build = FakeBuildAdapter.run
+        observed_threads = {}
+        end_sizes = {}
+
+        def build(adapter, ctx):
+            observed_threads[ctx.variant] = [t for t in threading.enumerate() if t.name == "bench-disk-sampler"]
+            try:
+                return original_build(adapter, ctx)
+            finally:
+                end_sizes[ctx.variant] = allocated_tree_bytes(ctx.run_dir)
+
+        variants = tuple(Variant(name, {"behaviour": name}) for name in ("ok", "exit3", "raise"))
+        runner = make_runner(FakeBuildAdapter, self.tmp, disk_sample_interval_s=60)
+        with mock.patch.object(FakeBuildAdapter, "run", build):
+            summary = runner.run(Matrix(variants=variants), reps=1, seed=1)
+        self.assertEqual(summary.invalid, 2)
+        for row in load_results(summary.results_path):
+            name = row["variant"]["name"]
+            with self.subTest(behaviour=name):
+                thread, = observed_threads[name]
+                self.assertTrue(thread.daemon)
+                self.assertFalse(thread.is_alive())
+                peak, = [metric for metric in row["metrics"] if metric["name"] == core.RUN_DIR_PEAK_METRIC]
+                self.assertEqual(peak["value"], end_sizes[name])
 
 
 class MatrixAndOrderTest(TempDirTest):

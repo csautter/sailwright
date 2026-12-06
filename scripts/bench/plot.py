@@ -24,11 +24,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .core import PHASE_METRIC, WALL_METRIC, ARTIFACT_METRIC
+from .core import ARTIFACT_APPARENT_METRIC, ARTIFACT_METRIC, PHASE_METRIC, RUN_DIR_PEAK_METRIC, WALL_METRIC
+from .disk import INPUT_CACHE_APT_METRIC, INPUT_CACHE_CLOUDIMG_METRIC, INPUT_CACHE_ISO_METRIC
 
 SUMMARY_FILE = "summary.md"
 TOTAL_PHASE = "total"
 OTHER_PHASE = "other"
+DISK_METRIC_LABELS = {
+    ARTIFACT_METRIC: "Allocated artifact",
+    ARTIFACT_APPARENT_METRIC: "Apparent artifact",
+    RUN_DIR_PEAK_METRIC: "Peak run dir",
+    INPUT_CACHE_ISO_METRIC: "ISO cache",
+    INPUT_CACHE_CLOUDIMG_METRIC: "Cloud image cache",
+    INPUT_CACHE_APT_METRIC: "APT cache",
+}
 MATPLOTLIB_HINT = (
     "graphs need matplotlib in a virtual environment: "
     "python3 -m venv .venv-bench && .venv-bench/bin/pip install matplotlib==3.11.2, "
@@ -91,7 +100,11 @@ class Cell:
     headline_metric: set[str] = field(default_factory=set)
     phases: dict[str, list[float]] = field(default_factory=dict)
     other: list[float] = field(default_factory=list)
-    artifact: list[float] = field(default_factory=list)
+    disk_sizes: dict[str, list[float]] = field(default_factory=dict)
+
+    def median_size(self, name: str) -> float | None:
+        values = self.disk_sizes.get(name)
+        return statistics.median(values) if values else None
 
 
 @dataclass
@@ -174,8 +187,8 @@ def build_report(records: Iterable[dict[str, Any]], baseline: str | None = None)
                 phases[m["phase"]] = float(m["value"])
             elif m["name"] == WALL_METRIC:
                 wall = float(m["value"])
-            elif m["name"] == ARTIFACT_METRIC:
-                cell.artifact.append(float(m["value"]))
+            elif m["name"] in DISK_METRIC_LABELS and m["unit"] == "bytes":
+                cell.disk_sizes.setdefault(m["name"], []).append(float(m["value"]))
         _merge_order(phase_order, [p for p in phases if p != TOTAL_PHASE])
         headline = phases.get(TOTAL_PHASE, wall)
         if headline is not None:
@@ -226,11 +239,17 @@ def render_summary(report: Report) -> str:
         baseline = report.baselines.get(group)
         out.append(f"Baseline: `{baseline}`." if baseline else "Baseline: none in this group, no speedup.")
         out.append("")
-        out.append("| Variant | n | Median (s) | Min (s) | Max (s) | Speedup | Artifact (MiB) | Note |")
-        out.append("|---|---:|---:|---:|---:|---:|---:|---|")
-        for variant in report.variants(group):
-            cell = report.cell(group, variant)
-            assert cell is not None
+        cells = [report.cells[group, v] for v in report.variants(group)]
+        extra_sizes = [
+            name for name in DISK_METRIC_LABELS if name != ARTIFACT_METRIC and any(name in cell.disk_sizes for cell in cells)
+        ]
+        size_names = [ARTIFACT_METRIC, *extra_sizes]
+        size_labels = [DISK_METRIC_LABELS[name] for name in size_names] if extra_sizes else ["Artifact"]
+        size_columns = "".join(f"{label} (MiB) | " for label in size_labels)
+        out.append(f"| Variant | n | Median (s) | Min (s) | Max (s) | Speedup | {size_columns}Note |")
+        out.append("|---|---:|---:|---:|---:|---:|" + "---:|" * len(size_names) + "---|")
+        for cell in cells:
+            variant = cell.variant
             st = report.headline(group, variant)
             sp = report.speedup(group, variant)
             notes = []
@@ -242,10 +261,11 @@ def render_summary(report: Report) -> str:
                 notes.append("wall time")
             elif len(cell.headline_metric) > 1:
                 notes.append("mixed total/wall time")
-            art = statistics.median(cell.artifact) / 2**20 if cell.artifact else None
+            medians = (cell.median_size(name) for name in size_names)
+            sizes = " | ".join(_s(size / 2**20 if size is not None else None) for size in medians)
             out.append(
                 f"| `{variant}` | {st.n if st else 0} | {_s(st.median if st else None)} | {_s(st.min if st else None)} "
-                f"| {_s(st.max if st else None)} | {_s(sp, 2) if sp is not None else '–'} | {_s(art)} | {'; '.join(notes)} |"
+                f"| {_s(st.max if st else None)} | {_s(sp, 2) if sp is not None else '–'} | {sizes} | {'; '.join(notes)} |"
             )
         out.append("")
         phases = [p for p in report.phase_order if any(p in (report.cell(group, v) or Cell(group, v)).phases for v in report.variants(group))]
@@ -485,11 +505,13 @@ def plot_heatmap(plt, report: Report, out_dir: Path) -> Path:
 
 def plot_artifact_size(plt, report: Report, out_dir: Path) -> Path:
     path = out_dir / "artifact-size.svg"
+    if any(name != ARTIFACT_METRIC for cell in report.cells.values() for name in cell.disk_sizes):
+        return _plot_disk_sizes(plt, report, path)
     rows = [
-        (f"{v} ({g.host} · {g.label})", statistics.median(report.cell(g, v).artifact) / 2**30)
+        (f"{v} ({g.host} · {g.label})", size / 2**30)
         for g in report.groups()
         for v in report.variants(g)
-        if report.cell(g, v).artifact
+        if (size := report.cells[g, v].median_size(ARTIFACT_METRIC)) is not None
     ]
     if not rows:
         return _empty(plt, path, "Artifact size", "no artifact sizes recorded")
@@ -501,6 +523,36 @@ def plot_artifact_size(plt, report: Report, out_dir: Path) -> Path:
     ax.invert_yaxis()
     ax.set_xlabel("allocated size, median (GiB)")
     ax.set_title("Artifact size")
+    return _save(plt, fig, path)
+
+
+def _plot_disk_sizes(plt, report: Report, path: Path) -> Path:
+    cells = [
+        report.cells[g, v] for g in report.groups() for v in report.variants(g) if report.cells[g, v].disk_sizes
+    ]
+    series = [
+        (name, label, color) for (name, label), color in zip(DISK_METRIC_LABELS.items(), PALETTE)
+        if any(name in cell.disk_sizes for cell in cells)
+    ]
+    height = 0.8 / len(series)
+    fig, ax = plt.subplots(figsize=(8, (0.25 * len(series) + 0.2) * len(cells) + 1.4))
+    for i, (name, label, color) in enumerate(series):
+        offset = (i - (len(series) - 1) / 2) * height
+        medians = [(j + offset, size) for j, cell in enumerate(cells) if (size := cell.median_size(name)) is not None]
+        bars = ax.barh(
+            [y for y, _ in medians], [size / 2**30 for _, size in medians],
+            color=color, height=height, label=label,
+        )
+        ax.bar_label(bars, fmt="%.2f", padding=2)
+    ax.set_yticks(
+        range(len(cells)),
+        [f"{c.variant} ({c.group.host} · {c.group.environment} · {c.group.label})" for c in cells],
+    )
+    ax.invert_yaxis()
+    ax.margins(x=0.1)
+    ax.set_xlabel("Median size (GiB)")
+    ax.set_title("Artifact and host disk usage")
+    ax.legend(loc="upper left", bbox_to_anchor=(1, 1))
     return _save(plt, fig, path)
 
 

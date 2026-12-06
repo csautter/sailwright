@@ -8,7 +8,8 @@ backend, a finished VM, ...) to the generic core. The core calls, per run:
    ``run(ctx)``              -> exit code; writes the raw log to ``ctx.log_path``
 3. ``parse(log_text)``       -> ``ParsedLog`` (named phases, checks, metrics)
 4. ``post_run_checks(ctx)``  -> extra checks that need the run directory
-5. ``artifact_size(ctx)``    -> size in bytes of the produced artifact, or None
+5. ``artifact_size(ctx)`` / ``artifact_apparent_size(ctx)`` -> artifact sizes, or None
+   ``input_cache_sizes(ctx)`` -> allocated cache bytes by fixed metric name
 6. ``subject(switches)`` / ``accelerator(switches)`` -> what was measured
 7. ``keep_files(ctx)``       -> run-dir files to keep besides the raw log
 
@@ -136,8 +137,16 @@ class Adapter(ABC):
         return []
 
     def artifact_size(self, ctx: RunContext) -> int | None:
-        """Size in bytes of the run's artifact, measured before cleanup."""
+        """Allocated bytes of the run's artifact, measured before cleanup."""
         return None
+
+    def artifact_apparent_size(self, ctx: RunContext) -> int | None:
+        """Apparent bytes of the run's artifact, measured before cleanup."""
+        return None
+
+    def input_cache_sizes(self, ctx: RunContext) -> Mapping[str, int]:
+        """Allocated bytes before cleanup; use fixed metric names independent of paths."""
+        return {}
 
     @abstractmethod
     def subject(self, switches: Mapping[str, Any]) -> Subject:

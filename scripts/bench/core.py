@@ -20,6 +20,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import threading
 import time
 import traceback
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -43,6 +44,7 @@ from .adapter import (
     Subject,
     resolve_adapter,
 )
+from .disk import allocated_tree_bytes
 from .hostinfo import HostInfo, detect_environment, detect_host
 from .sanitize import Sanitizer
 from .schema import validate_result
@@ -64,6 +66,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PHASE_METRIC = "phase_duration"
 WALL_METRIC = "wall_time"
 ARTIFACT_METRIC = "artifact_size"
+ARTIFACT_APPARENT_METRIC = "artifact_apparent_size"
+RUN_DIR_PEAK_METRIC = "run_dir_peak_bytes"
+RUN_DIR_SAMPLE_INTERVAL_S = 10.0
+RUN_DIR_SAMPLE_JOIN_TIMEOUT_S = 1.0
 EXIT_CHECK = "exit_code"
 
 T = TypeVar("T")
@@ -427,6 +433,33 @@ def _append_log(path: Path, text: str) -> None:
 # --------------------------------------------------------------------------- runner
 
 
+class _RunDirSampler:
+    """Sample once before the build, periodically during it, and again on exit."""
+
+    def __init__(self, path: Path, interval_s: float) -> None:
+        self.path = path
+        self.interval_s = interval_s
+        self.peak = 0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._sample_until_stopped, name="bench-disk-sampler", daemon=True)
+
+    def _sample(self) -> None:
+        self.peak = max(self.peak, allocated_tree_bytes(self.path) or 0)
+
+    def _sample_until_stopped(self) -> None:
+        while not self._stop.wait(self.interval_s):
+            self._sample()
+        self._sample()
+
+    def __enter__(self) -> None:
+        self._sample()
+        self._thread.start()
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=RUN_DIR_SAMPLE_JOIN_TIMEOUT_S)
+
+
 class Runner:
     """Executes a matrix with one adapter and appends sanitized, validated result lines."""
 
@@ -441,7 +474,10 @@ class Runner:
         commit: str | None = None,
         cleanup: bool = True,
         log: Callable[[str], None] | None = None,
+        disk_sample_interval_s: float = RUN_DIR_SAMPLE_INTERVAL_S,
     ) -> None:
+        if not math.isfinite(disk_sample_interval_s) or not 0 < disk_sample_interval_s <= threading.TIMEOUT_MAX:
+            raise BenchError("disk sample interval must be a positive finite duration supported by threading")
         self.adapter_cls = adapter_cls
         self.adapter = adapter_cls()
         self.bench_dir = Path(bench_dir)
@@ -451,6 +487,7 @@ class Runner:
         self.commit = commit or git_commit()
         self.cleanup = cleanup
         self.log = log or (lambda _msg: None)
+        self.disk_sample_interval_s = disk_sample_interval_s
 
     def run(self, matrix: Matrix, reps: int, seed: int | None = None, study: str | None = None) -> SessionSummary:
         if seed is None:
@@ -570,13 +607,18 @@ class Runner:
             def execute() -> int:
                 nonlocal timestamp
                 with adapter.prepare_run(ctx):
-                    timestamp = utc_now()
-                    started = time.monotonic()
+                    sampler = _RunDirSampler(run_dir, self.disk_sample_interval_s)
                     try:
-                        return _exit_code(adapter.run(ctx))
+                        with sampler:
+                            timestamp = utc_now()
+                            started = time.monotonic()
+                            try:
+                                return _exit_code(adapter.run(ctx))
+                            finally:
+                                elapsed = round(time.monotonic() - started, 6)
+                                metrics.append(_metric(Metric(WALL_METRIC, elapsed, "s"), "core"))
                     finally:
-                        elapsed = round(time.monotonic() - started, 6)
-                        metrics.append(_metric(Metric(WALL_METRIC, elapsed, "s"), "core"))
+                        metrics.append(_metric(Metric(RUN_DIR_PEAK_METRIC, sampler.peak, "bytes"), "core"))
 
             exit_code = guard("run", execute, None)
         checks.append(
@@ -601,11 +643,27 @@ class Runner:
         )
         checks.extend(run_checks)
         checks.extend(run_check_errors)
-        size = guard("artifact_size", lambda: adapter.artifact_size(ctx), None)
-        if size is not None:
-            metric = guard("artifact_size", lambda: _metric(Metric(ARTIFACT_METRIC, size, "bytes"), "run"), None)
-            if metric is not None:
-                metrics.append(metric)
+        for name, measure in (
+            (ARTIFACT_METRIC, adapter.artifact_size),
+            (ARTIFACT_APPARENT_METRIC, adapter.artifact_apparent_size),
+        ):
+            size = guard(name, lambda: measure(ctx), None)
+            if size is not None:
+                metric = guard(name, lambda: _metric(Metric(name, size, "bytes"), "run"), None)
+                if metric is not None:
+                    metrics.append(metric)
+        cache_metrics, cache_errors = guard(
+            "input_cache_sizes",
+            lambda: _convert_each(
+                adapter.input_cache_sizes(ctx).items(),
+                lambda item: _metric(Metric(item[0], item[1], "bytes"), "run"),
+                "adapter_error.input_cache_sizes",
+                "core",
+            ),
+            ([], []),
+        )
+        metrics.extend(cache_metrics)
+        checks.extend(cache_errors)
         subject = guard("subject", lambda: _subject(adapter.subject(variant.switches)), {"os": "unknown", "arch": "unknown"})
         accelerator = guard("accelerator", lambda: _accelerator(adapter.accelerator(variant.switches)), "unknown")
 

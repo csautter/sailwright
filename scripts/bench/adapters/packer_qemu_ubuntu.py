@@ -94,6 +94,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -116,6 +117,13 @@ from ..adapter import (
     Subject,
     register_adapter,
 )
+from ..disk import (
+    INPUT_CACHE_APT_METRIC,
+    INPUT_CACHE_CLOUDIMG_METRIC,
+    INPUT_CACHE_ISO_METRIC,
+    allocated_bytes,
+    allocated_tree_bytes,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = "build/packer/linux/ubuntu/linux-ubuntu-qemu.sh"
@@ -135,6 +143,7 @@ APT_CACHE_BIND_ADDRESS = "127.0.0.1"
 APT_CACHE_START_TIMEOUT_S = 10
 APT_CACHE_LOG = "apt-cacher-ng.log"
 APT_CACHE_DIR = "apt-cacher-ng"
+APT_CACHE_SUBDIR = "cache"
 # apt-cacher-ng's transfer log in its LogDir, and our marker for the measured build's start.
 APT_CACHE_TRANSFER_LOG = "apt-cacher.log"
 APT_CACHE_MEASURED_START = "measured-start"
@@ -317,6 +326,21 @@ def detect_install_source(log_text: str) -> str:
             return "installer"
     expected = _HEADER_INSTALL_SOURCE.findall(log_text)
     return expected[-1] if expected and expected[-1] in INSTALL_SOURCES else DEFAULT_INSTALL_SOURCE
+
+
+def _input_media_path(log_text: str) -> Path | None:
+    """The local dependency passed as ``iso_url`` by either wrapper build path."""
+    traces = _TRACE_BUILD.findall(log_text)
+    if not traces:
+        return None
+    try:
+        args = shlex.split(traces[-1])
+    except ValueError:
+        return None
+    for flag, value in zip(args, args[1:]):
+        if flag == "-var" and value.startswith("iso_url="):
+            return REPO_ROOT / value.removeprefix("iso_url=")
+    return None
 
 
 def parse_log(log_text: str) -> ParsedLog:
@@ -732,13 +756,36 @@ class PackerQemuUbuntu(Adapter):
         return checks
 
     def artifact_size(self, ctx: RunContext) -> int | None:
-        """Allocated size (``st_blocks * 512``, like ``du``), not the apparent qcow2 size."""
-        path = self.artifact_path(ctx)
-        if not path.is_file() or path.is_symlink():
+        info = self._artifact_stat(ctx)
+        return allocated_bytes(info) if info is not None else None
+
+    def artifact_apparent_size(self, ctx: RunContext) -> int | None:
+        info = self._artifact_stat(ctx)
+        return info.st_size if info is not None else None
+
+    def _artifact_stat(self, ctx: RunContext) -> os.stat_result | None:
+        try:
+            info = self.artifact_path(ctx).lstat()
+        except FileNotFoundError:
             return None
-        st = path.stat()
-        blocks = getattr(st, "st_blocks", None)
-        return blocks * 512 if blocks is not None else st.st_size
+        return info if stat.S_ISREG(info.st_mode) else None
+
+    def input_cache_sizes(self, ctx: RunContext) -> dict[str, int]:
+        sizes = {}
+        try:
+            media = _input_media_path(ctx.log_path.read_text(encoding="utf-8", errors="replace"))
+            info = media.stat() if media is not None else None
+        except OSError:
+            info = None
+        if info is not None and stat.S_ISREG(info.st_mode):
+            source = ctx.switches.get("install_source", DEFAULT_INSTALL_SOURCE)
+            name = INPUT_CACHE_CLOUDIMG_METRIC if source == "cloudimg" else INPUT_CACHE_ISO_METRIC
+            sizes[name] = allocated_bytes(info)
+        if ctx.switches.get("apt_proxy") in ("cold", "warm"):
+            size = allocated_tree_bytes(self.run_dir(ctx) / APT_CACHE_DIR / APT_CACHE_SUBDIR)
+            if size is not None:
+                sizes[INPUT_CACHE_APT_METRIC] = size
+        return sizes
 
     def keep_files(self, ctx: RunContext) -> tuple[str, ...]:
         mode = ctx.switches.get("apt_proxy", "off")
@@ -820,7 +867,7 @@ def _apt_proxy_used(directory: Path) -> Check:
 @contextmanager
 def _apt_cache(run_dir: Path) -> Iterator[Callable[[], None]]:
     directory = run_dir / APT_CACHE_DIR
-    cache_dir = directory / "cache"
+    cache_dir = directory / APT_CACHE_SUBDIR
     cache_dir.mkdir(parents=True)
     pid_file = directory / "pid"
     command = [

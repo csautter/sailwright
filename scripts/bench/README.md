@@ -58,7 +58,7 @@ Every `run` creates a session directory:
 
 A failing run never aborts the matrix: an adapter exception, a non-zero exit
 code or a failed check produces a result line with `validity.valid: false`.
-After the validity checks and the artifact size measurement, the run
+After the validity checks and disk measurements, the run
 directory is cleaned up: only the raw log and the files the adapter lists in
 `keep_files()` remain (`--no-cleanup` keeps everything for debugging). A
 `keep_files()` entry that points outside the run directory (or to another
@@ -84,6 +84,35 @@ must stop a hanging tool themselves. Interrupting `run` (Ctrl-C) stops the
 matrix and leaves the current run directory uncleaned; the lines already
 written stay valid.
 
+### Disk usage metrics
+
+`run_dir_peak_bytes` records the largest sampled allocation in the run
+directory. The harness walks the directory immediately before and after the
+adapter runs, and a background thread samples every 10 seconds during the
+run. Callers constructing `Runner` can set `disk_sample_interval_s`. The
+first and last samples and the wait for the sampler are outside `wall_time`.
+The sampler uses the latest completed peak if it cannot finish within one
+second of the build exiting. Adapter preparation and cleanup are outside
+the sampling window, although files left by preparation are counted.
+
+The walk sums `st_blocks * 512`, counts hard-linked files once, skips
+unreadable or disappearing entries and does not descend into symlinks.
+On platforms without `st_blocks`, sizes fall back to `st_size`. Transient
+peaks between samples can be missed, and shared copy-on-write blocks can
+appear in more than one file's allocation.
+
+In a Linux devcontainer, a synthetic tree with three sparse 2 GiB files
+and 25 cached package files took 0.13 ms per walk (95th percentile 0.15 ms).
+With 500 package files across 20 subdirectories, it took 1.97 ms per walk
+(95th percentile 2.67 ms). Each value is based on 50 batches of 10 walks of
+the warmed tree. The walk reads file metadata, so its cost depends on entry
+count and filesystem latency.
+
+Adapters can also record the allocated artifact size (`artifact_size`), its
+apparent size (`artifact_apparent_size`), and the sizes of input caches used
+by the run. The [QEMU Ubuntu study](../../docs/benchmarks/qemu-linux-build/README.md#disk-usage)
+documents the cache measurements for that adapter.
+
 ### `reparse`
 
 Rebuilds every line of a session from its stored raw log with the current
@@ -92,7 +121,7 @@ Metrics and checks with `source: "log"` are replaced, including the
 `adapter_error.parse` check of a parser that crashed during the run, so a
 fixed parser heals such a run without rebuilding it. Those with source
 `core` (harness measurements, exit code, other adapter errors) and `run`
-(checks and artifact size taken before cleanup) are kept as recorded, and
+(checks and disk sizes taken before cleanup) are kept as recorded, and
 `validity` is recomputed. A raw log that is a symlink is not read. The previous file is kept as `results.jsonl.bak-<UTC stamp>`;
 lines that cannot be rebuilt (raw log missing, not JSON, schema mismatch) are
 copied unchanged and reported, so no line is lost.
@@ -104,12 +133,16 @@ session directory):
 
 | File | Content |
 |------|---------|
-| `summary.md` | per group: median, min, max, n, speedup and artifact size per variant, phase medians, invalid runs; n = 1 flagged as a single measurement |
+| `summary.md` | per group: median, min, max, n, speedup and median disk sizes per variant, phase medians, invalid runs; n = 1 flagged as a single measurement |
 | `phases-<host>.svg` | per host: stacked median phase durations per variant, `other` for time outside the named phases, min–max whiskers of the total when n ≥ 2 |
 | `ablation.svg` | speedup of every non-baseline variant against its group's baseline, sorted |
 | `waterfall-<group>.svg` | per group: median time of each variant as steps from the first, in `--waterfall-order` (default: baseline first, then by name) |
 | `heatmap.svg` | median time per host (and environment) and variant |
-| `artifact-size.svg` | median allocated artifact size per variant |
+| `artifact-size.svg` | median allocated and apparent artifact size, peak run-directory usage and input cache sizes per variant, where recorded |
+
+Disk medians use the valid runs that recorded each metric. A dash in the
+summary denotes a missing measurement. Sessions with only allocated
+artifact sizes retain their original table and chart layout.
 
 Statistics use valid runs only. A *group* is host label, environment,
 subject (os, arch, edition) and accelerator. The baseline of a group is the
@@ -155,7 +188,9 @@ kind of study) and is decorated with `@register_adapter`:
 | `run(ctx)` | Execute one run; write the raw log to `ctx.log_path`; return the exit code |
 | `parse(log_text)` | `ParsedLog`: named `Phase`s with durations, `Check`s and extra `Metric`s; must depend only on the log text |
 | `post_run_checks(ctx)` | Checks that need the run directory (before cleanup) |
-| `artifact_size(ctx)` | Artifact size in bytes, or `None` |
+| `artifact_size(ctx)` | Allocated artifact size in bytes, or `None` |
+| `artifact_apparent_size(ctx)` | Apparent artifact size in bytes, or `None` |
+| `input_cache_sizes(ctx)` | Allocated input cache bytes by fixed metric name, empty by default |
 | `subject(switches)` | `Subject(os, arch, os_version, edition, builder or backend)`; `os`, `arch`, `builder` and `backend` are tokens (`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`) |
 | `accelerator(switches)` | `kvm`, `hvf`, `tcg`, `whpx`, ... |
 | `tool_versions()` | Host tool versions, called once per session; tool names are identifiers (`^[A-Za-z0-9][A-Za-z0-9._+-]{0,95}$`), invalid entries are dropped and reported |
@@ -238,6 +273,7 @@ A result line has two kinds of strings:
   A variant named like the local user (say `ubuntu`) stays `ubuntu`. Do not
   put host or user names, paths or IP addresses into identifiers: they are
   not screened (a variant named `10.0.0.5` stays `10.0.0.5`).
+  Disk measurements store only fixed metric identifiers and numeric sizes.
 - **Free text** passes through `sanitize.Sanitizer` before the line is
   written: check details, subject `os_version` and `edition`, the host CPU
   model, OS and release, tool version strings and switch values. The
