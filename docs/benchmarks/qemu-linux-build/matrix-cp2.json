@@ -1,0 +1,47 @@
+{
+  "adapter": "packer_qemu_ubuntu",
+  "study": "qemu-linux-build",
+  "description": "Checkpoint 2: amd64/KVM Ubuntu Server, run with --reps 3 (n = 3) in the harness's seeded, interleaved order. A1 = perf_amd64_disk_interface virtio-scsi instead of ide. A2 = perf_disk_cache unsafe with perf_disk_discard and perf_disk_detect_zeroes unmap. A3 = perf_amd64_net_device virtio-net-pci instead of e1000. B9 = apt_proxy cold or warm (harness-owned apt-cacher-ng). C1 = install_source cloudimg with apt_proxy off.",
+  "variants": [
+    {
+      "name": "baseline",
+      "description": "Every perf switch at its default (installer)",
+      "switches": {"arch": "amd64", "ubuntu_type": "server", "accelerator": "kvm"}
+    },
+    {
+      "name": "a1-virtio-scsi",
+      "description": "A1: amd64 disk interface virtio-scsi instead of ide",
+      "switches": {"arch": "amd64", "ubuntu_type": "server", "accelerator": "kvm", "perf_amd64_disk_interface": "virtio-scsi"}
+    },
+    {
+      "name": "a2-cache-unsafe-unmap",
+      "description": "A2: disk cache unsafe, discard and detect-zeroes unmap",
+      "switches": {"arch": "amd64", "ubuntu_type": "server", "accelerator": "kvm", "perf_disk_cache": "unsafe", "perf_disk_discard": "unmap", "perf_disk_detect_zeroes": "unmap"}
+    },
+    {
+      "name": "a3-virtio-net-pci",
+      "description": "A3: amd64 network device virtio-net-pci instead of e1000",
+      "switches": {"arch": "amd64", "ubuntu_type": "server", "accelerator": "kvm", "perf_amd64_net_device": "virtio-net-pci"}
+    },
+    {
+      "name": "a1-a2-a3",
+      "description": "A1, A2 and A3 combined",
+      "switches": {"arch": "amd64", "ubuntu_type": "server", "accelerator": "kvm", "perf_amd64_disk_interface": "virtio-scsi", "perf_disk_cache": "unsafe", "perf_disk_discard": "unmap", "perf_disk_detect_zeroes": "unmap", "perf_amd64_net_device": "virtio-net-pci"}
+    },
+    {
+      "name": "b9-cold",
+      "description": "B9: apt proxy with an empty cache (installer)",
+      "switches": {"arch": "amd64", "ubuntu_type": "server", "accelerator": "kvm", "apt_proxy": "cold"}
+    },
+    {
+      "name": "b9-warm",
+      "description": "B9: apt proxy with a cache filled by one unmeasured warm-up build (installer)",
+      "switches": {"arch": "amd64", "ubuntu_type": "server", "accelerator": "kvm", "apt_proxy": "warm"}
+    },
+    {
+      "name": "c1-cloudimg",
+      "description": "C1: pinned Ubuntu cloud image instead of the installer, apt proxy off",
+      "switches": {"arch": "amd64", "ubuntu_type": "server", "accelerator": "kvm", "install_source": "cloudimg", "apt_proxy": "off"}
+    }
+  ]
+}
