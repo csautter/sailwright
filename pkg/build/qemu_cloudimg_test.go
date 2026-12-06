@@ -679,7 +679,7 @@ func cloudImageWrapperFixture(t *testing.T, script string) string {
 	root := t.TempDir()
 	writeTemplateInto(t, root, readRepoFile(t, ubuntuQemuTemplatePath))
 	writeQemuTestFile(t, root, ubuntuCloudImageTemplatePath, readRepoFile(t, ubuntuCloudImageTemplatePath), 0o600)
-	for _, file := range []string{"user-data.pkrtpl", "meta-data.pkrtpl", "network-config.pkrtpl", "finalize.sh"} {
+	for _, file := range []string{"user-data.pkrtpl", "meta-data.pkrtpl", "network-config.pkrtpl", "finalize.sh", "check-root-size.sh"} {
 		path := ubuntuCloudImageSeedDir + "/" + file
 		writeQemuTestFile(t, root, path, readRepoFile(t, path), 0o600)
 	}
@@ -900,28 +900,82 @@ func TestUbuntuCloudImageSeedHasNoCloudFiles(t *testing.T) {
 	assertContainsAll(t, "network-config", read("network-config"), "version: 2\n", "dhcp6: false")
 }
 
+func TestUbuntuCloudImageSSHHostKeyUnitGraph(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("the offline systemd verifier needs Linux")
+	}
+	verifier, err := exec.LookPath("systemd-analyze")
+	if err != nil {
+		t.Skip("systemd-analyze is needed to verify the generated units")
+	}
+	root := t.TempDir()
+	// Model Noble's ssh.socket (Accept=no) and its boot-target ordering.
+	for name, content := range map[string]string{
+		"ssh.service":       "[Unit]\nAfter=network.target nss-user-lookup.target auditd.service\n[Service]\nExecStartPre=/usr/sbin/sshd -t\nExecStart=/usr/sbin/sshd -D\n",
+		"ssh.socket":        "[Unit]\nBefore=sockets.target\n[Socket]\nListenStream=22\nAccept=no\n",
+		"sockets.target":    "[Unit]\nWants=ssh.socket\n",
+		"basic.target":      "[Unit]\nRequires=sysinit.target\nWants=sockets.target\nAfter=sysinit.target sockets.target\n",
+		"multi-user.target": "[Unit]\nRequires=basic.target\nAfter=basic.target\n",
+		"sysinit.target":    "[Unit]\n",
+		"shutdown.target":   "[Unit]\n",
+	} {
+		writeQemuTestFile(t, root, "usr/lib/systemd/system/"+name, content, 0o600)
+	}
+	for _, binary := range []string{"usr/bin/ssh-keygen", "usr/sbin/sshd"} {
+		writeQemuTestFile(t, root, binary, "#!/bin/sh\nexit 0\n", 0o700)
+	}
+
+	// Verify the unit and drop-in emitted by finalization without touching host units.
+	unitPattern := regexp.MustCompile(`(?ms)^sudo -A tee (/etc/systemd/system/[^ ]+) >/dev/null <<'UNIT'\n(.*?)^UNIT$`)
+	finalize := readRepoFile(t, ubuntuCloudImageSeedDir+"/finalize.sh")
+	units := unitPattern.FindAllStringSubmatch(finalize, -1)
+	if len(units) != 2 {
+		t.Fatalf("finalization emitted %d systemd files, want the key service and SSH drop-in", len(units))
+	}
+	for _, unit := range units {
+		writeQemuTestFile(t, root, strings.TrimPrefix(unit[1], "/"), unit[2], 0o600)
+	}
+	verify := func() ([]byte, error) {
+		cmd := exec.Command(verifier, "--root="+root, "--man=no", "verify", "multi-user.target", "ssh.service")
+		cmd.Env = append(os.Environ(), "LC_ALL=C", "SYSTEMD_LOG_LEVEL=info")
+		return cmd.CombinedOutput()
+	}
+	cycleOrDroppedJob := regexp.MustCompile(`(?i)ordering cycle|deleted.*job|job.*deleted`)
+	if output, err := verify(); err != nil || cycleOrDroppedJob.Match(output) {
+		t.Fatalf("invalid socket-activated unit graph: %v\n%s", err, output)
+	}
+	writeQemuTestFile(t, root, "etc/systemd/system/sailwright-ssh-host-keys.service.d/cycle.conf", "[Unit]\nBefore=ssh.socket\n", 0o600)
+	if output, err := verify(); !cycleOrDroppedJob.Match(output) {
+		t.Fatalf("verifier did not detect the deliberately cyclic ordering: %v\n%s", err, output)
+	}
+}
+
 func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("the guest validation script needs a Unix shell")
 	}
-	const diskBytes = "68719476736"
+	const diskBytes = "21474836480" // 20 GiB
 	for _, tc := range []struct {
 		name   string
 		config map[string]string
 		files  map[string]string
 		failed []string
 	}{
-		{name: "sealed image"},
+		{name: "sealed image with upstream boot partitions"},
 		{name: "degraded cloud-init", files: map[string]string{"tmp/sailwright-cloud-init-status": "2\n"}, failed: []string{"cloud_init"}},
 		{name: "cloud-init still enabled and keys left", files: map[string]string{
 			"etc/cloud/cloud-init.disabled": "", "etc/ssh/ssh_host_ed25519_key": "key",
 		}, failed: []string{"cloud_init_disabled", "ssh_host_keys"}},
 		{name: "root file system not grown", config: map[string]string{"TEST_FS_BYTES": "3000000000"}, failed: []string{"rootfs"}},
+		{name: "root partition not grown", config: map[string]string{"TEST_PARTITION_BYTES": "20000000000", "TEST_FS_BYTES": "19500000000"}, failed: []string{"rootfs"}},
 		{name: "disk not resized", config: map[string]string{"TEST_DISK_BYTES": "3758096384"}, failed: []string{"rootfs"}},
-		{name: "host key unit missing and password auth off", config: map[string]string{
-			"TEST_HOST_KEY_UNIT": "disabled", "TEST_PASSWORD_AUTH": "no",
+		{name: "host key unit masked and password auth off", config: map[string]string{
+			"TEST_HOST_KEY_LOAD": "masked", "TEST_PASSWORD_AUTH": "no",
 		}, failed: []string{"ssh_host_key_unit", "ssh_password_auth"}},
+		{name: "host key unit only wanted", config: map[string]string{"TEST_HOST_KEY_REQUIRES": ""}, failed: []string{"ssh_host_key_unit"}},
+		{name: "host key unit not ordered", config: map[string]string{"TEST_HOST_KEY_AFTER": ""}, failed: []string{"ssh_host_key_unit"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -931,6 +985,7 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 			for _, path := range []string{"/etc/", "/tmp/sailwright-"} {
 				validator = strings.ReplaceAll(validator, path, dir+path)
 			}
+			writeQemuTestFile(t, dir, "tmp/sailwright-check-root-size.sh", readRepoFile(t, ubuntuCloudImageSeedDir+"/check-root-size.sh"), 0o600)
 			// Only the cloud image checks matter here: stop the generic checks early.
 			start := strings.Index(validator, "# Cloud image builds")
 			if start < 0 {
@@ -958,12 +1013,20 @@ case "${0##*/}" in
     findmnt) echo /dev/vda1 ;;
     lsblk)
         case "$*" in
-            "-no PKNAME /dev/vda1") echo vda ;;
+            "-dno PKNAME /dev/vda1") echo vda ;;
+            "-dno START /dev/vda1") echo 2306048 ;;
             "-bdno SIZE /dev/vda") echo "$TEST_DISK_BYTES" ;;
+            "-bdno SIZE /dev/vda1") echo "$TEST_PARTITION_BYTES" ;;
             *) exit 99 ;;
         esac ;;
     df) printf '        1B-blocks\n%s\n' "$TEST_FS_BYTES" ;;
-    systemctl) [ "$*" = "is-enabled sailwright-ssh-host-keys.service" ] || exit 99; echo "$TEST_HOST_KEY_UNIT" ;;
+    systemctl)
+        case "$*" in
+            "show -p LoadState --value sailwright-ssh-host-keys.service") echo "$TEST_HOST_KEY_LOAD" ;;
+            "show -p Requires --value ssh.service") echo "$TEST_HOST_KEY_REQUIRES" ;;
+            "show -p After --value ssh.service") echo "$TEST_HOST_KEY_AFTER" ;;
+            *) exit 99 ;;
+        esac ;;
     ssh-keygen) : > "$7"; : > "$7.pub" ;;
     sshd) [ "$1" = -T ] || exit 99; echo "passwordauthentication $TEST_PASSWORD_AUTH" ;;
     *) exit 99 ;;
@@ -973,14 +1036,17 @@ esac
 				writeQemuTestFile(t, dir, "bin/"+command, shim, 0o700)
 			}
 			env := map[string]string{
-				"PATH":               filepath.Join(dir, "bin") + string(os.PathListSeparator) + os.Getenv("PATH"),
-				"SW_INSTALL_SOURCE":  "cloudimg",
-				"SW_DISK_SIZE_BYTES": diskBytes,
-				"SW_VALIDATE_STRICT": "true",
-				"TEST_DISK_BYTES":    diskBytes,
-				"TEST_FS_BYTES":      "66000000000",
-				"TEST_HOST_KEY_UNIT": "enabled",
-				"TEST_PASSWORD_AUTH": "yes",
+				"PATH":                   filepath.Join(dir, "bin") + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"SW_INSTALL_SOURCE":      "cloudimg",
+				"SW_DISK_SIZE_BYTES":     diskBytes,
+				"SW_VALIDATE_STRICT":     "true",
+				"TEST_DISK_BYTES":        diskBytes,
+				"TEST_PARTITION_BYTES":   "20293070848",
+				"TEST_FS_BYTES":          "19800000000",
+				"TEST_HOST_KEY_LOAD":     "loaded",
+				"TEST_HOST_KEY_REQUIRES": "sysinit.target sailwright-ssh-host-keys.service",
+				"TEST_HOST_KEY_AFTER":    "network.target sailwright-ssh-host-keys.service ssh.socket",
+				"TEST_PASSWORD_AUTH":     "yes",
 			}
 			for key, value := range tc.config {
 				env[key] = value

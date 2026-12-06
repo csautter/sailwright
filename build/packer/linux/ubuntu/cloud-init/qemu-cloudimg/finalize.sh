@@ -29,24 +29,7 @@ if [ "${SW_INITRAMFS_LZ4:-}" = true ]; then
 fi
 
 # growpart and resize_rootfs must have grown the upstream layout to the staged disk.
-root_source=$(findmnt -no SOURCE /)
-root_disk=/dev/$(lsblk -no PKNAME "$root_source" | head -n 1)
-disk_bytes=$(lsblk -bdno SIZE "$root_disk")
-partition_bytes=$(lsblk -bdno SIZE "$root_source")
-filesystem_bytes=$(df -B1 --output=size / | tail -n 1 | tr -d ' ')
-echo "Disk $root_disk: disk=$disk_bytes partition=$partition_bytes filesystem=$filesystem_bytes expected_disk=$SW_DISK_SIZE_BYTES"
-if [ "$disk_bytes" -ne "$SW_DISK_SIZE_BYTES" ]; then
-	echo "The disk is not the configured size." >&2
-	exit 1
-fi
-if [ "$partition_bytes" -lt $((SW_DISK_SIZE_BYTES * 95 / 100)) ]; then
-	echo "growpart did not grow the root partition." >&2
-	exit 1
-fi
-if [ "$filesystem_bytes" -lt $((SW_DISK_SIZE_BYTES * 90 / 100)) ]; then
-	echo "resize_rootfs did not grow the root file system." >&2
-	exit 1
-fi
+sh /tmp/sailwright-check-root-size.sh "$SW_DISK_SIZE_BYTES"
 
 # Persist a portable network configuration; cloud-init will not run again.
 dhcp6=true
@@ -61,21 +44,25 @@ printf '%s\n' 'network: {config: disabled}' | sudo -A tee /etc/cloud/cloud.cfg.d
 # Persist password authentication independently of the cloud-init drop-in.
 printf '%s\n' 'PasswordAuthentication yes' | sudo -A tee /etc/ssh/sshd_config.d/10-sailwright-password-auth.conf >/dev/null
 
-# Every deployed copy generates its own host keys before ssh accepts connections.
+# ssh.socket can listen during early boot. ssh.service waits for successful key
+# generation before starting, whether socket-activated or started directly.
 sudo -A tee /etc/systemd/system/sailwright-ssh-host-keys.service >/dev/null <<'UNIT'
 [Unit]
 Description=Generate missing SSH host keys
-Before=ssh.service ssh.socket
 
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/ssh-keygen -A
+RemainAfterExit=yes
+UNIT
 
-[Install]
-WantedBy=ssh.service ssh.socket multi-user.target
+sudo -A install -d /etc/systemd/system/ssh.service.d
+sudo -A tee /etc/systemd/system/ssh.service.d/10-sailwright-host-keys.conf >/dev/null <<'UNIT'
+[Unit]
+Requires=sailwright-ssh-host-keys.service
+After=sailwright-ssh-host-keys.service
 UNIT
 sudo -A systemctl daemon-reload
-sudo -A systemctl enable sailwright-ssh-host-keys.service
 
 if [ "${SW_RESTORE_BUILD:-}" = true ]; then
 	sudo -A fstrim -av

@@ -193,7 +193,8 @@ boot directly from the disk. See
   Remove build-only authentication material and SSH host keys explicitly.
   Set the `cloud-init.disabled` marker in the exported guest, detach the
   seed after shutdown, and use an idempotent local first-boot service to
-  run `ssh-keygen -A` before SSH accepts connections. A deployed clone comes
+  run `ssh-keygen -A` as a required prerequisite of `ssh.service`, including
+  when the listening socket activates it. A deployed clone comes
   up on its persisted settings with its own machine ID and host keys
   without seeking metadata or reapplying the build seed. A consumer that
   needs per-instance cloud-config would have to enable cloud-init and
@@ -291,9 +292,9 @@ recommended rollout.
    build persists the account, SSH settings and a portable Netplan
    configuration, runs `cloud-init clean --logs --seed --machine-id`,
    removes the D-Bus machine ID, SSH host keys and build-only
-   authentication, creates `/etc/cloud/cloud-init.disabled` and enables an
-   idempotent `ssh-keygen -A` unit ordered before SSH. The build seed is
-   detached and never part of the artifact.
+   authentication, creates `/etc/cloud/cloud-init.disabled` and installs an
+   idempotent `ssh-keygen -A` unit that must succeed before `ssh.service` starts.
+   The build seed is detached and never part of the artifact.
 10. **cloud-init status:** only exit `0` from `cloud-init status --wait` is
     accepted. Any other exit logs `cloud-init status --long` and the log
     tail, then fails the build.

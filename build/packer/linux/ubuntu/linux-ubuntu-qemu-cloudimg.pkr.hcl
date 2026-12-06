@@ -613,7 +613,7 @@ source "qemu" "ubuntu" {
 
   boot_wait = "5s"
   # finalize.sh already sealed the identity; this also drops the build-only askpass helper.
-  shutdown_command = "echo 'P@ssw0rd!' | sudo -S sh -ec 'rm -f /tmp/askpass.sh /tmp/sailwright-cloud-init-status /var/lib/dbus/machine-id; truncate -s 0 /etc/machine-id; shutdown -P now'"
+  shutdown_command = "echo 'P@ssw0rd!' | sudo -S sh -ec 'rm -f /tmp/askpass.sh /tmp/sailwright-cloud-init-status /tmp/sailwright-check-root-size.sh /var/lib/dbus/machine-id; truncate -s 0 /etc/machine-id; shutdown -P now'"
   qemuargs         = local.qemu_args[var.arch]
 }
 
@@ -633,6 +633,11 @@ build {
     max_retries      = 3
     pause_before     = "10s"
     timeout          = "90m"
+  }
+
+  provisioner "file" {
+    source      = "${path.root}/cloud-init/qemu-cloudimg/check-root-size.sh"
+    destination = "/tmp/sailwright-check-root-size.sh"
   }
 
   provisioner "shell" {

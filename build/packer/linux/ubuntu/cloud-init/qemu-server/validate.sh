@@ -180,23 +180,19 @@ if [ "${SW_INSTALL_SOURCE:-installer}" = cloudimg ]; then
 		check_result cloud_init_disabled fail "cloud-init.disabled missing"
 	fi
 
-	root_source=$(findmnt -no SOURCE /)
-	root_disk=$(lsblk -no PKNAME "$root_source" | head -n 1)
-	disk_bytes=$(lsblk -bdno SIZE "/dev/$root_disk")
-	filesystem_bytes=$(df -B1 --output=size / | tail -n 1 | tr -d ' ')
-	rootfs_detail="disk=${disk_bytes:-unknown} filesystem=${filesystem_bytes:-unknown} expected_disk=$SW_DISK_SIZE_BYTES"
-	if [ "$disk_bytes" = "$SW_DISK_SIZE_BYTES" ] && [ -n "$filesystem_bytes" ] &&
-		[ "$filesystem_bytes" -ge $((SW_DISK_SIZE_BYTES * 90 / 100)) ]; then
+	if rootfs_detail=$(sh /tmp/sailwright-check-root-size.sh "$SW_DISK_SIZE_BYTES" 2>&1); then
 		check_result rootfs pass "$rootfs_detail"
 	else
-		check_result rootfs fail "$rootfs_detail"
+		check_result rootfs fail "$(printf '%s' "$rootfs_detail" | tr '\n' ' ')"
 	fi
 
-	host_key_unit=$(systemctl is-enabled sailwright-ssh-host-keys.service 2>/dev/null)
-	if [ "$host_key_unit" = enabled ]; then
-		check_result ssh_host_key_unit pass enabled
+	host_key_unit=sailwright-ssh-host-keys.service
+	if [ "$(systemctl show -p LoadState --value "$host_key_unit")" = loaded ] &&
+		systemctl show -p Requires --value ssh.service | tr ' ' '\n' | grep -Fxq "$host_key_unit" &&
+		systemctl show -p After --value ssh.service | tr ' ' '\n' | grep -Fxq "$host_key_unit"; then
+		check_result ssh_host_key_unit pass "SSH requires successful host key generation before starting"
 	else
-		check_result ssh_host_key_unit fail "enablement=${host_key_unit:-unknown}"
+		check_result ssh_host_key_unit fail "SSH is missing its ordered host key prerequisite"
 	fi
 
 	host_keys=$(sudo -A sh -c 'ls /etc/ssh/ssh_host_* 2>/dev/null' | wc -l | tr -d ' ')
