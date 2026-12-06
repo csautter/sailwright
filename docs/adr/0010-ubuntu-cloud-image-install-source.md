@@ -142,8 +142,8 @@ networking and discovery through SMBIOS or the kernel command line.
 SMBIOS discovery is architecture-specific. The installer uses a Packer-generated
 seed on amd64 and `xorriso` via
 `build/packer/linux/ubuntu/cloud-init/qemu-server/create-cidata.sh` on
-arm64. Use the same attachment methods with a per-build cloud seed and
-boot directly from the disk. See
+arm64. The cloud wrappers use that helper to create a per-build seed on both
+architectures and attach it while booting from the cloud disk. See
 `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl` and
 `build/packer/linux/ubuntu/cloud-init/qemu-server/meta-data`.
 [NoCloud datasource](https://docs.cloud-init.io/en/26.1/reference/datasources/nocloud.html).
@@ -160,26 +160,22 @@ boot directly from the disk. See
 - **Grow the working qcow2 before boot and the filesystem during the
   build.** Use one configured virtual size for both architectures, with
   the current `64G` target as the default. Reject targets smaller than
-  the source disk's virtual size. On amd64, let Packer's QEMU disk-image
-  mode clone the verified source with backing files disabled and resize
-  the working copy to the configured size. On arm64, the installer wrappers
-  pre-create a `64G` qcow2 at `artifact_output_path` and the template attaches
-  that file directly through `qemuargs`. Packer's `disk_image` and `disk_size`
-  settings do not size that drive. Keep the explicit attachment for cloud
-  builds. Have both wrappers use `qemu-img convert -O qcow2` on the verified
-  source to create a standalone copy at the staged `artifact_output_path`,
-  then use `qemu-img resize` to grow it before boot. This puts arm64 disk
-  sizing in the wrappers and preserves the installer QEMU arguments. See
-  `build/packer/linux/ubuntu/linux-ubuntu-qemu.pkr.hcl`,
+  the source disk's virtual size. The cloud wrappers use `qemu-img convert -O qcow2`
+  on the verified source to create a standalone working disk, then use
+  `qemu-img resize` to grow it before boot. The cloud template attaches that
+  disk explicitly on both architectures. The wrappers publish the disk by
+  renaming it after Packer succeeds. For managed builds the rename hands the
+  disk to the CLI's staging path, and the CLI records the source on promotion.
+  See `build/packer/linux/ubuntu/linux-ubuntu-qemu-cloudimg.pkr.hcl`,
   `build/packer/linux/ubuntu/linux-ubuntu-qemu.sh` and
   `build/packer/linux/ubuntu/linux-ubuntu-on-macos.sh`.
-  [Packer disk-image mode](https://developer.hashicorp.com/packer/integrations/hashicorp/qemu/latest/components/builder/qemu#disk_image),
   [QEMU resize](https://www.qemu.org/docs/master/tools/qemu-img.html#commands).
 - **Verify the grown root before publishing.** On both architectures use
   cloud-init `growpart` on the root partition and synchronous `resize_rootfs`
-  to expand the filesystem. Check the disk, root partition and filesystem
-  sizes before publishing and leave the boot partitions in place. This
-  makes the configured capacity available on the first deployed boot.
+  to expand the filesystem. Before publishing, verify the disk size, the
+  root partition size against the space after the upstream boot partitions,
+  and the filesystem capacity against the root partition. This makes the
+  configured capacity available on the first deployed boot.
   [Cloud-init disk setup](https://docs.cloud-init.io/en/26.1/reference/yaml_examples/disk_setup.html).
 - **Clean and disable cloud-init immediately before power-off.** The
   installer currently removes the D-Bus machine ID and empties the system
@@ -325,4 +321,5 @@ Further points settled with these answers:
 The implementation adds `linux-ubuntu-qemu-cloudimg.pkr.hcl` and
 `cloud-init/qemu-cloudimg/` beside the unchanged installer template and seed,
 and selects them with `sailwright build ubuntu --type server
---install-source cloudimg` or the wrappers' `--install-source cloudimg`.
+--install-source cloudimg`. Direct wrapper builds require `--install-source
+cloudimg` and an explicit `--artifact-output-path` outside the managed cache.

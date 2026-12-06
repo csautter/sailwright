@@ -114,8 +114,7 @@ variable "qmp_socket_path" {
 
 variable "artifact_output_path" {
   type        = string
-  default     = ""
-  description = "QCOW2 artifact path. The wrappers create it from the cloud image before the build, and the VM boots from it."
+  description = "Private working QCOW2 path. The wrappers create it from the cloud image before the build, and the VM boots from it."
 }
 
 variable "arm64_machine" {
@@ -433,7 +432,7 @@ locals {
     local.disk_option_check,
   ])
 
-  ubuntu_qcow2    = var.artifact_output_path != "" ? var.artifact_output_path : "${local.cache_directory}/ubuntu/qemu-ubuntu-server-packer-${var.arch}.qcow2"
+  ubuntu_qcow2    = var.artifact_output_path
   disk_size_bytes = var.cloud_disk_size_gib * 1024 * 1024 * 1024
 
   # QEMU splits -drive options at commas; ",," keeps a comma in a file name.

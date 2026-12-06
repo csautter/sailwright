@@ -64,7 +64,7 @@ file_size_bytes() {
 
 # Stages the pinned cloud image as the VM disk: download it into the cache if
 # needed, verify the pinned SHA256 on every build, convert it to a QCOW2 file at
-# artifact_output_path and grow that to the configured size.
+# the private working path and grow that to the configured size.
 prepare_cloud_image() {
 	local serial checksum image_url actual_checksum virtual_size requested_bytes
 	if [[ "$arch" == "amd64" ]]; then
@@ -115,8 +115,6 @@ prepare_cloud_image() {
 	fi
 
 	echo "Converting the cloud image to the QCOW2 disk image..."
-	mkdir -p "$(dirname "$artifact_output_path")" || return 1
-	rm -f "$artifact_output_path"
 	qemu-img convert -O qcow2 "$iso_path" "$artifact_output_path" || return 1
 	qemu-img resize "$artifact_output_path" "${cloud_disk_size_gib}G" || return 1
 	qemu-img info "$artifact_output_path"
@@ -374,6 +372,11 @@ if [[ "$install_source" == "cloudimg" && "$ubuntu_type" != "server" ]]; then
 	echo "The cloudimg install source builds only the server type; build $ubuntu_type with --install-source installer." >&2
 	exit 1
 fi
+if [[ "$install_source" == "cloudimg" ]]; then
+	# shellcheck source=build/packer/linux/ubuntu/cloud-image-build.sh
+	source "$script_dir/cloud-image-build.sh" || exit 1
+	check_cloud_build_options "$artifact_output_path" || exit 1
+fi
 cloud_disk_size_gib="${PKR_VAR_cloud_disk_size_gib:-64}"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -426,6 +429,9 @@ cleanup_qmp_socket_dir() {
 cleanup_temp_dirs() {
 	cleanup_start_only_cache
 	cleanup_qmp_socket_dir
+	if [[ "$install_source" == "cloudimg" ]]; then
+		cleanup_cloud_build
+	fi
 }
 trap cleanup_temp_dirs EXIT
 
@@ -483,6 +489,9 @@ if [[ "$install_source" == "installer" && "$arch" == "arm64" ]]; then
 fi
 
 if [[ "$install_source" == "cloudimg" ]]; then
+	stage_cloud_build "$artifact_output_path" "$cache_dir/ubuntu" "$build_output_dir" || exit 1
+	artifact_output_path="$cloud_working_disk"
+	build_output_dir="$cloud_packer_workdir/output"
 	prepare_cloud_image || exit 1
 elif [[ "$arch" == "arm64" ]]; then
 	echo "Creating QCOW2 disk image..."
@@ -549,10 +558,12 @@ if is_truthy "$packer_start_only"; then
 else
 	packer_rc=0
 	run_packer_build || packer_rc=$?
-	# On success the artifact is in the cache and the output directory only holds
-	# Packer's scratch files; on failure they are of no use either.
+	# Packer's output directory holds scratch files, including the installer disk copy.
 	rm -rf "$output_dir"
 	if [[ "$packer_rc" -ne 0 ]]; then
 		exit "$packer_rc"
+	fi
+	if [[ "$install_source" == "cloudimg" ]]; then
+		publish_cloud_build || exit 1
 	fi
 fi

@@ -683,7 +683,7 @@ func cloudImageWrapperFixture(t *testing.T, script string) string {
 		path := ubuntuCloudImageSeedDir + "/" + file
 		writeQemuTestFile(t, root, path, readRepoFile(t, path), 0o600)
 	}
-	for _, path := range []string{script, ubuntuQemuSeedDir + "/qemu-server/create-cidata.sh", ubuntuQemuSeedDir + "/qemu-server/validate.sh"} {
+	for _, path := range []string{script, filepath.Dir(script) + "/cloud-image-build.sh", ubuntuQemuSeedDir + "/qemu-server/create-cidata.sh", ubuntuQemuSeedDir + "/qemu-server/validate.sh"} {
 		writeQemuTestFile(t, root, path, readRepoFile(t, path), 0o600)
 	}
 	writeQemuTestFile(t, root, "scripts/macos/download-arm64-uefi.sh", "exit 0\n", 0o600)
@@ -699,14 +699,20 @@ case "${0##*/}" in
     qemu-img)
         case "$1" in
             info) if [[ "$2" == --output=json ]]; then printf '{\n    "virtual-size": %s,\n    "format": "qcow2"\n}\n' "$TEST_VIRTUAL_SIZE"; fi ;;
-            convert|resize) ;;
+            convert) echo 'unsealed disk' > "$5"; [[ "$TEST_FAIL_TOOL" != convert ]] ;;
+            resize) [[ "$TEST_FAIL_TOOL" != resize ]] ;;
             *) exit 99 ;;
         esac ;;
     packer)
         case "$1" in
             init) exit 0 ;;
-            console) exec "$TEST_PACKER" "$@" ;;
-            build) printf '%s\n' "$@" > "$TEST_BUILD_ARGS" ;;
+            console) [[ "$TEST_FAIL_TOOL" != console ]] || exit 1; exec "$TEST_PACKER" "$@" ;;
+            build)
+                printf '%s\n' "$@" > "$TEST_BUILD_ARGS"
+                [[ "$TEST_FAIL_TOOL" != build ]] || exit 1
+                for arg in "$@"; do
+                    case "$arg" in artifact_output_path=*) echo 'sealed disk' > "${arg#*=}" ;; esac
+                done ;;
             *) exit 99 ;;
         esac ;;
     *) exit 99 ;;
@@ -732,18 +738,39 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 		ubuntuQemuScriptPath:      "Linux",
 		ubuntuMacOSQemuScriptPath: "Darwin",
 	} {
-		for _, tc := range []struct {
+		type wrapperCase struct {
 			name, arch, ubuntuType, diskSize, checksum string
 			virtualSize                                int64
-			wantError                                  string
-		}{
+			wantError, failTool                        string
+			option, optionValue                        string
+			managedPath, managedAlias, omitOutput      bool
+			managedBuild                               bool
+		}
+		cases := []wrapperCase{
 			{name: "amd64", arch: "amd64", ubuntuType: "server"},
 			{name: "arm64 with 20G", arch: "arm64", ubuntuType: "server", diskSize: "20"},
+			{name: "managed staged publication", arch: "amd64", ubuntuType: "server", managedBuild: true},
+			{name: "managed final path", arch: "amd64", ubuntuType: "server", managedPath: true, wantError: "use sailwright build ubuntu"},
+			{name: "managed final path alias", arch: "amd64", ubuntuType: "server", managedPath: true, managedAlias: true, wantError: "use sailwright build ubuntu"},
+			{name: "no explicit output", arch: "amd64", ubuntuType: "server", managedPath: true, omitOutput: true, wantError: "require --artifact-output-path"},
+			{name: "image conversion fails", arch: "amd64", ubuntuType: "server", failTool: "convert"},
+			{name: "image resize fails", arch: "amd64", ubuntuType: "server", failTool: "resize"},
+			{name: "seed render fails", arch: "amd64", ubuntuType: "server", failTool: "console"},
+			{name: "packer build fails", arch: "amd64", ubuntuType: "server", failTool: "build"},
 			{name: "checksum mismatch", arch: "amd64", ubuntuType: "server", checksum: strings.Repeat("f", 64), wantError: "Checksum mismatch"},
 			{name: "disk smaller than image", arch: "amd64", ubuntuType: "server", diskSize: "4", virtualSize: 5 << 30, wantError: "smaller than the cloud image"},
 			{name: "invalid disk size", arch: "amd64", ubuntuType: "server", diskSize: "3", wantError: "Invalid cloud disk size"},
 			{name: "desktop", arch: "amd64", ubuntuType: "desktop", wantError: "builds only the server type"},
+		}
+		for _, option := range []struct{ name, value string }{
+			{"perf_amd64_disk_interface", "ide"}, {"perf_export_method", "cp"}, {"perf_minimal_source", "false"},
+			{"perf_autoinstall_virtual_kernel", "false"}, {"perf_keep_installer_kernel", "false"}, {"perf_skip_optional_software", "false"},
+			{"perf_minimal_source", ""},
 		} {
+			cases = append(cases, wrapperCase{name: option.name + "=" + option.value, arch: "amd64", ubuntuType: "server",
+				option: option.name, optionValue: option.value, wantError: "PKR_VAR_" + option.name + " does not apply"})
+		}
+		for _, tc := range cases {
 			t.Run(host+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
@@ -765,7 +792,40 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 				dir := t.TempDir()
 				calls := filepath.Join(dir, "calls")
 				buildArgs := filepath.Join(dir, "build.args")
-				artifact := filepath.Join(dir, "staged.qcow2")
+				artifact := filepath.Join(dir, "output.qcow2")
+				if tc.managedPath || tc.managedBuild {
+					artifact = filepath.Join(root, "cache/ubuntu/qemu-ubuntu-server-packer-amd64.qcow2")
+				}
+				writeQemuTestFile(t, filepath.Dir(artifact), filepath.Base(artifact), "previous disk", 0o600)
+				outputPath := artifact
+				if tc.managedAlias {
+					alias := filepath.Join(dir, "cache-alias")
+					if err := os.Symlink(filepath.Dir(artifact), alias); err != nil {
+						t.Fatal(err)
+					}
+					outputPath = filepath.Join(alias, strings.ToUpper(filepath.Base(artifact)))
+				}
+				var finish func(bool) error
+				if tc.managedBuild {
+					if err := markBuildArtifactsCompleteWithInstallSource([]string{artifact}, false, InstallSourceInstaller); err != nil {
+						t.Fatal(err)
+					}
+					config, err := withStagedBuildArtifacts(VirtualMachineConfig{
+						OS: "ubuntu", UbuntuType: "server", Arch: tc.arch, VirtualizationEngine: VirtualizationEngineQemu,
+						InstallSource: InstallSourceCloudImage, ExpectedBuildArtifacts: []string{artifact},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					outputPath, _ = firstStagedBuildArtifact(config)
+					var reuse bool
+					reuse, finish, err = prepareBuildArtifactsForBuild(config)
+					if err != nil || reuse {
+						t.Fatalf("prepare staged rebuild: reuse=%t err=%v", reuse, err)
+					}
+				}
+				packerOutput := filepath.Join(dir, "packer-output")
+				writeQemuTestFile(t, packerOutput, "keep", "previous Packer output", 0o600)
 				env := map[string]string{
 					"PATH":                     filepath.Join(root, "bin") + string(os.PathListSeparator) + os.Getenv("PATH"),
 					"DEV_ALCHEMY_APP_DATA_DIR": root,
@@ -776,16 +836,43 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 					"TEST_PACKER":         packer,
 					"TEST_CALLS":          calls,
 					"TEST_BUILD_ARGS":     buildArgs,
+					"TEST_FAIL_TOOL":      tc.failTool,
 				}
 				if tc.diskSize != "" {
 					env["PKR_VAR_cloud_disk_size_gib"] = tc.diskSize
 				}
-				cmd := exec.Command("bash", script, "--project-root", root, "--arch", tc.arch, "--ubuntu-type", tc.ubuntuType,
-					"--install-source", "cloudimg", "--artifact-output-path", artifact)
+				if tc.option != "" {
+					env["PKR_VAR_"+tc.option] = tc.optionValue
+				}
+				args := []string{script, "--project-root", root, "--arch", tc.arch, "--ubuntu-type", tc.ubuntuType,
+					"--install-source", "cloudimg", "--build-output-dir", packerOutput}
+				if !tc.omitOutput {
+					args = append(args, "--artifact-output-path", outputPath)
+				}
+				cmd := exec.Command("bash", args...)
 				cmd.Dir = root
 				cmd.Env = packerConsoleEnv(t, env)
 				output, err := cmd.CombinedOutput()
 				callLog, _ := os.ReadFile(calls)
+				assertFileContent := func(path, want string) {
+					t.Helper()
+					if content, err := os.ReadFile(path); err != nil || string(content) != want {
+						t.Fatalf("file %s = %q, %v, want %q", path, content, err, want)
+					}
+				}
+				assertFileContent(filepath.Join(packerOutput, "keep"), "previous Packer output")
+				for _, parent := range []string{filepath.Dir(artifact), dir} {
+					if dirs, err := filepath.Glob(filepath.Join(parent, ".cloudimg*")); err != nil || len(dirs) != 0 {
+						t.Errorf("cloud scratch left after wrapper exit: %v, %v", dirs, err)
+					}
+				}
+				if tc.failTool != "" {
+					if err == nil {
+						t.Fatalf("wrapper succeeded after %s failed:\n%s", tc.failTool, output)
+					}
+					assertFileContent(artifact, "previous disk")
+					return
+				}
 				if tc.wantError != "" {
 					if err == nil || !strings.Contains(string(output), tc.wantError) {
 						t.Fatalf("wrapper error %v, want %q\n%s", err, tc.wantError, output)
@@ -793,20 +880,30 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 					if strings.Contains(string(callLog), "qemu-img convert") || strings.Contains(string(callLog), "packer build") {
 						t.Errorf("wrapper continued after the failure:\n%s", callLog)
 					}
+					if tc.option != "" && len(callLog) != 0 {
+						t.Errorf("explicit installer switch reached host tools:\n%s", callLog)
+					}
+					assertFileContent(artifact, "previous disk")
 					return
 				}
 				if err != nil {
 					t.Fatalf("wrapper failed: %v\n%s", err, output)
 				}
+				if tc.managedBuild {
+					assertFileContent(artifact, "previous disk")
+					if err := finish(true); err != nil {
+						t.Fatal(err)
+					}
+					if source := artifactInstallSource(artifact); source != InstallSourceCloudImage {
+						t.Errorf("managed artifact source is %q, want %q", source, InstallSourceCloudImage)
+					}
+				}
+				assertFileContent(artifact, "sealed disk\n")
 
 				size := "64G"
 				if tc.diskSize != "" {
 					size = tc.diskSize + "G"
 				}
-				assertContainsAll(t, "tool calls", string(callLog),
-					"qemu-img convert -O qcow2 "+image+" "+artifact+"\n",
-					"qemu-img resize "+artifact+" "+size+"\n",
-				)
 				if strings.Contains(string(callLog), "qemu-img create") {
 					t.Errorf("cloud image build created an empty disk:\n%s", callLog)
 				}
@@ -814,20 +911,29 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				args := strings.Split(strings.TrimSpace(string(data)), "\n")
-				if args[len(args)-1] != ubuntuCloudImageTemplatePath {
-					t.Errorf("packer build template %q, want %q", args[len(args)-1], ubuntuCloudImageTemplatePath)
+				packerArgs := strings.Split(strings.TrimSpace(string(data)), "\n")
+				if packerArgs[len(packerArgs)-1] != ubuntuCloudImageTemplatePath {
+					t.Errorf("packer build template %q, want %q", packerArgs[len(packerArgs)-1], ubuntuCloudImageTemplatePath)
 				}
-				var cidata string
-				for _, arg := range args {
+				var cidata, workingDisk string
+				for _, arg := range packerArgs {
 					if value, ok := strings.CutPrefix(arg, "cidata_iso_path="); ok {
 						cidata = value
 					}
+					if value, ok := strings.CutPrefix(arg, "artifact_output_path="); ok {
+						workingDisk = value
+					}
 				}
+				if workingDisk == "" || workingDisk == artifact || workingDisk == outputPath {
+					t.Errorf("Packer did not use a private disk path: %q", workingDisk)
+				}
+				assertContainsAll(t, "tool calls", string(callLog),
+					"qemu-img convert -O qcow2 "+image+" "+workingDisk+"\n",
+					"qemu-img resize "+workingDisk+" "+size+"\n",
+				)
 				assertContainsAll(t, "packer build args", string(data),
 					"iso_url="+image+"\n",
 					"iso_checksum=sha256:"+sha+"\n",
-					"artifact_output_path="+artifact+"\n",
 					"ubuntu_type=server\n",
 					"cloud_disk_size_gib="+strings.TrimSuffix(size, "G")+"\n",
 				)

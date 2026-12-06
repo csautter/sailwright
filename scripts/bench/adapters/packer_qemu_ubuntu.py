@@ -153,7 +153,7 @@ OPTIONAL_PHASES = frozenset({"apt_desktop"})
 # Phases that only one install source produces; the other source may lack them.
 INSTALLER_ONLY_PHASES = frozenset({"boot", "install", "export"})
 CLOUD_ONLY_PHASES = frozenset({"cloud_boot"})
-# Installer-only template switches; the cloud image template rejects them.
+# Match the installer-only environment settings rejected by the cloud wrappers.
 INSTALLER_ONLY_SWITCHES = frozenset(
     {
         "perf_amd64_disk_interface",

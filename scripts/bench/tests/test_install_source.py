@@ -88,6 +88,9 @@ class CloudImageSwitchTest(unittest.TestCase):
             ({"install_source": "cloudimg", "ubuntu_type": "desktop"}, "supports only ubuntu_type server"),
             ({"install_source": "cloudimg", "perf_minimal_source": True}, "perf_minimal_source do not apply"),
             ({"install_source": "cloudimg", "perf_export_method": "mv"}, "perf_export_method do not apply"),
+            ({"install_source": "cloudimg", "perf_amd64_disk_interface": "ide"}, "perf_amd64_disk_interface do not apply"),
+            ({"install_source": "cloudimg", "perf_export_method": "cp"}, "perf_export_method do not apply"),
+            ({"install_source": "cloudimg", "perf_minimal_source": False}, "perf_minimal_source do not apply"),
         ):
             with self.subTest(switches=switches):
                 with self.assertRaisesRegex(ValueError, message):

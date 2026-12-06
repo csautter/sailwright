@@ -336,8 +336,16 @@ stays the default and its template, seed and QEMU arguments are unchanged; see
 
 ```bash
 sailwright build ubuntu --type server --arch amd64 --install-source cloudimg
-build/packer/linux/ubuntu/linux-ubuntu-on-linux.sh --project-root "$PWD" --arch arm64 --ubuntu-type server --install-source cloudimg
+output_dir=$(mktemp -d)
+build/packer/linux/ubuntu/linux-ubuntu-on-linux.sh --project-root "$PWD" --arch arm64 --ubuntu-type server --install-source cloudimg --artifact-output-path "$output_dir/ubuntu-server.qcow2"
 ```
+
+Run the wrapper from the repository root. Both the Linux and macOS wrappers
+require an explicit output file for cloud builds. Choose a destination outside
+the managed cache for direct builds. The wrapper builds in a temporary directory
+on the destination filesystem and replaces the output file only after Packer
+succeeds. Use `sailwright build` to publish a cloud image into the managed cache
+with its source recorded.
 
 - The cloud path uses [linux-ubuntu-qemu-cloudimg.pkr.hcl](linux-ubuntu-qemu-cloudimg.pkr.hcl)
   and the seed files in [cloud-init/qemu-cloudimg](cloud-init/qemu-cloudimg/).
@@ -353,18 +361,23 @@ build/packer/linux/ubuntu/linux-ubuntu-on-linux.sh --project-root "$PWD" --arch 
   security updates and then seals the image with
   [finalize.sh](cloud-init/qemu-cloudimg/finalize.sh): cloud-init cleaned and
   disabled, machine IDs, host keys and build-only authentication removed, and
-  a unit that runs `ssh-keygen -A` before SSH on first boot.
+  an `ssh.service` prerequisite that runs `ssh-keygen -A`. SSH starts only
+  after key generation succeeds, including when activated by `ssh.socket`.
 - The published image records `install_source` in its artifact state. A
   build with a different source rebuilds the image; images without the
   marker count as installer builds.
 
-The `perf_*` switches apply to the cloud template, except these
-installer-only switches, which the template rejects with a validation error:
+The wrappers reject the following installer-only `PKR_VAR_perf_*` settings
+before staging a cloud build, even if set to an installer default or an empty
+value. The benchmark adapter rejects the corresponding variant switches when
+explicitly supplied.
+
 `perf_amd64_disk_interface` (the cloud disk is always
 virtio-blk), `perf_export_method` (no export post-processor),
 `perf_minimal_source`, `perf_autoinstall_virtual_kernel`,
-`perf_keep_installer_kernel` and `perf_skip_optional_software`. With
-`perf_validate=true` the cloud build adds the checks `cloud_init`,
+`perf_keep_installer_kernel` and `perf_skip_optional_software`.
+
+With `perf_validate=true` the cloud build adds the checks `cloud_init`,
 `cloud_init_disabled`, `rootfs`, `ssh_host_key_unit`, `ssh_host_keys` and
 `ssh_password_auth`. Benchmark logs report boot to SSH as the `cloud_boot`
 phase; there is no `boot`, `install` or `export` phase.
@@ -376,8 +389,9 @@ The serial and SHA-256 per architecture live in
 QEMU wrappers ([linux-ubuntu-qemu.sh](linux-ubuntu-qemu.sh) and
 [linux-ubuntu-on-macos.sh](linux-ubuntu-on-macos.sh)). Renovate proposes both
 architectures in one "Ubuntu cloud images" group from the released Simple
-Streams index. That index is about 18 MiB (about 3.5 MiB compressed) and is
-fetched once per architecture on each Renovate run.
+Streams index. Both architectures must have the expected dated image paths and
+valid SHA-256 digests for a serial to qualify. The index is about 18 MiB (about
+3.5 MiB compressed) and is fetched once per architecture on each Renovate run.
 
 Builds only compare the pinned SHA-256. Verify the signature by hand before
 you accept a new serial:
