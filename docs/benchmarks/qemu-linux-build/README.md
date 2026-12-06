@@ -61,15 +61,17 @@ matrix's switches before launching each variant.
 
 ### Measuring apt caching
 
-Install apt-cacher-ng in the same host or container as QEMU and leave its
-loopback port 3142 available to the harness. Set `"apt_proxy": "cold"` or
-`"apt_proxy": "warm"` in the variant's `switches`. Each repetition starts
-with its own empty cache in the benchmark run directory. In warm mode, the
-harness fills that cache with one unmeasured build of the same variant,
-removes the warm-up image, then measures a fresh build. The warm-up has
-its own local log. If it exits unsuccessfully, that repetition reports an
-invalid result and skips the measured build. The harness stops the daemon
-after each repetition.
+Install apt-cacher-ng on the host or in the container where QEMU runs. Stop any
+packaged or system apt-cacher-ng service before running a proxy benchmark.
+The harness starts its own instance on loopback port 3142.
+
+Set `"apt_proxy": "cold"` or `"apt_proxy": "warm"` in the variant's
+`switches`. Each repetition starts with its own empty cache in the benchmark
+run directory. In warm mode, the harness fills that cache with one unmeasured
+build of the same variant, removes the warm-up image, then measures a fresh
+build. The warm-up has its own local log. If it exits unsuccessfully, that
+repetition reports an invalid result and skips the measured build. The
+harness stops the daemon after each repetition.
 
 `--dry-run` shows the mode and any warm-up build. Each result row includes
 the mode in `apt_proxy`.
