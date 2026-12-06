@@ -115,6 +115,28 @@ else
 	check_result apt_timers fail "masked units:$masked_units"
 fi
 
+if ! apt_config=$(sudo -A apt-config dump); then
+	check_result apt_proxy fail "could not read apt configuration"
+elif printf '%s\n' "$apt_config" | grep -Eiq '^Acquire::[^[:space:]]+::Proxy(-Auto-Detect|AutoDetect|::[^[:space:]]+)?[[:space:]]+"[^"]'; then
+	check_result apt_proxy fail "apt proxy configured"
+elif [ -r /etc/environment ] &&
+	grep -Eiq '^[[:space:]]*(export[[:space:]]+)?(http|https|ftp)_proxy[[:space:]]*=' /etc/environment; then
+	check_result apt_proxy fail "proxy assignment in system environment"
+else
+	proxy_file=false
+	for file in /etc/apt/apt.conf.d/*[Pp][Rr][Oo][Xx][Yy]*; do
+		if [ -e "$file" ] || [ -L "$file" ]; then
+			proxy_file=true
+			break
+		fi
+	done
+	if [ "$proxy_file" = true ]; then
+		check_result apt_proxy fail "apt proxy drop-in present"
+	else
+		check_result apt_proxy pass "no apt proxy settings"
+	fi
+fi
+
 if [ ! -e "$SW_DPKG_IO_CONFIG" ]; then
 	check_result dpkg_io pass "build override absent"
 else

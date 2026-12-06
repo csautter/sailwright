@@ -151,6 +151,7 @@ kind of study) and is decorated with `@register_adapter`:
 | Method | Purpose |
 |--------|---------|
 | `translate(switches)` | Variant switch map to `Invocation(env, args)`; raise on invalid switches |
+| `prepare_run(ctx)` | Optional context manager for setup and teardown outside the measured wall time |
 | `run(ctx)` | Execute one run; write the raw log to `ctx.log_path`; return the exit code |
 | `parse(log_text)` | `ParsedLog`: named `Phase`s with durations, `Check`s and extra `Metric`s; must depend only on the log text |
 | `post_run_checks(ctx)` | Checks that need the run directory (before cleanup) |
@@ -201,7 +202,8 @@ importable `package.module:ClassName` path works too. The test-only fakes in
 `reparsed_at`, `adapter`, `study`, `subject`, `host` (neutral `label` such as
 `linux-amd64-<cpu>`, CPU model, cores, RAM, OS, release, adapter-supplied
 `tool_versions`), `environment` (`host` or `container`; override detection
-with `SAILWRIGHT_BENCH_ENVIRONMENT`), `accelerator`, `variant` (name,
+with `SAILWRIGHT_BENCH_ENVIRONMENT`), `accelerator`, optional
+`apt_proxy` (`off`, `cold` or `warm`), `variant` (name,
 switches, `sha256:` hash over canonical JSON of the switches as given in the
 matrix), `repetition`, `n_reps`, `single_sample` (true when `n_reps` is 1, so
 downstream tools skip spread statistics), `order_index`, `seed`,
@@ -237,7 +239,8 @@ A result line has two kinds of strings:
   not screened (a variant named `10.0.0.5` stays `10.0.0.5`).
 - **Free text** passes through `sanitize.Sanitizer` before the line is
   written: check details, subject `os_version` and `edition`, the host CPU
-  model, OS and release, tool version strings and switch values. Subject
+  model, OS and release, tool version strings and switch values. The
+  `apt_proxy` modes `off`, `cold` and `warm` are fixed identifiers. Subject
   `os_version` and `edition` are descriptors the adapter sets, so they get
   path, address and `*.local`-style name redaction but no local host or user
   name replacement: with a user `ubuntu`, `Ubuntu 24.04` stays as it is.

@@ -654,6 +654,7 @@ func TestUbuntuQemuPerfSwitchesValidateValues(t *testing.T) {
 		"perf_tcg_cpus":              {valid: []string{"0", "1", "8"}, invalid: []string{"-2", "1.5"}},
 		"perf_arm64_machine_options": {valid: []string{"", ",gic-version=3", ",gic-version=3,its=off"}, invalid: []string{"gic-version=3", ",", ",a,,b"}},
 		"perf_export_method":         {valid: []string{"cp", "mv", "reflink"}, invalid: []string{"rsync"}},
+		"perf_apt_proxy":             {valid: []string{"", ubuntuQemuTestAptProxy}, invalid: []string{"http://", "https://proxy", "http://with space", "http://with'quote", `http://with"quote`, `http://with\backslash`}},
 	}
 	declared := regexp.MustCompile(`(?m)^variable "(perf_[a-z0-9_]+)"`).FindAllStringSubmatch(template, -1)
 	for _, match := range declared {

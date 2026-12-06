@@ -25,9 +25,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from scripts.bench import core
 from scripts.bench.adapter import RunContext, resolve_adapter
 from scripts.bench.adapters import packer_qemu_ubuntu as pq
-from scripts.bench.core import load_matrix, parse_matrix, parsed_to_records
+from scripts.bench.core import load_matrix, load_results, parse_matrix, parsed_to_records
+from scripts.bench.sanitize import Sanitizer
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "packer_qemu_ubuntu"
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -89,7 +91,17 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(failed(parsed), [])
         self.assertEqual(checks(parsed)["guest.kernel"][1], "running 6.8.0-90-generic (generic); next boot vmlinuz-6.8.0-90-generic")
         self.assertEqual(checks(parsed)["accelerator"], (True, "expected kvm, wrapper chose kvm"))
+        self.assertEqual(checks(parsed)["guest.apt_proxy"], (True, "no apt proxy settings"))
         self.assertEqual(pq.detect_accelerator(text), "kvm")
+
+    def test_proxy_check_failure_and_missing_marker(self) -> None:
+        log = fixture("amd64-kvm-server.txt")
+        residue = log.replace("apt_proxy pass no apt proxy settings", "apt_proxy fail apt proxy configured")
+        self.assertEqual(failed(pq.parse_log(residue)), ["guest.apt_proxy"])
+        incomplete = "\n".join(line for line in log.splitlines() if "SW_BENCH_CHECK apt_proxy" not in line)
+        self.assertEqual(failed(pq.parse_log(incomplete)), ["guest.apt_proxy"])
+        older = incomplete.replace("SW_BENCH_ADAPTER expect apt_proxy=off\n", "")
+        self.assertEqual(failed(pq.parse_log(older)), [])
 
     def test_fixture_totals_start_at_the_iso_retrieval_record(self) -> None:
         for path in sorted(FIXTURES.glob("*.txt")):
@@ -302,6 +314,9 @@ class TranslateTest(unittest.TestCase):
             {"arch": "amd64", "perf_tcg_cpus": True},
             {"arch": "amd64", "perf_disk_cache": 1},
             {"arch": "amd64", "perf_validate": False},
+            {"arch": "amd64", "perf_apt_proxy": pq.APT_PROXY_URL},
+            {"arch": "amd64", "apt_proxy": "hot"},
+            {"arch": "amd64", "apt_proxy": False},
             {"arch": "amd64", "perf_unknown": True},
             {"arch": "amd64", "disk": "virtio"},
         ):
@@ -311,7 +326,7 @@ class TranslateTest(unittest.TestCase):
     def test_perf_switches_match_the_template(self) -> None:
         template = (REPO_ROOT / pq.TEMPLATE).read_text(encoding="utf-8")
         variables = dict(re.findall(r'variable "(perf_\w+)" \{\s*type\s*=\s*(\w+)', template))
-        self.assertEqual(set(variables) - {"perf_validate"}, set(pq.PERF_SWITCHES))
+        self.assertEqual(set(variables) - {"perf_validate", "perf_apt_proxy"}, set(pq.PERF_SWITCHES))
         kinds = {"string": str, "number": int, "bool": bool}
         for name, kind in pq.PERF_SWITCHES.items():
             with self.subTest(name=name):
@@ -503,6 +518,166 @@ class RunTest(unittest.TestCase):
             self.assertIn("timeout after 1 s", ctx.log_path.read_text())
 
 
+class AptProxyTest(unittest.TestCase):
+    def test_matrix_prepares_each_cache_and_times_only_the_measured_build(self) -> None:
+        matrix = parse_matrix([
+            {"name": mode, "switches": {"arch": "amd64", "apt_proxy": mode}}
+            for mode in ("off", "cold", "warm")
+        ])
+        calls = {variant.name: [] for variant in matrix.variants}
+        now = 0
+
+        @contextlib.contextmanager
+        def fake_cache(run_dir: Path):
+            nonlocal now
+            mode = "warm" if "-warm-" in run_dir.name else "cold"
+            calls[mode].append("start")
+            cache = run_dir / "apt-cacher-ng"
+            cache.mkdir()
+            self.assertEqual(list(cache.iterdir()), [])
+            now += 10
+            try:
+                yield
+            finally:
+                now += 10
+                calls[mode].append("stop")
+
+        def fake_build(adapter: pq.PackerQemuUbuntu, ctx: RunContext) -> int:
+            nonlocal now
+            mode = ctx.switches["apt_proxy"]
+            env = adapter.run_env(ctx, {pq.APT_PROXY_ENV: "stale"})
+            self.assertEqual(env.get(pq.APT_PROXY_ENV), None if mode == "off" else pq.APT_PROXY_URL)
+            warmup = ctx.run_dir.name == "warm-up"
+            if warmup:
+                calls[mode].append("warm-up")
+                (ctx.run_dir.parent / "apt-cacher-ng" / "package.deb").touch()
+                now += 100
+            else:
+                calls[mode].append("measure")
+                if mode != "off":
+                    cache = ctx.run_dir / "apt-cacher-ng"
+                    self.assertEqual((cache / "package.deb").exists(), mode == "warm")
+                self.assertFalse((ctx.run_dir / "warm-up").exists())
+                now += 7
+            adapter.artifact_path(ctx).write_bytes(b"image")
+            ctx.log_path.write_text("warm-up build\n" if warmup else fixture("amd64-kvm-server.txt"))
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bench_dir = Path(tmp) / "bench"
+            with (
+                mock.patch.object(pq, "_apt_cache", fake_cache),
+                mock.patch.object(pq.PackerQemuUbuntu, "_run_build", fake_build),
+                mock.patch.object(pq.PackerQemuUbuntu, "tool_versions", return_value={}),
+                mock.patch.object(core, "time") as clock,
+            ):
+                clock.monotonic.side_effect = lambda: now
+                runner = core.Runner(pq.PackerQemuUbuntu, bench_dir, sanitizer=Sanitizer(usernames=["warm", "cold"]))
+                summary = runner.run(matrix, reps=2, seed=1)
+            self.assertEqual((summary.total, summary.invalid), (6, 0))
+            self.assertEqual(calls["off"], ["measure"] * 2)
+            self.assertEqual(calls["cold"], ["start", "measure", "stop"] * 2)
+            self.assertEqual(calls["warm"], ["start", "warm-up", "measure", "stop"] * 2)
+            for row in load_results(summary.results_path):
+                mode = row["variant"]["name"]
+                self.assertEqual(row["apt_proxy"], mode)
+                self.assertEqual(row["variant"]["switches"]["apt_proxy"], mode)
+                self.assertEqual(next(m for m in row["metrics"] if m["name"] == "wall_time")["value"], 7)
+                run_dir = summary.session_dir / "runs" / row["run_id"]
+                self.assertEqual((run_dir / row["raw_log"]).read_text(), fixture("amd64-kvm-server.txt"))
+                self.assertEqual((run_dir / pq.WARMUP_LOG).exists(), mode == "warm")
+                self.assertFalse((run_dir / "apt-cacher-ng").exists())
+
+    def test_failed_warmup_stops_cache_and_skips_measurement(self) -> None:
+        events = []
+
+        @contextlib.contextmanager
+        def fake_cache(_run_dir: Path):
+            events.append("start")
+            try:
+                yield
+            finally:
+                events.append("stop")
+
+        matrix = parse_matrix([{"name": "warm", "switches": {"arch": "amd64", "apt_proxy": "warm"}}])
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(pq, "_apt_cache", fake_cache),
+            mock.patch.object(pq.PackerQemuUbuntu, "_run_build", return_value=17) as build,
+            mock.patch.object(pq.PackerQemuUbuntu, "tool_versions", return_value={}),
+        ):
+            summary = core.Runner(pq.PackerQemuUbuntu, Path(tmp)).run(matrix, reps=1)
+            (row,) = load_results(summary.results_path)
+            build.assert_called_once()
+            self.assertEqual(build.call_args.args[0].log_path.name, pq.WARMUP_LOG)
+            self.assertEqual(events, ["start", "stop"])
+            self.assertEqual(row["apt_proxy"], "warm")
+            self.assertIn("adapter_error.run", row["validity"]["failed_checks"])
+            self.assertNotIn("wall_time", [m["name"] for m in row["metrics"]])
+
+    def test_cache_error_keeps_mode_and_redacts_cache_path(self) -> None:
+        def fail_cache(run_dir: Path):
+            raise RuntimeError(f"unwritable CacheDir={run_dir / 'apt-cacher-ng' / 'cache'}")
+
+        matrix = parse_matrix([{"name": "cold", "switches": {"arch": "amd64", "apt_proxy": "cold"}}])
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(pq, "_apt_cache", fail_cache),
+            mock.patch.object(pq.PackerQemuUbuntu, "tool_versions", return_value={}),
+            mock.patch.object(pq.PackerQemuUbuntu, "_run_build") as build,
+        ):
+            summary = core.Runner(pq.PackerQemuUbuntu, Path(tmp)).run(matrix, reps=1)
+            build.assert_not_called()
+            (row,) = load_results(summary.results_path)
+            self.assertEqual(row["apt_proxy"], "cold")
+            failure = next(c for c in row["validity"]["checks"] if c["name"] == "adapter_error.run")
+            self.assertIn("CacheDir=<path>", failure["detail"])
+            self.assertNotIn(tmp, summary.results_path.read_text())
+
+    def test_dry_run_shows_mode_and_warmup_without_starting_cache(self) -> None:
+        matrix = parse_matrix([
+            {"name": mode, "switches": {"arch": "amd64", "apt_proxy": mode}}
+            for mode in ("off", "cold", "warm")
+        ])
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pq, "_apt_cache") as start_cache:
+            bench_dir = Path(tmp) / "bench"
+            preview = core.dry_run(pq.PackerQemuUbuntu, matrix, 1, bench_dir, seed=1)
+            start_cache.assert_not_called()
+            self.assertFalse(bench_dir.exists())
+            for mode in ("off", "cold", "warm"):
+                line = next(line for line in preview if f"apt_proxy={mode}" in line)
+                self.assertEqual(line.count(f"{pq.APT_PROXY_ENV}={pq.APT_PROXY_URL}"), {"off": 0, "cold": 1, "warm": 2}[mode])
+                self.assertEqual("warm-up (unmeasured)" in line, mode == "warm")
+
+    def test_cache_daemon_waits_for_its_pid_and_stops_on_interrupt(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(pq.subprocess, "Popen") as launch,
+            mock.patch.object(pq, "_stop") as stop,
+        ):
+            run_dir = Path(tmp)
+            daemon = launch.return_value
+            daemon.pid = 42
+            daemon.poll.return_value = None
+
+            def start(args, **kwargs):
+                options = dict(arg.split("=", 1) for arg in args[3:])
+                self.assertEqual(options["ForeGround"], "1")
+                self.assertEqual(options["Port"], str(pq.APT_PROXY_PORT))
+                cache = Path(options["CacheDir"])
+                self.assertTrue(cache.is_relative_to(run_dir))
+                self.assertEqual(list(cache.iterdir()), [])
+                Path(options["PidFile"]).write_text(str(daemon.pid))
+                self.assertTrue(kwargs["start_new_session"])
+                return daemon
+
+            launch.side_effect = start
+            with self.assertRaises(KeyboardInterrupt), pq._apt_cache(run_dir):
+                raise KeyboardInterrupt
+            launch.assert_called_once()
+            stop.assert_called_once_with(daemon)
+
+
 class ArtifactTest(unittest.TestCase):
     def test_allocated_size_not_apparent_size(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -659,6 +834,7 @@ class BaselineMatrixTest(unittest.TestCase):
             self.assertFalse((REPO_ROOT / "bench").exists())
             (session,) = [p for p in (caller / "bench").iterdir() if p.is_dir()]
             (record,) = load_results(session / "results.jsonl")
+            self.assertEqual(record["apt_proxy"], "off")
             run_checks = {c["name"]: c["passed"] for c in record["validity"]["checks"]}
             self.assertTrue(run_checks["artifact.exists"])
             self.assertIn("artifact_size", [m["name"] for m in record["metrics"]])

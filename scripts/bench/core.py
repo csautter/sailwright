@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from .adapter import (
+    APT_PROXY_MODES,
     Adapter,
     AdapterError,
     Check,
@@ -74,6 +75,11 @@ class BenchError(Exception):
 class Variant:
     name: str
     switches: Mapping[str, Any]
+
+    @property
+    def apt_proxy(self) -> str:
+        mode = self.switches.get("apt_proxy", "off")
+        return mode if mode in APT_PROXY_MODES else "off"
 
 
 @dataclass(frozen=True)
@@ -375,7 +381,10 @@ def sanitize_record(record: dict[str, Any], sanitizer: Sanitizer) -> dict[str, A
     host["tool_versions"] = {k: sanitizer.sanitize(v) for k, v in record["host"]["tool_versions"].items()}
     out["host"] = host
     variant = dict(record["variant"])
-    variant["switches"] = {k: sanitizer.sanitize(v) for k, v in record["variant"]["switches"].items()}
+    variant["switches"] = {
+        k: v if k == "apt_proxy" and v in APT_PROXY_MODES else sanitizer.sanitize(v)
+        for k, v in record["variant"]["switches"].items()
+    }
     out["variant"] = variant
     validity_ = dict(record["validity"])
     validity_["checks"] = [{**c, "detail": sanitizer.sanitize(c["detail"])} for c in record["validity"]["checks"]]
@@ -543,9 +552,18 @@ class Runner:
         )
         exit_code: int | None = None
         if invocation is not None:
-            started = time.monotonic()
-            exit_code = guard("run", lambda: _exit_code(adapter.run(ctx)), None)
-            metrics.append(_metric(Metric(WALL_METRIC, round(time.monotonic() - started, 6), "s"), "core"))
+            def execute() -> int:
+                nonlocal timestamp
+                with adapter.prepare_run(ctx):
+                    timestamp = utc_now()
+                    started = time.monotonic()
+                    try:
+                        return _exit_code(adapter.run(ctx))
+                    finally:
+                        elapsed = round(time.monotonic() - started, 6)
+                        metrics.append(_metric(Metric(WALL_METRIC, elapsed, "s"), "core"))
+
+            exit_code = guard("run", execute, None)
         checks.append(
             {
                 "name": EXIT_CHECK,
@@ -618,6 +636,7 @@ class Runner:
             },
             "environment": self.environment,
             "accelerator": accelerator,
+            "apt_proxy": variant.apt_proxy,
             "variant": {"name": variant.name, "switches": dict(variant.switches), "hash": variant_hash(variant.switches)},
             "repetition": rep,
             "n_reps": common["n_reps"],
@@ -698,6 +717,7 @@ class Runner:
             },
             "environment": self.environment,
             "accelerator": "unknown",
+            "apt_proxy": variant.apt_proxy,
             "variant": {"name": variant.name, "switches": {}, "hash": variant_hash({})},
             "repetition": rep,
             "n_reps": common["n_reps"],

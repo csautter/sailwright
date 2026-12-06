@@ -16,6 +16,8 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
 
+const ubuntuQemuTestAptProxy = "http://10.0.2.2:3142"
+
 func TestUbuntuQemuProvisioningSwitches(t *testing.T) {
 	t.Parallel()
 
@@ -89,6 +91,30 @@ func TestUbuntuQemuProvisioningSwitches(t *testing.T) {
 					assertContainsAll(t, "server install", base, install, "openssh-server", "linux-tools-generic")
 				}
 			})
+			t.Run("perf_apt_proxy", func(t *testing.T) {
+				for _, batch := range []string{"false", "true"} {
+					off := evalUbuntuQemuJSON(t, caseName, map[string]string{"perf_batch_apt": batch}, nil, expressionLine)
+					on := evalUbuntuQemuJSON(t, caseName, map[string]string{"perf_batch_apt": batch}, map[string]string{
+						"PKR_VAR_perf_apt_proxy": ubuntuQemuTestAptProxy,
+					}, expressionLine)
+					prefix := "sudo -A apt-get"
+					if batch == "true" {
+						prefix += " -o Acquire::Languages=none"
+					}
+					for _, phase := range []string{"apt_base", "apt_desktop"} {
+						want := strings.ReplaceAll(fmt.Sprint(off[phase]), prefix,
+							prefix+" -o 'Acquire::http::Proxy="+ubuntuQemuTestAptProxy+"'")
+						if got := fmt.Sprint(on[phase]); got != want {
+							t.Errorf("%s with batching %s:\n got %s\nwant %s", phase, batch, got, want)
+						}
+					}
+					const removeProxy = "sudo -A rm -f /etc/apt/apt.conf.d/90curtin-aptproxy"
+					if !slices.Contains(on["finalize"].([]any), any(removeProxy)) ||
+						slices.Contains(off["finalize"].([]any), any(removeProxy)) {
+						t.Errorf("expected removal of the Curtin drop-in only in proxy-mode finalization, got %v", on["finalize"])
+					}
+				}
+			})
 		})
 	}
 }
@@ -149,6 +175,45 @@ func TestUbuntuQemuBindsProvisionersInPhaseOrder(t *testing.T) {
 	}
 }
 
+func TestUbuntuQemuAptProxyCleanup(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("proxy cleanup uses GNU sed in the Ubuntu guest")
+	}
+
+	got := evalUbuntuQemuJSON(t, "linux-amd64-tcg-server", map[string]string{
+		"perf_apt_proxy": ubuntuQemuTestAptProxy,
+	}, nil, `{finalize = local.finalize_commands}`)
+	dir := t.TempDir()
+	const proxyFile = "etc/apt/apt.conf.d/90curtin-aptproxy"
+	writeQemuTestFile(t, dir, proxyFile, `Acquire::http::Proxy "`+ubuntuQemuTestAptProxy+`";`+"\n", 0o600)
+	writeQemuTestFile(t, dir, "etc/environment",
+		"LANG=C\n# example\nhttp_proxy="+ubuntuQemuTestAptProxy+"\n export HTTPS_PROXY="+ubuntuQemuTestAptProxy+"\n", 0o600)
+	writeQemuTestFile(t, dir, "bin/sudo", "#!/bin/sh\nshift\nexec \"$@\"\n", 0o700)
+
+	var script strings.Builder
+	for _, command := range got["finalize"].([]any) {
+		script.WriteString(strings.ReplaceAll(command.(string), "/etc/", "etc/") + "\n")
+	}
+	cmd := exec.Command("sh", "-e")
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(script.String())
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("finalize failed: %v\n%s", err, output)
+	}
+	if _, err := os.Stat(filepath.Join(dir, proxyFile)); !os.IsNotExist(err) {
+		t.Errorf("Curtin proxy drop-in should be absent, stat returned %v", err)
+	}
+	environment, err := os.ReadFile(filepath.Join(dir, "etc/environment"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(environment) != "LANG=C\n# example\n" {
+		t.Errorf("unexpected environment after cleanup: %q", environment)
+	}
+}
+
 func TestUbuntuQemuValidityCheckReportsAllResults(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
@@ -163,6 +228,8 @@ func TestUbuntuQemuValidityCheckReportsAllResults(t *testing.T) {
 		config     map[string]string
 		port       bool
 		buildHacks bool
+		proxyFile  string
+		proxyEnv   string
 		failed     []string
 		exitCode   int
 	}{
@@ -180,6 +247,12 @@ func TestUbuntuQemuValidityCheckReportsAllResults(t *testing.T) {
 		{name: "static agent inactive despite connected port", port: true, failed: []string{"guest_agent"}},
 		{name: "disabled agent", config: map[string]string{"TEST_AGENT_ENABLED": "disabled"}, failed: []string{"guest_agent"}},
 		{name: "masked GDM", config: map[string]string{"SW_UBUNTU_TYPE": "desktop", "TEST_DISPLAY_STATE": "masked"}, failed: []string{"gdm3"}},
+		{name: "proxy apt configuration",
+			config: map[string]string{"SW_VALIDATE_STRICT": "true", "TEST_APT_CONFIG": `Acquire::https::Proxy::mirror "` + ubuntuQemuTestAptProxy + `";`},
+			failed: []string{"apt_proxy"}, exitCode: 1},
+		{name: "proxy drop-in", proxyFile: "90curtin-aptproxy", failed: []string{"apt_proxy"}},
+		{name: "proxy environment", proxyEnv: "  export HTTP_PROXY=" + ubuntuQemuTestAptProxy, failed: []string{"apt_proxy"}},
+		{name: "empty proxy value", config: map[string]string{"TEST_APT_CONFIG": `Acquire::http::Proxy "";`}},
 		{name: "degraded and build overrides left behind, report only", config: map[string]string{"TEST_SYSTEM_STATE": "degraded"}, buildHacks: true,
 			failed: []string{"systemd", "apt_timers", "dpkg_io", "man_db", "initramfs"}},
 		{name: "strict records every failure", config: map[string]string{
@@ -191,7 +264,7 @@ func TestUbuntuQemuValidityCheckReportsAllResults(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			validator := readRepoFile(t, ubuntuQemuSeedDir+"/qemu-server/validate.sh")
-			for _, path := range []string{"/boot/", "/dev/virtio-ports/", "/var/lib/man-db/", "/usr/lib/udev/rules.d/"} {
+			for _, path := range []string{"/boot/", "/dev/virtio-ports/", "/var/lib/man-db/", "/usr/lib/udev/rules.d/", "/etc/"} {
 				validator = strings.ReplaceAll(validator, path, dir+path)
 			}
 			writeQemuTestFile(t, dir, "validate.sh", validator, 0o600)
@@ -203,6 +276,12 @@ func TestUbuntuQemuValidityCheckReportsAllResults(t *testing.T) {
   TAG+="systemd", ENV{SYSTEMD_WANTS}="qemu-guest-agent.service"`, 0o600)
 			if tc.port {
 				writeQemuTestFile(t, dir, "dev/virtio-ports/org.qemu.guest_agent.0", "", 0o600)
+			}
+			if tc.proxyFile != "" {
+				writeQemuTestFile(t, dir, "etc/apt/apt.conf.d/"+tc.proxyFile, "", 0o600)
+			}
+			if tc.proxyEnv != "" {
+				writeQemuTestFile(t, dir, "etc/environment", tc.proxyEnv+"\n", 0o600)
 			}
 			const shim = `#!/bin/sh
 case "${0##*/}" in
@@ -228,13 +307,14 @@ case "${0##*/}" in
         esac ;;
     ip) echo "$TEST_NETWORK" ;;
     apt-get) echo "https://mirror/ubuntu" ;;
+    apt-config) printf '%s\n' "$TEST_APT_CONFIG" ;;
     getent) [ "$1 $2" = "ahostsv4 mirror" ] && [ "$TEST_DNS" = pass ] ;;
     netplan) echo "$TEST_RENDERER" ;;
     debconf-communicate) echo "$TEST_MAN_DB" ;;
     *) exit 99 ;;
 esac
 `
-			for _, command := range []string{"sudo", "uname", "dpkg-query", "systemctl", "ip", "apt-get", "getent", "netplan", "debconf-communicate"} {
+			for _, command := range []string{"sudo", "uname", "dpkg-query", "systemctl", "ip", "apt-get", "apt-config", "getent", "netplan", "debconf-communicate"} {
 				writeQemuTestFile(t, dir, "bin/"+command, shim, 0o700)
 			}
 			env := map[string]string{
@@ -290,7 +370,7 @@ esac
 			if env["SW_UBUNTU_TYPE"] == "desktop" {
 				names = append(names, "gdm3", "renderer")
 			}
-			names = append(names, "apt_timers", "dpkg_io", "man_db", "initramfs")
+			names = append(names, "apt_timers", "apt_proxy", "dpkg_io", "man_db", "initramfs")
 			format := regexp.MustCompile(`^SW_BENCH_CHECK ([a-z0-9_]+) (pass|fail) (.+)$`)
 			var got, failed []string
 			for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {

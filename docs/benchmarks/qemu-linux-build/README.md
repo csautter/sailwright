@@ -53,10 +53,26 @@ cache, background load) does not line up with one variant.
 | `ubuntu_type` (`server`, `desktop`; default `server`) | `--ubuntu-type` |
 | `accelerator` (`kvm`, `tcg`, `auto`; default `auto`) | `tcg`: `DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION=1`. `kvm` and `tcg` are also the expected accelerator: a run on another one is invalid |
 | `cpus`, `memory` (whole numbers) | `--cpus`, `--memory` |
+| `apt_proxy` (`off`, `cold`, `warm`; default `off`) | Starts a benchmark-owned apt-cacher-ng for `cold` and `warm` and sets `PKR_VAR_perf_apt_proxy=http://10.0.2.2:3142` |
 | `perf_<name>` (the template's variables; booleans as JSON `true`/`false`) | `PKR_VAR_perf_<name>` |
 
-`perf_validate` is not a switch; unknown switches and wrong value types are
-rejected before anything runs.
+The adapter manages `perf_validate` and `perf_apt_proxy`. It validates the
+matrix's switches before launching each variant.
+
+### Measuring apt caching
+
+Install apt-cacher-ng in the same host or container as QEMU and leave its
+loopback port 3142 available to the harness. Set `"apt_proxy": "cold"` or
+`"apt_proxy": "warm"` in the variant's `switches`. Each repetition starts
+with its own empty cache in the benchmark run directory. In warm mode, the
+harness fills that cache with one unmeasured build of the same variant,
+removes the warm-up image, then measures a fresh build. The warm-up has
+its own local log. If it exits unsuccessfully, that repetition reports an
+invalid result and skips the measured build. The harness stops the daemon
+after each repetition.
+
+`--dry-run` shows the mode and any warm-up build. Each result row includes
+the mode in `apt_proxy`.
 
 ### Host matrix
 
@@ -126,6 +142,7 @@ A run is valid only when every check passes:
 | `packer.build` | Packer prints `Build '...' errored after`, reports a non-zero `error-count`, or never prints `finished after`. Other `ui,error` lines are guest stderr (for example apt warnings) and only counted (`ui_error_lines`) |
 | `phases.complete` | a required phase is missing (`apt_desktop` for desktops), or `total` is not positive |
 | `guest.<name>` | the validation provisioner prints `SW_BENCH_CHECK <name> fail <detail>` (kernel, systemd, network, dns, guest_agent, gdm3, renderer, apt_timers, dpkg_io, man_db, initramfs) |
+| `guest.apt_proxy` | the validation provisioner reports leftover proxy configuration or omits the check from a log whose adapter header expects it |
 | `guest.validate` | the log holds no `SW_BENCH_CHECK` line at all |
 | `accelerator` | the variant asks for `kvm` or `tcg` and the wrapper chose the other one (for example a KVM fallback) or the log shows no decision (for example a failure before `packer build`), read from its `set -x` trace of `packer build` |
 | `artifact.exists` | no qcow2 image at the artifact path after the build |

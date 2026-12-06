@@ -315,6 +315,16 @@ variable "perf_batch_apt" {
   description = "Install base and any desktop packages in one apt transaction without recommends or translation downloads."
 }
 
+variable "perf_apt_proxy" {
+  type        = string
+  default     = ""
+  description = "Temporary HTTP proxy URL for apt during Ubuntu installation and provisioning. Empty leaves apt unproxied."
+  validation {
+    condition     = can(regex("^$|^http://[^[:space:][:cntrl:]'\"\\\\]+$", var.perf_apt_proxy))
+    error_message = "The variable perf_apt_proxy must be empty or an http:// URL without whitespace, quotes or backslashes."
+  }
+}
+
 variable "perf_initramfs_lz4" {
   type        = bool
   default     = false
@@ -472,6 +482,7 @@ locals {
     virtual_kernel         = var.perf_autoinstall_virtual_kernel
     skip_optional_software = var.perf_skip_optional_software
     disable_dhcp6          = var.perf_disable_dhcp6
+    apt_proxy              = var.perf_apt_proxy
   })
 
   # Packages are installed via Packer provisioners (instead of cloud-init) to
@@ -551,8 +562,11 @@ locals {
   dpkg_io_config   = "/etc/dpkg/dpkg.cfg.d/99-sailwright-build-io"
   initramfs_config = "/etc/initramfs-tools/conf.d/zz-sailwright-build-compress"
   restore_build    = var.perf_mask_apt_timers || var.perf_unsafe_dpkg_io || var.perf_initramfs_lz4
-  apt_options      = var.perf_batch_apt ? " -o Acquire::Languages=none" : ""
   combined_desktop = var.perf_batch_apt && var.ubuntu_type == "desktop"
+  apt_options = join("", [
+    var.perf_batch_apt ? " -o Acquire::Languages=none" : "",
+    var.perf_apt_proxy != "" ? " -o 'Acquire::http::Proxy=${var.perf_apt_proxy}'" : "",
+  ])
 
   cloudinit_commands = concat([
     "echo 'SW_BENCH_PHASE cloudinit start'",
@@ -593,7 +607,10 @@ locals {
     "printf 'network:\\n  version: 2\\n  renderer: NetworkManager\\n' > /tmp/90-dev-alchemy-networkmanager.yaml",
     "sudo -A install -m 600 /tmp/90-dev-alchemy-networkmanager.yaml /etc/netplan/90-dev-alchemy-networkmanager.yaml",
     "sudo -A systemctl enable NetworkManager.service",
-    ] : ["echo 'Server build - keeping default netplan renderer.'"], var.perf_mask_apt_timers ? [
+    ] : ["echo 'Server build - keeping default netplan renderer.'"], var.perf_apt_proxy != "" ? [
+    "sudo -A rm -f /etc/apt/apt.conf.d/90curtin-aptproxy",
+    "if [ -f /etc/environment ]; then sudo -A sed -i -E '/^[[:space:]]*(export[[:space:]]+)?(http|https|ftp)_proxy[[:space:]]*=/Id' /etc/environment; fi",
+    ] : [], var.perf_mask_apt_timers ? [
     "sudo -A systemctl unmask --runtime ${local.apt_units}",
     ] : [], var.perf_unsafe_dpkg_io ? [
     "sudo -A rm -f ${local.dpkg_io_config}",

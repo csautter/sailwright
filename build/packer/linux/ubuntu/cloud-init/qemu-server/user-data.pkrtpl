@@ -36,7 +36,8 @@ autoinstall:
   apt:
     fallback: offline-install
     geoip: false
-%{ if minimal_source }  source:
+%{ if apt_proxy != "" }    proxy: ${jsonencode(apt_proxy)}
+%{ endif }%{ if minimal_source }  source:
     id: ubuntu-server-minimal
 %{ endif }%{ if virtual_kernel }  kernel:
     package: linux-virtual

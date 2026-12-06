@@ -48,6 +48,7 @@ KVM acceleration probe succeeded; using hardware acceleration.
 1764930625,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK dns fail archive.ubuntu.com does not resolve
 1764930626,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK guest_agent pass qemu-guest-agent active
 1764930627,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK apt_timers pass no runtime masks left
+1764930627,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK apt_proxy pass no apt proxy settings
 1764930628,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK dpkg_io pass no force-unsafe-io override
 1764930629,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK man_db pass auto-update enabled
 1764930630,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK initramfs pass no compression override

@@ -244,7 +244,7 @@ It configures DHCP for Ethernet interfaces matching `e*` and extends the live
 installer's `busctl` timeout before Subiquity applies netplan under slow arm64
 emulation. The default renders the original seed bytes.
 
-Pass these booleans as `PKR_VAR_<name>=true`. They all default to `false`.
+Set a switch with `PKR_VAR_<name>`. Boolean switches default to `false`.
 Both image variants use the Ubuntu Server installer.
 
 | Option | Variable | Effect |
@@ -258,6 +258,7 @@ Both image variants use the Ubuntu Server installer.
 | B6 | `perf_unsafe_dpkg_io` | Sets dpkg's `force-unsafe-io` and disables `man-db/auto-update` and its trigger marker. |
 | B7 | `perf_batch_apt` | Uses a single `apt-get install` for base and any desktop packages, with `--no-install-recommends`. Both update and install use `Acquire::Languages=none`. A combined desktop install runs in the desktop phase. |
 | B8 | `perf_initramfs_lz4` | Sets `COMPRESS=lz4` while provisioning and includes the `lz4` compressor in the package install. |
+| HTTP proxy | `perf_apt_proxy` | Routes HTTP apt requests during autoinstall and provisioning through an `http://` proxy URL. Defaults to an empty string. |
 
 When B5, B6 or B8 is enabled, the finalization provisioner removes the masks
 and configuration overrides used by the build, restores the Ubuntu default
@@ -265,6 +266,11 @@ and configuration overrides used by the build, restores the Ubuntu default
 `fstrim -av`. Apt timers resume on the next boot. Initramfs archives generated
 during provisioning keep their compression, and future updates use the
 guest's usual compression configuration.
+
+For a proxy reachable through the QEMU user network, set
+`PKR_VAR_perf_apt_proxy=http://10.0.2.2:3142` when invoking the QEMU wrapper.
+Finalization removes Curtin's apt proxy configuration and proxy assignments
+from the system environment after the last package installation.
 
 #### Benchmark output
 
@@ -318,6 +324,8 @@ the output and Packer can finish the build.
 - `apt_timers`, `dpkg_io`, `man_db` and `initramfs` check for leftover
   build masks, the dpkg override, disabled man-db updates and the initramfs
   compression override.
+- `apt_proxy` checks the effective apt configuration, apt drop-ins and
+  the system environment for leftover proxy settings.
 
 The Linux `create`/`start`/`stop`/`destroy` flow uses libvirt so the VM appears
 in `virt-manager`.

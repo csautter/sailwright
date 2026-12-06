@@ -4,7 +4,8 @@ An adapter connects one kind of benchmark subject (a build backend, a deploy
 backend, a finished VM, ...) to the generic core. The core calls, per run:
 
 1. ``translate(switches)``   -> ``Invocation`` (env and args for the run)
-2. ``run(ctx)``              -> exit code; writes the raw log to ``ctx.log_path``
+2. ``prepare_run(ctx)``      -> context for setup and teardown outside the measured run
+   ``run(ctx)``              -> exit code; writes the raw log to ``ctx.log_path``
 3. ``parse(log_text)``       -> ``ParsedLog`` (named phases, checks, metrics)
 4. ``post_run_checks(ctx)``  -> extra checks that need the run directory
 5. ``artifact_size(ctx)``    -> size in bytes of the produced artifact, or None
@@ -26,12 +27,14 @@ import re
 import shlex
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
 ADAPTER_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 ADAPTER_PACKAGE = __name__.rsplit(".", 1)[0] + ".adapters"
+APT_PROXY_MODES = ("off", "cold", "warm")
 
 
 class AdapterError(Exception):
@@ -112,6 +115,10 @@ class Adapter(ABC):
     def translate(self, switches: Mapping[str, Any]) -> Invocation:
         """Translate a variant's switch map into env and args. Raise on invalid switches."""
         return Invocation()
+
+    def prepare_run(self, ctx: RunContext) -> AbstractContextManager[None]:
+        """Set up and tear down resources outside the measured run."""
+        return nullcontext()
 
     @abstractmethod
     def run(self, ctx: RunContext) -> int:

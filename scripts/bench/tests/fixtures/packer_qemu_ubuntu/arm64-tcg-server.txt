@@ -46,6 +46,7 @@ Creating QCOW2 disk image...
 1764932625,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK dns pass archive.ubuntu.com resolves
 1764932626,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK guest_agent pass qemu-guest-agent active
 1764932627,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK apt_timers pass no runtime masks left
+1764932627,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK apt_proxy pass no apt proxy settings
 1764932628,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK dpkg_io pass no force-unsafe-io override
 1764932629,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK man_db pass auto-update enabled
 1764932630,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK initramfs pass no compression override

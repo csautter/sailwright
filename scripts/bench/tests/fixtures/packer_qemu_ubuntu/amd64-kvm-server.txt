@@ -1,4 +1,5 @@
 SW_BENCH_ADAPTER expect accelerator=kvm
+SW_BENCH_ADAPTER expect apt_proxy=off
 SW_BENCH_ADAPTER command (cd /repo && DEV_ALCHEMY_PACKER_MACHINE_READABLE=1 PKR_VAR_perf_validate=true bash build/packer/linux/ubuntu/linux-ubuntu-qemu.sh --arch amd64 --ubuntu-type server --headless --build-output-dir /bench/run/packer-output --artifact-output-path /bench/run/qemu-ubuntu-server-packer-amd64.qcow2)
 + arch=arm64
 + headless=false
@@ -48,6 +49,7 @@ KVM acceleration probe succeeded; using hardware acceleration.
 1764930625,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK dns pass archive.ubuntu.com resolves
 1764930626,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK guest_agent pass qemu-guest-agent active
 1764930627,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK apt_timers pass no runtime masks left
+1764930627,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK apt_proxy pass no apt proxy settings
 1764930628,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK dpkg_io pass no force-unsafe-io override
 1764930629,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK man_db pass auto-update enabled
 1764930630,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK initramfs pass no compression override

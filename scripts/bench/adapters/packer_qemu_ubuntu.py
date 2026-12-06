@@ -19,9 +19,11 @@ Switch                 Effect
                        (``DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION=1``) or
                        ``auto`` (default: whatever the wrapper decides)
 ``cpus``, ``memory``   wrapper ``--cpus`` / ``--memory`` (whole numbers)
+``apt_proxy``           managed apt-cacher-ng mode (``off``, ``cold`` or ``warm``)
 ``perf_<name>``        ``PKR_VAR_perf_<name>``; booleans become ``true`` /
                        ``false``. Only the template's ``perf_*`` variables are
-                       accepted; ``perf_validate`` is always ``true``
+                       accepted. The adapter sets ``perf_validate`` and
+                       ``perf_apt_proxy`` itself.
 =====================  =========================================================
 
 Every run also gets ``--headless``, ``--build-output-dir <run dir>/packer-output``,
@@ -76,15 +78,28 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import time
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from ..adapter import Adapter, Check, Invocation, Metric, ParsedLog, Phase, RunContext, Subject, register_adapter
+from ..adapter import (
+    APT_PROXY_MODES,
+    Adapter,
+    Check,
+    Invocation,
+    Metric,
+    ParsedLog,
+    Phase,
+    RunContext,
+    Subject,
+    register_adapter,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = "build/packer/linux/ubuntu/linux-ubuntu-qemu.sh"
@@ -96,6 +111,12 @@ TIMEOUT_ENV = "SAILWRIGHT_BENCH_PACKER_TIMEOUT_S"
 DEFAULT_TIMEOUT_S = 8 * 3600
 STOP_GRACE_S = 60
 HEADER_PREFIX = "SW_BENCH_ADAPTER"
+APT_PROXY_ENV = "PKR_VAR_perf_apt_proxy"
+APT_PROXY_PORT = 3142
+APT_PROXY_URL = f"http://10.0.2.2:{APT_PROXY_PORT}"
+APT_CACHE_START_TIMEOUT_S = 10
+APT_CACHE_LOG = "apt-cacher-ng.log"
+WARMUP_LOG = "warm-up.log"
 
 ARCHES = ("amd64", "arm64")
 UBUNTU_TYPES = ("server", "desktop")
@@ -105,7 +126,7 @@ MARKER_PHASES = ("cloudinit", "apt_base", "apt_desktop", "finalize")
 OPTIONAL_PHASES = frozenset({"apt_desktop"})
 
 # The template's perf_* variables and their value kinds. A test keeps this in
-# step with the template. perf_validate is forced on and not a switch.
+# step with the template. The adapter manages validation and the proxy URL.
 PERF_SWITCHES: dict[str, type] = {
     "perf_amd64_disk_interface": str,
     "perf_disk_cache": str,
@@ -149,6 +170,7 @@ _MARKER = re.compile(r"(?:^|\s)SW_BENCH_PHASE ([a-z_]+) (start|end)\s*$")
 _CHECK = re.compile(r"(?:^|\s)SW_BENCH_CHECK ([A-Za-z0-9_.-]+) (pass|fail)(?: (.*))?$")
 _HEADER_EXPECT = re.compile(r"^" + HEADER_PREFIX + r" expect accelerator=([a-z]+)\s*$", re.MULTILINE)
 _HEADER_EDITION = re.compile(r"^" + HEADER_PREFIX + r" expect ubuntu_type=([a-z]+)\s*$", re.MULTILINE)
+_HEADER_APT_PROXY = re.compile(r"^" + HEADER_PREFIX + r" expect apt_proxy=(off|cold|warm)$", re.MULTILINE)
 _TRACE_BUILD = re.compile(r"^\++ packer build\b.*$", re.MULTILINE)
 _FORCE_MSG = re.compile(r"forcing software emulation|falling back to software emulation")
 _KVM_MSG = re.compile(r"KVM acceleration probe succeeded")
@@ -309,6 +331,8 @@ def parse_log(log_text: str) -> ParsedLog:
 
     if checks:
         parsed.checks.extend(checks)
+        if _HEADER_APT_PROXY.search(log_text) and not any(check.name == "guest.apt_proxy" for check in checks):
+            parsed.checks.append(Check("guest.apt_proxy", False, "the validation provisioner did not report apt_proxy"))
     else:
         parsed.checks.append(Check("guest.validate", False, "the validation provisioner reported no SW_BENCH_CHECK lines"))
 
@@ -411,8 +435,14 @@ class PackerQemuUbuntu(Adapter):
     name = "packer_qemu_ubuntu"
     study = "qemu-linux-build"
 
-    def __init__(self, run_command: Runner | None = None) -> None:
+    def __init__(
+        self,
+        run_command: Runner | None = None,
+        *,
+        apt_cache: Callable[[Path], AbstractContextManager[None]] | None = None,
+    ) -> None:
         self._run_command = run_command or _run_version_command
+        self._apt_cache = apt_cache or _apt_cache
         self._detected: str | None = None
 
     # ---- switches
@@ -428,18 +458,25 @@ class PackerQemuUbuntu(Adapter):
         accelerator = switches.get("accelerator", "auto")
         if accelerator not in ACCELERATORS:
             raise ValueError(f"switch accelerator must be one of {', '.join(ACCELERATORS)}, got {accelerator!r}")
+        proxy_mode = switches.get("apt_proxy", "off")
+        if proxy_mode not in APT_PROXY_MODES:
+            raise ValueError("switch apt_proxy must be off, cold or warm")
         args = ["--arch", arch, "--ubuntu-type", ubuntu_type]
         env: dict[str, str] = {}
         if accelerator == "tcg":
             env[FORCE_TCG_ENV] = "1"
+        if proxy_mode != "off":
+            env[APT_PROXY_ENV] = APT_PROXY_URL
         for key in ("cpus", "memory"):
             if key in switches:
                 args += [f"--{key}", _whole(key, switches[key])]
         for key, value in switches.items():
-            if key in ("arch", "ubuntu_type", "accelerator", "cpus", "memory"):
+            if key in ("arch", "ubuntu_type", "accelerator", "cpus", "memory", "apt_proxy"):
                 continue
             if key == "perf_validate":
                 raise ValueError("switch perf_validate is not allowed: benchmark runs always validate")
+            if key == "perf_apt_proxy":
+                raise ValueError("use the apt_proxy switch to select a benchmark proxy mode")
             if key not in PERF_SWITCHES:
                 raise ValueError(f"unknown switch {key!r}")
             env[f"PKR_VAR_{key}"] = _perf_value(key, value)
@@ -490,7 +527,7 @@ class PackerQemuUbuntu(Adapter):
         """
         base = os.environ if base is None else base
         assigned = {**FORCED_ENV, **ctx.invocation.env}
-        names = {f"PKR_VAR_{n}" for n in PERF_SWITCHES} | {"PKR_VAR_perf_validate", FORCE_TCG_ENV}
+        names = {f"PKR_VAR_{n}" for n in PERF_SWITCHES} | {"PKR_VAR_perf_validate", APT_PROXY_ENV, FORCE_TCG_ENV}
         names |= {k for k in base if k.startswith("PKR_VAR_perf_")}
         return sorted(names - assigned.keys()), dict(sorted(assigned.items()))
 
@@ -501,10 +538,43 @@ class PackerQemuUbuntu(Adapter):
         env.update(assigned)
         return env
 
-    def describe(self, ctx: RunContext, base: Mapping[str, str] | None = None) -> str:
+    def _describe_build(self, ctx: RunContext, base: Mapping[str, str] | None = None) -> str:
         removed, assigned = self.env_changes(ctx, base)
         words = ["env", *(w for name in removed for w in ("-u", name)), *(f"{k}={v}" for k, v in assigned.items())]
         return f"(cd {shlex.quote(str(REPO_ROOT))} && {shlex.join(words)} {shlex.join(self.command(ctx))})"
+
+    @staticmethod
+    def _warmup_context(ctx: RunContext) -> RunContext:
+        return replace(ctx, run_dir=ctx.run_dir / "warm-up", log_path=ctx.run_dir / WARMUP_LOG)
+
+    def describe(self, ctx: RunContext, base: Mapping[str, str] | None = None) -> str:
+        mode = ctx.switches.get("apt_proxy", "off")
+        measured = self._describe_build(ctx, base)
+        if mode == "off":
+            return f"{measured} # apt_proxy=off"
+        lines = [f"apt_proxy={mode}: start apt-cacher-ng with an empty cache"]
+        if mode == "warm":
+            lines.append(f"  warm-up (unmeasured): {self._describe_build(self._warmup_context(ctx), base)}")
+        lines.extend([f"  measured: {measured}", "  stop apt-cacher-ng"])
+        return "\n".join(lines)
+
+    @contextmanager
+    def prepare_run(self, ctx: RunContext) -> Iterator[None]:
+        mode = ctx.switches.get("apt_proxy", "off")
+        if mode == "off":
+            yield
+            return
+        with self._apt_cache(self.run_dir(ctx)):
+            if mode == "warm":
+                warmup = self._warmup_context(ctx)
+                warmup.run_dir.mkdir()
+                try:
+                    status = self._run_build(warmup)
+                    if status != 0:
+                        raise RuntimeError(f"APT cache warm-up failed with exit code {status}. See {WARMUP_LOG}")
+                finally:
+                    shutil.rmtree(warmup.run_dir)
+            yield
 
     @staticmethod
     def _expected(ctx: RunContext) -> str:
@@ -515,11 +585,20 @@ class PackerQemuUbuntu(Adapter):
 
     def run(self, ctx: RunContext) -> int:
         self._detected = None
+        code = self._run_build(ctx)
+        try:
+            self._detected = detect_accelerator(ctx.log_path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            self._detected = None
+        return code
+
+    def _run_build(self, ctx: RunContext) -> int:
         timeout = int(os.environ.get(TIMEOUT_ENV) or DEFAULT_TIMEOUT_S)
         with ctx.log_path.open("a", encoding="utf-8") as fh:
             fh.write(f"{HEADER_PREFIX} expect accelerator={self._expected(ctx)}\n")
             fh.write(f"{HEADER_PREFIX} expect ubuntu_type={ctx.switches.get('ubuntu_type', 'server')}\n")
-            fh.write(f"{HEADER_PREFIX} command {self.describe(ctx)}\n")
+            fh.write(f"{HEADER_PREFIX} command {self._describe_build(ctx)}\n")
+            fh.write(f"{HEADER_PREFIX} expect apt_proxy={ctx.switches.get('apt_proxy', 'off')}\n")
             fh.flush()
             proc = subprocess.Popen(
                 self.command(ctx),
@@ -541,10 +620,6 @@ class PackerQemuUbuntu(Adapter):
                 _stop(proc)
                 fh.write(f"{HEADER_PREFIX} interrupted ({type(exc).__name__}), process group stopped\n")
                 raise
-        try:
-            self._detected = detect_accelerator(ctx.log_path.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            self._detected = None
         return code
 
     def parse(self, log_text: str) -> ParsedLog:
@@ -563,6 +638,12 @@ class PackerQemuUbuntu(Adapter):
         st = path.stat()
         blocks = getattr(st, "st_blocks", None)
         return blocks * 512 if blocks is not None else st.st_size
+
+    def keep_files(self, ctx: RunContext) -> tuple[str, ...]:
+        mode = ctx.switches.get("apt_proxy", "off")
+        if mode == "warm":
+            return APT_CACHE_LOG, WARMUP_LOG
+        return (APT_CACHE_LOG,) if mode == "cold" else ()
 
     # ---- description
 
@@ -603,3 +684,38 @@ def _stop(proc: subprocess.Popen) -> int:
         pass  # The process group has exited.
     proc.wait()
     return 124
+
+
+@contextmanager
+def _apt_cache(run_dir: Path) -> Iterator[None]:
+    directory = run_dir / "apt-cacher-ng"
+    cache_dir = directory / "cache"
+    cache_dir.mkdir(parents=True)
+    pid_file = directory / "pid"
+    command = [
+        "/usr/sbin/apt-cacher-ng", "-c", "/etc/apt-cacher-ng",
+        "ForeGround=1", "BindAddress=127.0.0.1", f"Port={APT_PROXY_PORT}", "SocketPath=",
+        f"CacheDir={cache_dir}", f"LogDir={directory}", f"PidFile={pid_file}",
+    ]
+    with (run_dir / APT_CACHE_LOG).open("w", encoding="utf-8") as log:
+        proc = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        try:
+            # The daemon writes its PID after binding. Wait for our own process,
+            # so an existing service on the required port never counts as ready.
+            deadline = time.monotonic() + APT_CACHE_START_TIMEOUT_S
+            while proc.poll() is None:
+                try:
+                    if pid_file.read_text(encoding="ascii").strip() == str(proc.pid):
+                        break
+                except FileNotFoundError:
+                    pass
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"apt-cacher-ng did not start in time. See {APT_CACHE_LOG}")
+                time.sleep(0.05)
+            else:
+                raise RuntimeError(f"apt-cacher-ng exited at startup with status {proc.returncode}. See {APT_CACHE_LOG}")
+            yield
+        finally:
+            _stop(proc)

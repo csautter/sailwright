@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import socket
 import unittest
+from pathlib import Path
 
 from scripts.bench.sanitize import Sanitizer
 from scripts.bench.schema import (
@@ -11,6 +13,7 @@ from scripts.bench.schema import (
     check_schema,
     result_schema,
     validate,
+    validate_result,
 )
 from scripts.bench.tests.fake_adapters import PLANTED_HOME, PLANTED_HOST, PLANTED_USER
 
@@ -77,6 +80,15 @@ class ValidatorTest(unittest.TestCase):
         ):
             self.assertIn(key, schema["required"])
         self.assertEqual(schema["properties"]["environment"], {"enum": ["host", "container"]})
+
+    def test_apt_proxy_mode_is_optional_and_has_a_closed_enum(self) -> None:
+        path = Path(__file__).parent / "fixtures" / "results" / "results-n1.jsonl"
+        row = json.loads(path.read_text().splitlines()[0])
+        self.assertNotIn("apt_proxy", row)
+        self.assertEqual(validate_result(row), [])
+        for mode in ("off", "cold", "warm"):
+            self.assertEqual(validate_result({**row, "apt_proxy": mode}), [])
+        self.assertTrue(validate_result({**row, "apt_proxy": "hot"}))
 
 
 class SanitizerTest(unittest.TestCase):

@@ -78,14 +78,16 @@ func TestUbuntuQemuAutoinstallSwitches(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name string
-		from string
-		to   string
+		name  string
+		value string
+		from  string
+		to    string
 	}{
-		{"perf_minimal_source", "", "  source:\n    id: ubuntu-server-minimal\n"},
-		{"perf_autoinstall_virtual_kernel", "", "  kernel:\n    package: linux-virtual\n"},
-		{"perf_skip_optional_software", "", "  drivers:\n    install: false\n  codecs:\n    install: false\n  oem:\n    install: false\n"},
-		{"perf_disable_dhcp6", "dhcp6: true", "dhcp6: false"},
+		{"perf_minimal_source", "true", "", "  source:\n    id: ubuntu-server-minimal\n"},
+		{"perf_autoinstall_virtual_kernel", "true", "", "  kernel:\n    package: linux-virtual\n"},
+		{"perf_skip_optional_software", "true", "", "  drivers:\n    install: false\n  codecs:\n    install: false\n  oem:\n    install: false\n"},
+		{"perf_disable_dhcp6", "true", "dhcp6: true", "dhcp6: false"},
+		{"perf_apt_proxy", ubuntuQemuTestAptProxy, "    geoip: false\n", "    geoip: false\n    proxy: \"" + ubuntuQemuTestAptProxy + "\"\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -98,7 +100,7 @@ func TestUbuntuQemuAutoinstallSwitches(t *testing.T) {
 				}
 				for _, arch := range []string{"amd64", "arm64"} {
 					caseName := "linux-" + arch + "-tcg-" + variant
-					got := evalUbuntuQemuJSON(t, caseName, map[string]string{tc.name: "true"}, nil,
+					got := evalUbuntuQemuJSON(t, caseName, map[string]string{tc.name: tc.value}, nil,
 						`{user_data = local.user_data}`)
 					if got["user_data"] != want {
 						t.Errorf("%s user-data with %s differs from expected:\n%s", caseName, tc.name, got["user_data"])
