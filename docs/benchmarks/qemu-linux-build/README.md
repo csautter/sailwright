@@ -256,10 +256,7 @@ and report median, min and max.
 
 ## Results
 
-No measurements yet.
-
-| Host | Group | Variant | n | Total (s) | Report |
-|------|-------|---------|---|-----------|--------|
-| – | amd64 server, KVM | `baseline-amd64-kvm-server` | – | – | – |
-| – | arm64 server, TCG | `baseline-arm64-tcg-server` | – | – | – |
-| – | amd64 desktop, KVM | `baseline-amd64-kvm-desktop` | – | – | – |
+| Session | Coverage | Runs per variant | Reports |
+|---------|----------|-----------------:|---------|
+| Checkpoint 1 baseline | amd64/KVM server and desktop, arm64/TCG server | 1 | [Summary](results/20261205T195533Z-baseline/summary.md) |
+| Checkpoint 2 amd64/KVM | amd64/KVM server, eight variants | 3 | [Summary](results/20261206T151726Z-cp2-amd64-kvm/summary.md), [Results note](results/20261206T151726Z-cp2-amd64-kvm/notes.md) |
