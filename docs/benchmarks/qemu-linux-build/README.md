@@ -71,7 +71,9 @@ run directory. In warm mode, the harness fills that cache with one unmeasured
 build of the same variant, removes the warm-up image, then measures a fresh
 build. The warm-up has its own local log. If it exits unsuccessfully, that
 repetition reports an invalid result and skips the measured build. The
-harness stops the daemon after each repetition.
+harness stops the daemon after each repetition. A cold or warm run is valid
+only if apt-cacher-ng's transfer log records requests during the measured
+build; requests made by the warm-up do not count.
 
 The warm-up build also warms the host page cache and any host-side dependency
 or ISO caches, which can contribute to the measured difference between warm
@@ -152,6 +154,7 @@ A run is valid only when every check passes:
 | `guest.validate` | the log holds no `SW_BENCH_CHECK` line at all |
 | `accelerator` | the variant asks for `kvm` or `tcg` and the wrapper chose the other one (for example a KVM fallback) or the log shows no decision (for example a failure before `packer build`), read from its `set -x` trace of `packer build` |
 | `artifact.exists` | no qcow2 image at the artifact path after the build |
+| `apt_proxy.used` | `cold` or `warm` only: apt-cacher-ng's transfer log (`apt-cacher.log`) has no request timestamped at or after the start of the measured build, so the guest bypassed the proxy |
 | `log.machine_readable` | the log holds no machine-readable line |
 
 The result line also records the accelerator the wrapper chose (`unknown`

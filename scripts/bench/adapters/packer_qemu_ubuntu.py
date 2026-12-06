@@ -118,6 +118,10 @@ APT_PROXY_URL = f"http://10.0.2.2:{APT_PROXY_PORT}"
 APT_CACHE_BIND_ADDRESS = "127.0.0.1"
 APT_CACHE_START_TIMEOUT_S = 10
 APT_CACHE_LOG = "apt-cacher-ng.log"
+APT_CACHE_DIR = "apt-cacher-ng"
+# apt-cacher-ng's transfer log in its LogDir, and our marker for the measured build's start.
+APT_CACHE_TRANSFER_LOG = "apt-cacher.log"
+APT_CACHE_MEASURED_START = "measured-start"
 WARMUP_LOG = "warm-up.log"
 
 ARCHES = ("amd64", "arm64")
@@ -577,6 +581,9 @@ class PackerQemuUbuntu(Adapter):
                 finally:
                     shutil.rmtree(warmup.run_dir)
                 require_running()
+            marker = self.run_dir(ctx) / APT_CACHE_DIR / APT_CACHE_MEASURED_START
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(f"{time.time():.6f}\n", encoding="ascii")
             yield
 
     @staticmethod
@@ -631,7 +638,10 @@ class PackerQemuUbuntu(Adapter):
     def post_run_checks(self, ctx: RunContext) -> list[Check]:
         path = self.artifact_path(ctx)
         ok = path.is_file() and not path.is_symlink()
-        return [Check("artifact.exists", ok, "qcow2 image present" if ok else "qcow2 image missing")]
+        checks = [Check("artifact.exists", ok, "qcow2 image present" if ok else "qcow2 image missing")]
+        if ctx.switches.get("apt_proxy", "off") in ("cold", "warm"):
+            checks.append(_apt_proxy_used(self.run_dir(ctx) / APT_CACHE_DIR))
+        return checks
 
     def artifact_size(self, ctx: RunContext) -> int | None:
         """Allocated size (``st_blocks * 512``, like ``du``), not the apparent qcow2 size."""
@@ -689,9 +699,38 @@ def _stop(proc: subprocess.Popen) -> int:
     return 124
 
 
+def _apt_proxy_used(directory: Path) -> Check:
+    """Did the guest fetch anything through our apt-cacher-ng during the measured build?
+
+    Assumes the transfer log format ``<unix seconds>|<I or O>|<bytes>|<client>|<path>``:
+    only the leading integer timestamp is read, every other field is ignored.
+    apt-cacher-ng buffers this log; the daemon is stopped (SIGTERM, so it
+    flushes) before post-run checks run. Requests before the measured build's
+    start marker, such as the warm-up's, do not count. Timestamps have one-second
+    resolution, which cannot mix up a warm-up that ends with shutdown and export.
+    """
+    name = "apt_proxy.used"
+    try:
+        started = int(float((directory / APT_CACHE_MEASURED_START).read_text(encoding="ascii")))
+    except (OSError, ValueError):
+        return Check(name, False, "no start marker for the measured build")
+    try:
+        text = (directory / APT_CACHE_TRANSFER_LOG).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return Check(name, False, "apt-cacher-ng transfer log missing")
+    count = 0
+    for line in text.splitlines():
+        stamp = line.split("|", 1)[0].strip()
+        if stamp.isdigit() and int(stamp) >= started:
+            count += 1
+    if count == 0:
+        return Check(name, False, "no apt-cacher-ng requests during the measured build")
+    return Check(name, True, f"{count} apt-cacher-ng requests during the measured build")
+
+
 @contextmanager
 def _apt_cache(run_dir: Path) -> Iterator[Callable[[], None]]:
-    directory = run_dir / "apt-cacher-ng"
+    directory = run_dir / APT_CACHE_DIR
     cache_dir = directory / "cache"
     cache_dir.mkdir(parents=True)
     pid_file = directory / "pid"

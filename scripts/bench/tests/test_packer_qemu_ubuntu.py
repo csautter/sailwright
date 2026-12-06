@@ -519,6 +519,71 @@ class RunTest(unittest.TestCase):
             self.assertIn("timeout after 1 s", ctx.log_path.read_text())
 
 
+def proxy_request(cache: Path, stamp: int) -> None:
+    """Append one apt-cacher-ng transfer log line, as the daemon writes it."""
+    with (cache / pq.APT_CACHE_TRANSFER_LOG).open("a", encoding="utf-8") as fh:
+        fh.write(f"{stamp}|O|1024|127.0.0.1|ubuntu/pool/main/h/hello/hello_2.10-3_amd64.deb\n")
+
+
+class AptProxyUsedTest(unittest.TestCase):
+    def run_variant(self, mode: str, warmup_requests: int, measured_requests: int) -> list:
+        @contextlib.contextmanager
+        def fake_cache(run_dir: Path):
+            (run_dir / "apt-cacher-ng" / "cache").mkdir(parents=True)
+            yield lambda: None
+
+        def fake_build(adapter: pq.PackerQemuUbuntu, ctx: RunContext) -> int:
+            warmup = ctx.run_dir.name == "warm-up"
+            cache = (ctx.run_dir.parent if warmup else ctx.run_dir) / "apt-cacher-ng"
+            for _ in range(warmup_requests if warmup else measured_requests):
+                # The warm-up ends long before the measured build starts.
+                proxy_request(cache, int(time.time()) - 600 if warmup else int(time.time()))
+            adapter.artifact_path(ctx).write_bytes(b"image")
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pq.PackerQemuUbuntu, "_run_build", fake_build):
+            adapter = pq.PackerQemuUbuntu(apt_cache=fake_cache)
+            ctx = context(Path(tmp), {"arch": "amd64", "apt_proxy": mode}, adapter)
+            with adapter.prepare_run(ctx):
+                adapter.run(ctx)
+            return adapter.post_run_checks(ctx)
+
+    def used(self, checks: list):
+        return next((c for c in checks if c.name == "apt_proxy.used"), None)
+
+    def test_requests_during_the_measured_build_pass(self) -> None:
+        for mode in ("cold", "warm"):
+            with self.subTest(mode=mode):
+                check = self.used(self.run_variant(mode, warmup_requests=3, measured_requests=2))
+                self.assertTrue(check.passed, check.detail)
+                self.assertEqual(check.detail, "2 apt-cacher-ng requests during the measured build")
+
+    def test_no_requests_fail(self) -> None:
+        for mode in ("cold", "warm"):
+            with self.subTest(mode=mode):
+                check = self.used(self.run_variant(mode, warmup_requests=0, measured_requests=0))
+                self.assertFalse(check.passed)
+                self.assertEqual(check.detail, "apt-cacher-ng transfer log missing")
+
+    def test_warm_requests_only_during_the_warmup_fail(self) -> None:
+        check = self.used(self.run_variant("warm", warmup_requests=5, measured_requests=0))
+        self.assertFalse(check.passed)
+        self.assertEqual(check.detail, "no apt-cacher-ng requests during the measured build")
+
+    def test_off_has_no_proxy_check(self) -> None:
+        self.assertIsNone(self.used(self.run_variant("off", warmup_requests=0, measured_requests=0)))
+
+    def test_unparsable_lines_and_missing_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            (cache / pq.APT_CACHE_TRANSFER_LOG).write_text("not a transfer line\n|O|1|x|y\n")
+            self.assertEqual(pq._apt_proxy_used(cache).detail, "no start marker for the measured build")
+            (cache / pq.APT_CACHE_MEASURED_START).write_text("0\n")
+            self.assertFalse(pq._apt_proxy_used(cache).passed)
+            proxy_request(cache, 1)
+            self.assertTrue(pq._apt_proxy_used(cache).passed)
+
+
 class AptProxyTest(unittest.TestCase):
     def test_matrix_prepares_each_cache_and_times_only_the_measured_build(self) -> None:
         matrix = parse_matrix([
@@ -558,6 +623,7 @@ class AptProxyTest(unittest.TestCase):
                 if mode != "off":
                     cache = ctx.run_dir / "apt-cacher-ng"
                     self.assertEqual((cache / "package.deb").exists(), mode == "warm")
+                    proxy_request(cache, int(time.time()))
                 self.assertFalse((ctx.run_dir / "warm-up").exists())
                 now += 7
             adapter.artifact_path(ctx).write_bytes(b"image")
