@@ -157,4 +157,16 @@ for line in text.splitlines():
 PYTHON
 source "$test_dir/python-install.sh"
 grep -qx 'unpin python@3.13' "$BREW_TEST_LOG" || fail 'installer must include unpinned supported Python'
+: > "$BREW_TEST_LOG"
+export BREW_TEST_VERSIONS='xz 5.8.4'
+"$real_python" - > "$test_dir/xz-install.sh" <<'PYTHON'
+from pathlib import Path
+text=Path('scripts/macos/sailwright-install-dependencies.sh').read_text()
+for line in text.splitlines():
+    if line.startswith('XZ_VERSION=') or line.startswith('brew_install "xz"'):
+        print(line)
+PYTHON
+source "$test_dir/xz-install.sh" > "$test_dir/install.log"
+grep -qx 'unpin xz' "$BREW_TEST_LOG" || fail 'installer must leave xz unpinned for ffmpeg'
+if grep -qx 'pin xz' "$BREW_TEST_LOG"; then fail 'xz was pinned'; fi
 echo 'macOS shell tests passed.'

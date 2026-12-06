@@ -247,8 +247,9 @@ installs or upgrades `hashicorp/tap/packer`, `qemu`, `xz`, `ffmpeg`,
 
 Formulae live under Homebrew's prefix (`brew --prefix`), with links into its
 `bin` directory. The script accepts sufficiently new versions, unpins older
-formulae to upgrade them, then pins satisfying formulae. `python@3.13` is
-explicitly left unpinned. The script checks that `ansible-playbook` starts and
+formulae to upgrade them, then pins satisfying formulae. `python@3.13` and
+`xz` are explicitly left unpinned: Homebrew refuses to install a formula such
+as `ffmpeg` while an older version of one of its dependencies is pinned. The script checks that `ansible-playbook` starts and
 meets Sailwright's minimum ansible-core version. It leaves Homebrew setup,
 service startup and any PATH changes to the user. Brew/cask installers may
 request elevated rights for their own steps. Normal formula operations run
