@@ -46,7 +46,7 @@ UTM_VERSION="5.0.9"
 # renovate: datasource=custom.homebrew-formula depName=qemu packageName=qemu versioning=loose
 QEMU_VERSION="11.1.2"
 # renovate: datasource=custom.homebrew-formula depName=xz packageName=xz versioning=loose
-XZ_VERSION="5.8.4"
+XZ_VERSION="5.8.5"
 # renovate: datasource=custom.homebrew-formula depName=ffmpeg packageName=ffmpeg versioning=loose
 FFMPEG_VERSION="9.0.2"
 # renovate: datasource=custom.homebrew-formula depName=vncsnapshot packageName=vncsnapshot versioning=loose
