@@ -1,7 +1,7 @@
 {
   "adapter": "packer_qemu_ubuntu",
   "study": "qemu-linux-build",
-  "description": "Checkpoint 3 arm64/TCG re-runs: Ubuntu Server on arm64 under TCG emulation, run with --reps 1 (n = 1), disk usage metrics. Run in a fixed priority order (A2+D1, best cloud image variant, C1+A2+D1, baseline) instead of a shuffled one; the seed passed to the harness was chosen to produce exactly that order. A2 = perf_disk_cache unsafe (arm64 discard and detect-zeroes already default to unmap). D1 = perf_fstrim true. C1 = install_source cloudimg with apt_proxy off. The best amd64/KVM cloud image variant (C1 with A2, A3, upgrade mode batch and the apt accelerators perf_unsafe_dpkg_io and perf_batch_apt) is mapped to arm64 without A3 (perf_amd64_net_device), which is amd64-only; A1 does not apply to the cloud image on either architecture.",
+  "description": "Checkpoint 3 arm64/TCG re-runs: Ubuntu Server on arm64 under TCG emulation, run with --reps 1 (n = 1), disk usage metrics. Run in a fixed priority order (A2+D1, best cloud image variant, C1+A2+D1, baseline) instead of a shuffled one; the seed passed to the harness was chosen to produce exactly that order. A2 = perf_disk_cache unsafe (arm64 discard and detect-zeroes already default to unmap). D1 = perf_fstrim true. C1 = install_source cloudimg with apt_proxy off. The fastest amd64/KVM cloud image variant that still applies updates (c1-a-off was faster but skips the upgrade; C1 with A2, A3, upgrade mode batch and the apt accelerators perf_unsafe_dpkg_io and perf_batch_apt) is mapped to arm64 without A3 (perf_amd64_net_device), which is amd64-only; A1 does not apply to the cloud image on either architecture.",
   "variants": [
     {
       "name": "a2-d1",

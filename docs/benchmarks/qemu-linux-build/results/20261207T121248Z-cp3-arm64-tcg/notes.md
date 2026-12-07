@@ -9,8 +9,9 @@ order: `a2-d1`, `c1-a2-batch-apt`, `c1-a2-d1`, then `baseline`. Seed 9 was
 chosen to produce that order. The session completes the arm64 picture: it
 repeats the two runs of the previous night session that were invalid on
 single-shot network guest checks (A2+D1 and C1+A2+D1; the guest checks have
-since been hardened), adds a baseline with disk metrics, and maps the best
-amd64/KVM cloud image variant to arm64.
+since been hardened), adds a baseline with disk metrics, and maps the fastest
+amd64/KVM cloud image variant that still applies updates to arm64 (`c1-a-off`
+was faster there but skips the upgrade).
 
 The baseline uses the installer with default switches. C1 uses the pinned
 Ubuntu cloud image with the apt proxy off. On arm64, A2 only sets
@@ -70,11 +71,14 @@ baseline (4.889 GiB) and the previous C1 run (2.790 GiB). The installer used a
 
 ## Findings
 
-The batch upgrade is what makes the cloud image pay off under TCG. On the
-same cloud image, `apt_base` took 2405 s with `batch` and 11110 s with
-`unattended`. A single full upgrade replaces `unattended-upgrade`, whose
-step-by-step package upgrades and repeated service restarts by `needrestart`
-dominate the unattended run. The batch run showed no such restarts.
+On the same cloud image, `apt_base` took 2405 s in `c1-a2-batch-apt` and
+11110 s in `c1-a2-d1`. `c1-a2-batch-apt` combines upgrade mode `batch` with
+the apt accelerators `perf_unsafe_dpkg_io` and `perf_batch_apt` and has no D1, so
+this session does not isolate the effect of each switch. The
+[amd64/KVM cloud image session](../20261207T093349Z-cp3-amd64-kvm-cloudimg/notes.md)
+has a batch-only variant (`c1-a-batch`) for the effect of the upgrade mode
+alone. The build logs suggest that `needrestart` service restarts during the
+unattended upgrade account for part of the gap; this was not measured.
 
 `c1-a2-batch-apt` is the fastest and smallest arm64 build measured so far:
 2709 s (-65.3% vs. checkpoint 1, -66.7% vs. today's baseline) and 2.743 GiB
@@ -83,11 +87,11 @@ as the template's restore step for `perf_unsafe_dpkg_io`.
 
 `c1-a2-d1` with `unattended` took 11436 s, slower than the installer and
 1547 s (15.6%) slower than the previous C1 run, almost all in `apt_base`
-(11110 s vs. 9542 s). A2 and D1 do not help it; the difference to the
-previous C1 run is within what a single long unattended upgrade under TCG can
-vary. D1 is neutral on the cloud image: its allocated size matched the
-previous C1 run (2.787 vs. 2.790 GiB), because the disk already uses
-`discard=unmap`.
+(11110 s vs. 9542 s). No benefit from A2 and D1 is visible at n = 1; the
+difference to the previous C1 run is within what a single long unattended
+upgrade under TCG can vary. D1 made no measurable difference to the cloud
+image's allocated size (2.787 vs. 2.790 GiB in the previous C1 run; different
+sessions, n = 1).
 
 A2+D1 on the installer saved 587 s (7.2%) against today's baseline, almost
 all in `install`. It saved 30.5% allocated artifact size through `fstrim`;
