@@ -15,6 +15,7 @@ python3 -m scripts.bench.bench run --matrix matrix.json --reps 5 [--adapter NAME
 python3 -m scripts.bench.bench reparse --session SESSION [--adapter NAME]
 .venv-bench/bin/python -m scripts.bench.bench plot --session SESSION [--out DIR] [--baseline NAME] [--waterfall-order A,B]
 python3 -m scripts.bench.bench plot --session SESSION --summary-only
+.venv-bench/bin/python -m scripts.bench.bench overview [--results DIR] [--out FILE] [--markdown-only]
 make test-bench   # unit tests (graph tests skip without matplotlib)
 ```
 
@@ -210,6 +211,20 @@ no date or creator metadata, vector shapes only and stable ordering, so a
 regenerated SVG changes only when the data does. The SVGs are
 self-contained (no scripts, external references or embedded rasters) and
 render on GitHub.
+
+### `overview`
+
+Reads `results.jsonl` of every session folder under `--results` (default:
+`docs/benchmarks/qemu-linux-build/results`) and writes one page, `--out`
+(default: `overview.md` next to that folder), plus two SVGs per platform
+(median time, median allocated artifact size) in the folder named after the
+page (`overview/`). It reuses `plot`'s aggregation per session: valid runs
+only, the same headline time and baseline. Each row is one variant of one
+session, so same-named variants of different sessions stay apart. Platforms
+(architecture and accelerator) are separate sections; each OS, edition,
+host and environment gets its own table, which marks the baseline and the
+fastest median. Fields a session did not record show "–". Output is
+deterministic like `plot`'s; `--markdown-only` needs no matplotlib.
 
 ## Adapters
 

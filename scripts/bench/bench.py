@@ -5,11 +5,12 @@ Usage (from the repository root):
     python3 -m scripts.bench.bench run --matrix matrix.json --reps 5 [--adapter NAME] [--seed S] [--dry-run]
     python3 -m scripts.bench.bench reparse --session SESSION [--adapter NAME]
     python3 -m scripts.bench.bench plot --session SESSION [--out DIR] [--summary-only]
+    python3 -m scripts.bench.bench overview [--results DIR] [--out FILE] [--markdown-only]
 
 ``python3 scripts/bench/bench.py ...`` works as well.
 
 Exit codes: 0 when every run is valid (and for successful ``reparse`` and
-``plot``); 1 when ``run`` completed the whole matrix but at least one run is
+``plot`` and ``overview``); 1 when ``run`` completed the whole matrix but at least one run is
 invalid (the summary lists the failed run ids); 2 for usage and harness
 errors, including unexpected ones (file system errors, an adapter that fails
 to import or construct), reported as ``bench: error: ...`` without a
@@ -73,6 +74,11 @@ def _parser() -> argparse.ArgumentParser:
     plot.add_argument("--baseline", help="baseline variant name (default: 'baseline' or 'baseline-*')")
     plot.add_argument("--waterfall-order", help="comma-separated variant order of the waterfall graphs")
     plot.add_argument("--summary-only", action="store_true", help="write summary.md only (no matplotlib needed)")
+
+    overview = sub.add_parser("overview", help="write one overview page and charts from every published session")
+    overview.add_argument("--results", type=Path, help="folder of session folders (default: the QEMU Linux build results)")
+    overview.add_argument("--out", type=Path, help="Markdown file; charts go to the folder of its name (default: overview.md)")
+    overview.add_argument("--markdown-only", action="store_true", help="write the Markdown only (no matplotlib needed)")
     return parser
 
 
@@ -124,10 +130,27 @@ def cmd_plot(args: argparse.Namespace, bench_dir: Path) -> int:
     return 0
 
 
+def cmd_overview(args: argparse.Namespace, bench_dir: Path) -> int:
+    """overview.md (stdlib only) and per-platform SVG charts (matplotlib) from every session's results.jsonl."""
+    from . import overview, plot
+
+    results_dir = args.results or overview.DEFAULT_RESULTS_DIR
+    out = args.out or overview.DEFAULT_OUT
+    report = overview.load_overview(results_dir)
+    print(f"wrote {overview.write_markdown(report, out, results_dir)}")
+    if args.markdown_only:
+        return 0
+    if not plot.matplotlib_available():
+        raise BenchError(plot.MATPLOTLIB_HINT)
+    for path in overview.write_charts(report, out):
+        print(f"wrote {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     bench_dir = args.bench_dir or default_bench_dir()
-    handler = {"run": cmd_run, "reparse": cmd_reparse, "plot": cmd_plot}[args.command]
+    handler = {"run": cmd_run, "reparse": cmd_reparse, "plot": cmd_plot, "overview": cmd_overview}[args.command]
     try:
         return handler(args, bench_dir)
     except (BenchError, AdapterError, ValueError) as exc:
