@@ -64,8 +64,17 @@ step timed within `apt_base`.
 | Mode | Upgrade step |
 |------|--------------|
 | `unattended` (default) | Applies Ubuntu's unattended security updates. |
-| `batch` | Runs one non-interactive `apt-get full-upgrade`, applying the same or newer versions for security fixes and pending non-security updates from `-updates`. |
+| `batch` | Runs one non-interactive `apt-get full-upgrade` with pending security and non-security updates. |
 | `off` | Skips the upgrade step. Security fixes outside the base package install stay unapplied until the first upgrade after deployment. |
+
+Batch includes phased `-updates` packages that a deployed machine would still
+defer under `unattended-upgrade` or a plain `apt full-upgrade`. Updates from
+`-security` roll out without phasing, so batch reaches at least the same
+security patch level as unattended.
+
+Batch waits for any running `apt-daily` or `apt-daily-upgrade` job. Use
+`perf_mask_apt_timers=true` across comparable runs for more reproducible
+`apt_base` timings.
 
 Result rows keep explicit choices in `variant.switches.perf_cloudimg_upgrade`.
 A cloud image row without this switch used `unattended`. Batch and off builds

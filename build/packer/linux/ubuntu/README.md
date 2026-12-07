@@ -395,8 +395,13 @@ installs the base packages first.
 | Mode | Package updates |
 |------|-----------------|
 | `unattended` (default) | Runs `unattended-upgrade --verbose` with Ubuntu's security update policy. |
-| `batch` | Runs one non-interactive `apt-get full-upgrade`. It applies security fixes at the same or newer package versions and includes pending non-security updates from the configured pockets, including phased updates. |
+| `batch` | Runs one non-interactive `apt-get full-upgrade` with pending security and non-security updates from the configured pockets. |
 | `off` | Skips the upgrade step. Security fixes outside the base package install stay unapplied until the first upgrade after deployment. |
+
+Batch includes phased `-updates` packages that a deployed machine would still
+defer under `unattended-upgrade` or a plain `apt full-upgrade`. Updates from
+`-security` roll out without phasing, so batch reaches at least the same
+security patch level as unattended.
 
 `full-upgrade` is equivalent to `dist-upgrade`. It can install or remove
 dependencies to complete an update, such as installing a new kernel ABI

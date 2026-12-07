@@ -584,6 +584,8 @@ locals {
     ),
     # full-upgrade (dist-upgrade) can install or remove dependencies, so it
     # can pick up new kernel ABIs that apt-get upgrade would hold back.
+    # Include phased updates to keep package selection consistent across
+    # builds, since APT phases updates using each build's random machine-id.
     "sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get${local.apt_options} full-upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600 -o APT::Get::Always-Include-Phased-Updates=true",
   ] : ["echo 'SW_BENCH_CLOUDIMG_UPGRADE off'"]
 
