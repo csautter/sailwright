@@ -77,7 +77,7 @@ def _parser() -> argparse.ArgumentParser:
 
     overview = sub.add_parser("overview", help="write one overview page and charts from every published session")
     overview.add_argument("--results", type=Path, help="folder of session folders (default: the QEMU Linux build results)")
-    overview.add_argument("--out", type=Path, help="Markdown file; charts go to the folder of its name (default: overview.md)")
+    overview.add_argument("--out", type=Path, help="Markdown file ending in .md; charts go to the folder of its name (default: overview.md)")
     overview.add_argument("--markdown-only", action="store_true", help="write the Markdown only (no matplotlib needed)")
     return parser
 
@@ -136,6 +136,7 @@ def cmd_overview(args: argparse.Namespace, bench_dir: Path) -> int:
 
     results_dir = args.results or overview.DEFAULT_RESULTS_DIR
     out = args.out or overview.DEFAULT_OUT
+    overview.chart_dir(out)  # rejects a page name without .md before anything is written
     # Full mode checks matplotlib before writing anything and publishes the page after its
     # charts, so a failed run never leaves a page linking to charts that were not written.
     if not args.markdown_only and not plot.matplotlib_available():

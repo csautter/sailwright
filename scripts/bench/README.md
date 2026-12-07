@@ -216,9 +216,12 @@ render on GitHub.
 
 Reads `results.jsonl` of every session folder under `--results` (default:
 `docs/benchmarks/qemu-linux-build/results`) and writes one page, `--out`
-(default: `overview.md` next to that folder), plus two SVGs per platform
+(default: `overview.md` next to that folder; any other name must end in
+`.md`, checked before anything is written), plus two SVGs per platform
 (median time, median allocated artifact size) in the folder named after the
-page (`overview/`). It reuses `plot`'s aggregation per session: valid runs
+page (`overview/`). The page links the results folder only when it lies
+inside the page's folder; otherwise it calls it "the results folder" and
+never prints its name. It reuses `plot`'s aggregation per session: valid runs
 only, the same headline time and baseline. Each row is one variant of one
 session, so same-named variants of different sessions stay apart. Platforms
 (architecture and accelerator) are separate sections; each OS, edition,

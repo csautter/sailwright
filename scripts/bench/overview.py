@@ -251,8 +251,19 @@ def _rel(path: Path, start: Path) -> str | None:
     return None if rel.parts[:1] == ("..",) else rel.as_posix()
 
 
+def chart_dir(out: Path) -> Path:
+    """The chart folder of page ``out``: its name without ``.md`` (``overview.md`` -> ``overview/``).
+
+    Raises ValueError for a page name that does not end in ``.md``, whose chart folder could be the page itself.
+    """
+    out = Path(out)
+    if out.suffix != ".md" or not out.stem:
+        raise ValueError(f"--out must name a Markdown file ending in .md, got {out.name!r}")
+    return out.parent / out.stem
+
+
 def chart_paths(out: Path, platform: Platform) -> tuple[Path, Path]:
-    svg_dir = out.parent / out.stem
+    svg_dir = chart_dir(out)
     return svg_dir / f"time-{platform.slug}.svg", svg_dir / f"artifact-size-{platform.slug}.svg"
 
 
@@ -275,10 +286,12 @@ def render_overview(overview: Overview, out: Path, results_dir: Path, *, existin
     """The Markdown page; links are relative to ``out``'s folder.
 
     With ``existing_charts_only`` (``--markdown-only``), a chart is embedded only when its file exists.
+    A results folder outside the page's folder is never named: its path may hold a login or an address.
     """
+    chart_dir(out)
     base = out.parent
     results_rel = _rel(results_dir, base)
-    source = f"[`{results_rel}`]({results_rel}/)" if results_rel else f"`{Path(results_dir).name}`"
+    source = f"[`{results_rel}`]({results_rel}/)" if results_rel else "the results folder"
     lines = [
         "# QEMU Linux build: all sessions",
         "",
@@ -393,9 +406,8 @@ def _bar_chart(plt, rows: Sequence[Row], labels: Sequence[str], values: Sequence
 
 def write_charts(overview: Overview, out: Path) -> list[Path]:
     """Two SVGs per platform; never deletes a file. Raises ImportError without matplotlib."""
+    svg_dir = chart_dir(out)
     plt = plot._pyplot()
-    out = Path(out)
-    svg_dir = out.parent / out.stem
     svg_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     for platform in overview.platforms():

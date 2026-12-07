@@ -344,6 +344,41 @@ class MarkdownTest(unittest.TestCase):
             self.assertIn("[2026-12-01 old](results/20261201T000000Z-old/summary.md)", text)
             self.assertIn("| 2026-12-02 new | 9 |", text)  # no summary.md, no link
 
+    def test_results_folder_outside_the_page_folder_is_never_named(self) -> None:
+        # Custom roots named like an address and a login, built at runtime: neither may reach the output.
+        address = str(ipaddress.IPv4Address((192 << 24) | (168 << 16) | (7 << 8) | 31))
+        for name in (address, SYNTHETIC_NAMES[0]):
+            with Fixture() as f:
+                custom = f.root / name
+                f.results.rename(custom)
+                (custom / "20261201T000000Z-old" / "summary.md").write_text("# s\n")
+                out = f.root / "pages" / "overview.md"
+                modes = [["--markdown-only"]] + ([[]] if HAS_MATPLOTLIB else [])
+                for mode in modes:
+                    args = ["overview", "--results", str(custom), "--out", str(out), *mode]
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(bench.main(args), 0)
+                    outputs = [out, *sorted((out.parent / "overview").glob("*.svg"))]
+                    self.assertEqual(len(outputs), 5 if mode == [] else 1)
+                    for path in outputs:
+                        text = path.read_text(encoding="utf-8")
+                        self.assertNotIn(name, text, path.name)
+                        self.assertEqual(private_findings(text, SYNTHETIC_NAMES), [], path.name)
+                text = out.read_text(encoding="utf-8")
+                self.assertIn("every session in the results folder;", text)
+                self.assertIn("| 2026-12-01 old | 3 |", text)  # summary outside the page folder: no link
+
+    def test_out_without_md_suffix_is_rejected_before_writing(self) -> None:
+        for out_name in ("report", "report.txt", ".md"):
+            for mode in (["--markdown-only"], []):
+                with Fixture() as f:
+                    before = sorted(f.root.rglob("*"))
+                    args = ["overview", "--results", str(f.results), "--out", str(f.root / out_name), *mode]
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                        self.assertEqual(bench.main(args), 2, (out_name, mode))
+                    self.assertIn(".md", err.getvalue())
+                    self.assertEqual(sorted(f.root.rglob("*")), before, (out_name, mode))
+
     def test_empty_results(self) -> None:
         with Fixture({}) as f:
             f.results.mkdir()
