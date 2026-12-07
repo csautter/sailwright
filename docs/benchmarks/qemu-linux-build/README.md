@@ -298,6 +298,15 @@ and report median, min and max.
 
 ## Results
 
+[All sessions at a glance](overview.md): per platform, median time and
+allocated artifact size of every variant of every session, valid runs only.
+Regenerate it after publishing a session (same plotting environment as
+above; `--markdown-only` skips the charts and needs no matplotlib):
+
+```bash
+.venv-bench/bin/python -m scripts.bench.bench overview
+```
+
 | Session | Coverage | Runs per variant | Reports |
 |---------|----------|-----------------:|---------|
 | Checkpoint 1 baseline | amd64/KVM server and desktop, arm64/TCG server | 1 | [Summary](results/20261205T195533Z-baseline/summary.md) |
