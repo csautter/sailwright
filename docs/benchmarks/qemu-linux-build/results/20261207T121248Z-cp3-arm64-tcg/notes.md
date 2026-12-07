@@ -9,9 +9,10 @@ order: `a2-d1`, `c1-a2-batch-apt`, `c1-a2-d1`, then `baseline`. Seed 9 was
 chosen to produce that order. The session completes the arm64 picture: it
 repeats the two runs of the previous night session that were invalid on
 single-shot network guest checks (A2+D1 and C1+A2+D1; the guest checks have
-since been hardened), adds a baseline with disk metrics, and maps the fastest
-amd64/KVM cloud image variant that still applies updates to arm64 (`c1-a-off`
-was faster there but skips the upgrade).
+since been hardened), adds a baseline with disk metrics, and maps the
+amd64/KVM cloud image variant with the fastest median that still applies
+updates to arm64 (`c1-a-off` was faster there but skips the upgrade). There is
+no batch-only arm64 variant.
 
 The baseline uses the installer with default switches. C1 uses the pinned
 Ubuntu cloud image with the apt proxy off. On arm64, A2 only sets
@@ -34,7 +35,7 @@ variants.
 
 ## Build time
 
-Deltas use today's baseline (8147 s), the checkpoint 1 arm64/TCG baseline
+Deltas use this session's baseline (8147 s), the checkpoint 1 arm64/TCG baseline
 (7797 s) and the C1 run of the previous night session (9889 s).
 [Checkpoint 1 baseline](../20261205T195533Z-baseline/summary.md) ·
 [Previous night session](../20261206T232457Z-cp2-arm64-tcg/notes.md)
@@ -58,7 +59,7 @@ staging and `cloud_boot` the boot to SSH.
 
 ## Disk usage
 
-Sizes in GiB. Allocated artifact deltas use today's baseline, the checkpoint 1
+Sizes in GiB. Allocated artifact deltas use this session's baseline, the checkpoint 1
 baseline (4.889 GiB) and the previous C1 run (2.790 GiB). The installer used a
 3.56 GiB cached ISO, the cloud variants a 0.57 GiB cached cloud image.
 
@@ -73,39 +74,50 @@ baseline (4.889 GiB) and the previous C1 run (2.790 GiB). The installer used a
 
 On the same cloud image, `apt_base` took 2405 s in `c1-a2-batch-apt` and
 11110 s in `c1-a2-d1`. `c1-a2-batch-apt` combines upgrade mode `batch` with
-the apt accelerators `perf_unsafe_dpkg_io` and `perf_batch_apt` and has no D1, so
-this session does not isolate the effect of each switch. The
+the apt accelerators `perf_unsafe_dpkg_io` and `perf_batch_apt` and does not
+set `perf_fstrim`, so this session does not isolate the effect of each
+switch. The
 [amd64/KVM cloud image session](../20261207T093349Z-cp3-amd64-kvm-cloudimg/notes.md)
 has a batch-only variant (`c1-a-batch`) for the effect of the upgrade mode
 alone. The build logs suggest that `needrestart` service restarts during the
 unattended upgrade account for part of the gap; this was not measured.
 
-`c1-a2-batch-apt` is the fastest and smallest arm64 build measured so far:
-2709 s (-65.3% vs. checkpoint 1, -66.7% vs. today's baseline) and 2.743 GiB
-allocated (-43.9% vs. checkpoint 1). Its finalize step also ran `fstrim`,
-as the template's restore step for `perf_unsafe_dpkg_io`.
+`c1-a2-batch-apt` was the fastest of the four variants run here (n = 1):
+2709 s (-65.3% vs. checkpoint 1, -66.7% vs. this session's baseline). Its
+allocated size, 2.743 GiB, is about the same as that of the other two cloud
+image runs (2.787 and 2.790 GiB; within n = 1 noise). Although it does not set
+`perf_fstrim`, its finalize step still trims, because the template's restore
+step for `perf_unsafe_dpkg_io` runs `fstrim`. `perf_batch_apt` installs
+without recommends and `batch` applies all pending updates, so its image
+contents differ from those of the `unattended` variants.
 
 `c1-a2-d1` with `unattended` took 11436 s, slower than the installer and
 1547 s (15.6%) slower than the previous C1 run, almost all in `apt_base`
-(11110 s vs. 9542 s). No benefit from A2 and D1 is visible at n = 1; the
-difference to the previous C1 run is within what a single long unattended
-upgrade under TCG can vary. D1 made no measurable difference to the cloud
-image's allocated size (2.787 vs. 2.790 GiB in the previous C1 run; different
-sessions, n = 1).
+(11110 s vs. 9542 s). No benefit from A2 and D1 is visible; whether the
++15.6% is run-to-run variation or a real effect cannot be told apart at
+n = 1. `c1-a2-d1` (A2+D1) has about the same allocated size as the previous C1
+run (2.787 vs. 2.790 GiB). This cross-session n = 1 comparison does not
+isolate D1.
 
-A2+D1 on the installer saved 587 s (7.2%) against today's baseline, almost
-all in `install`. It saved 30.5% allocated artifact size through `fstrim`;
-the apparent size changed little (4.831 vs. 5.092 GiB).
+A2+D1 on the installer took 587 s (7.2%) less than this session's baseline,
+mostly in `install` (6948 vs. 7532 s), but only 237 s (3.0%) less than the
+checkpoint 1 baseline. Both gaps are of the order of the 350 s baseline drift
+below, so they are indicative only. Its allocated size dropped 30.5%,
+consistent with D1's `fstrim`; A2 and D1 are not separated here. The apparent
+size changed little (4.831 vs. 5.092 GiB).
 
 ## Noise and limits
 
-All runs are single measurements under TCG. Today's baseline was 350 s
+All runs are single measurements under TCG. This session's baseline was 350 s
 (4.5%) slower than the checkpoint 1 baseline, almost all in `install`
 (7532 vs. 7185 s); `apt_base` was unchanged (492 vs. 491 s). The cause was
-not identified. Both used the same pinned ISO, and the build template changed
-between the checkpoints only in guest checks and image preparation.
-Differences of that order between single runs are not significant. The gain
-from the batch upgrade is far outside it.
+not identified. Both used the same pinned ISO, and the installer template
+changed between the checkpoints in guest checks, image preparation and new
+opt-in switches that are off in the baseline. Differences of that order
+between single runs are not significant. The 5438 s gap between
+`c1-a2-batch-apt` and this session's baseline is far larger than this drift.
+This session does not show which of the switches in that variant (upgrade
+mode `batch`, `perf_unsafe_dpkg_io`, `perf_batch_apt`) caused the gain.
 
 All four runs passed validation: 10 of 10 guest checks for the installer and
 16 of 16 for the cloud image. The network-dependent checks that failed in the
