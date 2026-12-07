@@ -45,8 +45,16 @@ system_state=$(systemctl is-system-running)
 if [ "$system_state" = running ]; then
 	check_result systemd pass running
 else
-	failed_units=$(systemctl list-units --failed --plain --no-legend --no-pager | awk '{print $1}' | paste -sd ' ' -)
-	check_result systemd fail "state=${system_state:-unknown} failed_units=${failed_units:-none}"
+	failed_unit_list=$(systemctl list-units --failed --plain --no-legend --no-pager)
+	failed_unit_status=$?
+	failed_units=$(printf '%s\n' "$failed_unit_list" | awk 'NF {print $1}' | paste -sd ' ' -)
+	# A network failure in the firmware update timer alone does not affect the image.
+	if [ "$system_state" = degraded ] && [ "$failed_unit_status" -eq 0 ] &&
+		[ "$failed_units" = fwupd-refresh.service ]; then
+		check_result systemd pass "state=degraded tolerated_failed_units=$failed_units"
+	else
+		check_result systemd fail "state=${system_state:-unknown} failed_units=${failed_units:-none}"
+	fi
 fi
 
 if route=$(ip -4 route show default) && [ -n "$route" ] &&
@@ -59,10 +67,20 @@ mirror_host=$(apt-get indextargets --no-release-info --format "\$(SITE)" 'Create
 	sed -nE 's#^https?://([^/:]+).*#\1#p' | head -n 1)
 if [ -z "$mirror_host" ]; then
 	check_result dns fail "no HTTP(S) apt mirror configured"
-elif getent ahostsv4 "$mirror_host" >/dev/null; then
-	check_result dns pass "apt mirror lookup succeeded"
 else
-	check_result dns fail "apt mirror lookup failed"
+	dns_attempt=1
+	while :; do
+		if getent ahostsv4 "$mirror_host" >/dev/null; then
+			check_result dns pass "apt mirror lookup succeeded"
+			break
+		fi
+		if [ "$dns_attempt" -eq 3 ]; then
+			check_result dns fail "apt mirror lookup failed after $dns_attempt attempts"
+			break
+		fi
+		sleep "$((dns_attempt * 2))"
+		dns_attempt=$((dns_attempt + 1))
+	done
 fi
 
 agent_enabled=$(systemctl is-enabled qemu-guest-agent.service 2>/dev/null)

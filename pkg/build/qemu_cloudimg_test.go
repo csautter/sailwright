@@ -694,8 +694,21 @@ func cloudImageWrapperFixture(t *testing.T, script string) string {
 printf '%s\n' "${0##*/} $*" >> "$TEST_CALLS"
 case "${0##*/}" in
     uname) if [[ "$1" == -s ]]; then echo "$TEST_HOST_OS"; else echo x86_64; fi ;;
-    sha256sum|shasum) echo "$TEST_IMAGE_CHECKSUM fixture" ;;
-    curl) exit 1 ;;
+    sha256sum|shasum)
+        if [[ -z "$TEST_DOWNLOAD_PLAN" || "$(<"${@: -1}")" == verified ]]; then
+            echo "$TEST_IMAGE_CHECKSUM fixture"
+        else
+            printf '%064d fixture\n' 0
+        fi ;;
+    curl)
+        [[ -n "$TEST_DOWNLOAD_PLAN" && "${*:1:7}" == '--fail --no-buffer --retry 10 -L -# -o' ]] || exit 99
+        dest=$8
+        printf '%s\n' "$dest" >> "$TEST_DOWNLOAD_PATHS"
+        [[ -f "$dest" && "${dest%/*}" == "${TEST_IMAGE%/*}" && ! -e "$TEST_IMAGE" ]] || exit 99
+        attempt=$(wc -l < "$TEST_DOWNLOAD_PATHS" | tr -d ' ')
+        result=$(sed -n "${attempt}p" "$TEST_DOWNLOAD_PLAN")
+        printf '%s\n' "$result" > "$dest"
+        [[ "$result" == verified || "$result" == corrupt ]] ;;
     qemu-img)
         case "$1" in
             info) if [[ "$2" == --output=json ]]; then printf '{\n    "virtual-size": %s,\n    "format": "qcow2"\n}\n' "$TEST_VIRTUAL_SIZE"; fi ;;
@@ -742,6 +755,7 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 			name, arch, ubuntuType, diskSize, checksum string
 			virtualSize                                int64
 			wantError, failTool                        string
+			downloads                                  []string
 			option, optionValue                        string
 			managedPath, managedAlias, omitOutput      bool
 			managedBuild                               bool
@@ -758,6 +772,10 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 			{name: "seed render fails", arch: "amd64", ubuntuType: "server", failTool: "console"},
 			{name: "packer build fails", arch: "amd64", ubuntuType: "server", failTool: "build"},
 			{name: "checksum mismatch", arch: "amd64", ubuntuType: "server", checksum: strings.Repeat("f", 64), wantError: "Checksum mismatch"},
+			{name: "retry corrupt download", arch: "amd64", ubuntuType: "server", downloads: []string{"corrupt", "verified"}},
+			{name: "retry partial transfer", arch: "amd64", ubuntuType: "server", downloads: []string{"partial", "verified"}},
+			{name: "exhaust corrupt downloads", arch: "amd64", ubuntuType: "server", downloads: []string{"corrupt", "corrupt", "corrupt"}, wantError: "Checksum mismatch"},
+			{name: "exhaust partial transfers", arch: "amd64", ubuntuType: "server", downloads: []string{"partial", "partial", "partial"}, wantError: "Failed to download the Ubuntu cloud image"},
 			{name: "disk smaller than image", arch: "amd64", ubuntuType: "server", diskSize: "4", virtualSize: 5 << 30, wantError: "smaller than the cloud image"},
 			{name: "invalid disk size", arch: "amd64", ubuntuType: "server", diskSize: "3", wantError: "Invalid cloud disk size"},
 			{name: "desktop", arch: "amd64", ubuntuType: "desktop", wantError: "builds only the server type"},
@@ -780,7 +798,9 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 					t.Fatal(err)
 				}
 				image := filepath.Join(root, "cache/linux", ubuntuCloudImageCacheName(tc.arch, serial))
-				writeQemuTestFile(t, root, "cache/linux/"+ubuntuCloudImageCacheName(tc.arch, serial), "fixture", 0o600)
+				if len(tc.downloads) == 0 {
+					writeQemuTestFile(t, filepath.Dir(image), filepath.Base(image), "fixture", 0o600)
+				}
 				checksum := sha
 				if tc.checksum != "" {
 					checksum = tc.checksum
@@ -844,6 +864,14 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 				if tc.option != "" {
 					env["PKR_VAR_"+tc.option] = tc.optionValue
 				}
+				if len(tc.downloads) > 0 {
+					writeQemuTestFile(t, dir, "download-plan", strings.Join(tc.downloads, "\n")+"\n", 0o600)
+					writeQemuTestFile(t, root, "bin/sleep", "#!/bin/sh\nexit 0\n", 0o700)
+					writeQemuTestFile(t, filepath.Dir(image), filepath.Base(image)+".part.other", "other download", 0o600)
+					env["TEST_DOWNLOAD_PLAN"] = filepath.Join(dir, "download-plan")
+					env["TEST_DOWNLOAD_PATHS"] = filepath.Join(dir, "download-paths")
+					env["TEST_IMAGE"] = image
+				}
 				args := []string{script, "--project-root", root, "--arch", tc.arch, "--ubuntu-type", tc.ubuntuType,
 					"--install-source", "cloudimg", "--build-output-dir", packerOutput}
 				if !tc.omitOutput {
@@ -861,6 +889,37 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 					}
 				}
 				assertFileContent(filepath.Join(packerOutput, "keep"), "previous Packer output")
+				if len(tc.downloads) > 0 {
+					paths, err := os.ReadFile(env["TEST_DOWNLOAD_PATHS"])
+					if err != nil {
+						t.Fatalf("read download attempts: %v\n%s", err, output)
+					}
+					attempts := strings.Split(strings.TrimSpace(string(paths)), "\n")
+					if len(attempts) != len(tc.downloads) {
+						t.Fatalf("download attempt paths %q, want %d attempts\n%s", attempts, len(tc.downloads), output)
+					}
+					seen := make(map[string]bool)
+					for i, path := range attempts {
+						if path == image || filepath.Dir(path) != filepath.Dir(image) || seen[path] {
+							t.Errorf("attempt %d did not use a private path beside the cache entry: %q", i+1, path)
+						}
+						seen[path] = true
+						if _, err := os.Stat(path); !os.IsNotExist(err) {
+							t.Errorf("download path %q still present or inaccessible: %v", path, err)
+						}
+						hashed := strings.Contains(string(callLog), "sha256sum "+path+"\n") ||
+							strings.Contains(string(callLog), "shasum -a 256 "+path+"\n")
+						if hashed != (tc.downloads[i] != "partial") {
+							t.Errorf("attempt %d checksum verification = %t for a %s transfer", i+1, hashed, tc.downloads[i])
+						}
+					}
+					assertFileContent(image+".part.other", "other download")
+					if tc.wantError == "" {
+						assertFileContent(image, "verified\n")
+					} else if _, err := os.Stat(image); !os.IsNotExist(err) {
+						t.Errorf("cache entry present or inaccessible after download failures: %v", err)
+					}
+				}
 				for _, parent := range []string{filepath.Dir(artifact), dir} {
 					if dirs, err := filepath.Glob(filepath.Join(parent, ".cloudimg*")); err != nil || len(dirs) != 0 {
 						t.Errorf("cloud scratch left after wrapper exit: %v, %v", dirs, err)

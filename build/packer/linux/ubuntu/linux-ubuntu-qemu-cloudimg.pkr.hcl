@@ -170,7 +170,7 @@ variable "perf_disk_detect_zeroes" {
 variable "perf_fstrim" {
   type        = bool
   default     = false
-  description = "Run fstrim in the guest after provisioning. Requires discard=unmap on the artifact disk."
+  description = "Run fstrim in the guest after provisioning with a 10-minute timeout. Requires discard=unmap on the artifact disk."
 }
 
 variable "perf_disk_aio" {
@@ -675,6 +675,7 @@ build {
 
   provisioner "shell" {
     except           = var.perf_fstrim ? [] : ["qemu.ubuntu"]
+    timeout          = "10m"
     environment_vars = ["SUDO_ASKPASS=/tmp/askpass.sh"]
     inline           = ["sudo -A fstrim -av"]
   }

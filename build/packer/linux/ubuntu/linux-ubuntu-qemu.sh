@@ -70,6 +70,7 @@ file_size_bytes() {
 # the private working path and grow that to the configured size.
 prepare_cloud_image() {
 	local serial checksum image_url actual_checksum virtual_size requested_bytes
+	local attempt download_path max_attempts=3
 	if [[ "$arch" == "amd64" ]]; then
 		serial="$UBUNTU_CLOUDIMG_AMD64_SERIAL"
 		checksum="$UBUNTU_CLOUDIMG_AMD64_SHA256"
@@ -86,20 +87,39 @@ prepare_cloud_image() {
 	image_url="https://cloud-images.ubuntu.com/releases/noble/release-${serial}/ubuntu-24.04-server-cloudimg-${arch}.img"
 	mkdir -p "$(dirname "$iso_path")" || return 1
 	if [[ ! -f "$iso_path" ]]; then
-		echo "Downloading Ubuntu cloud image $serial for $arch..."
-		if ! curl --fail --no-buffer --retry 10 -L -# -o "$iso_path.part" "$image_url"; then
-			rm -f "$iso_path.part"
-			echo "Failed to download the Ubuntu cloud image." >&2
+		(
+			set -o pipefail
+			download_path=
+			trap 'if [[ -n "$download_path" ]]; then rm -f "$download_path"; fi' EXIT
+			for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+				echo "Downloading Ubuntu cloud image $serial for $arch (attempt $attempt/$max_attempts)..."
+				download_path=$(mktemp "$iso_path.part.XXXXXX") || exit 1
+				if curl --fail --no-buffer --retry 10 -L -# -o "$download_path" "$image_url"; then
+					echo "Verifying cloud image checksum..."
+					if actual_checksum=$(sha256sum "$download_path" | awk '{print $1}') && [[ "$actual_checksum" == "$checksum" ]]; then
+						mv -f "$download_path" "$iso_path" || exit 1
+						download_path=
+						exit 0
+					fi
+					echo "Checksum mismatch for $iso_path (attempt $attempt/$max_attempts): expected $checksum, got ${actual_checksum:-nothing}." >&2
+				else
+					echo "Failed to download the Ubuntu cloud image (attempt $attempt/$max_attempts)." >&2
+				fi
+				rm -f "$download_path" || exit 1
+				download_path=
+				if ((attempt < max_attempts)); then
+					sleep 2
+				fi
+			done
+			exit 1
+		) || return 1
+	else
+		echo "Verifying cloud image checksum..."
+		actual_checksum=$(sha256sum "$iso_path" | awk '{print $1}')
+		if [[ "$actual_checksum" != "$checksum" ]]; then
+			echo "Checksum mismatch for $iso_path: expected $checksum, got ${actual_checksum:-nothing}." >&2
 			return 1
 		fi
-		mv -f "$iso_path.part" "$iso_path" || return 1
-	fi
-
-	echo "Verifying cloud image checksum..."
-	actual_checksum=$(sha256sum "$iso_path" | awk '{print $1}')
-	if [[ "$actual_checksum" != "$checksum" ]]; then
-		echo "Checksum mismatch for $iso_path: expected $checksum, got ${actual_checksum:-nothing}." >&2
-		return 1
 	fi
 
 	if [[ ! "$cloud_disk_size_gib" =~ ^[0-9]+$ || "$cloud_disk_size_gib" -lt 4 ]]; then

@@ -235,6 +235,15 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(checks(parsed)["guest.systemd"][1], "degraded: failed units a.service, b.service")
         self.assertEqual(phases(parsed)["total"], 680.0)
 
+    def test_tolerated_systemd_failure_keeps_run_valid(self) -> None:
+        detail = "state=degraded tolerated_failed_units=fwupd-refresh.service"
+        text = fixture("amd64-kvm-server.txt").replace(
+            "SW_BENCH_CHECK systemd pass running", f"SW_BENCH_CHECK systemd pass {detail}"
+        )
+        parsed = pq.parse_log(text)
+        self.assertEqual(checks(parsed)["guest.systemd"], (True, detail))
+        self.assertEqual(failed(parsed), [])
+
     def test_truncated_log_and_unfinished_phase(self) -> None:
         text = fixture("amd64-kvm-server.txt")
         cut = text[: text.index("SW_BENCH_PHASE apt_base end")]

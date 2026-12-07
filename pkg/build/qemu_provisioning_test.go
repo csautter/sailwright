@@ -218,6 +218,9 @@ func TestUbuntuQemuPerfFstrim(t *testing.T) {
 				t.Fatal("expected a final shell provisioner after guest validation and before builder shutdown")
 			}
 			attr := func(name string) string { return qemuProvisionerExpression(t, template, last, name) }
+			if timeout := attr("timeout"); timeout != `"10m"` {
+				t.Fatalf("final trim provisioner timeout = %s, want 10m", timeout)
+			}
 			expression := fmt.Sprintf("jsonencode({except = %s, inline = %s, env = %s, finalize = %s, disk = %s})",
 				attr("except"), attr("inline"), attr("environment_vars"), source.finalize, source.disk)
 
@@ -332,6 +335,7 @@ func TestUbuntuQemuValidityCheckReportsAllResults(t *testing.T) {
 	const (
 		nextKernel = "6.8.0-60-generic"
 		oldKernel  = "6.8.0-55-generic"
+		dnsRetries = "getent\nsleep 2\ngetent\nsleep 4\ngetent\n"
 	)
 	for _, tc := range []struct {
 		name       string
@@ -342,8 +346,10 @@ func TestUbuntuQemuValidityCheckReportsAllResults(t *testing.T) {
 		proxyEnv   string
 		failed     []string
 		exitCode   int
+		detail     string
+		dnsLog     string
 	}{
-		{name: "baseline upgrade and static agent awaiting port"},
+		{name: "baseline upgrade and static agent awaiting port", dnsLog: "getent\n"},
 		{name: "keep installer with no virtual metapackage", config: map[string]string{
 			"SW_KEEP_INSTALLER_KERNEL": "true", "TEST_RUNNING": nextKernel, "TEST_VIRTUAL": "",
 		}},
@@ -363,10 +369,30 @@ func TestUbuntuQemuValidityCheckReportsAllResults(t *testing.T) {
 		{name: "proxy drop-in", proxyFile: "90curtin-aptproxy", failed: []string{"apt_proxy"}},
 		{name: "proxy environment", proxyEnv: "  export HTTP_PROXY=" + ubuntuQemuTestAptProxy, failed: []string{"apt_proxy"}},
 		{name: "empty proxy value", config: map[string]string{"TEST_APT_CONFIG": `Acquire::http::Proxy "";`}},
+		{name: "DNS recovers on third attempt", config: map[string]string{"SW_VALIDATE_STRICT": "true", "TEST_DNS_FAILURES": "2"},
+			dnsLog: dnsRetries, detail: "dns pass apt mirror lookup succeeded"},
+		{name: "DNS remains unavailable", config: map[string]string{"SW_VALIDATE_STRICT": "true", "TEST_DNS_FAILURES": "3"},
+			dnsLog: dnsRetries, detail: "dns fail apt mirror lookup failed after 3 attempts", failed: []string{"dns"}, exitCode: 1},
+		{name: "no configured mirror", config: map[string]string{"SW_VALIDATE_STRICT": "true", "TEST_APT_SITE": ""},
+			detail: "dns fail no HTTP(S) apt mirror configured", failed: []string{"dns"}, exitCode: 1},
+		{name: "firmware refresh only", config: map[string]string{
+			"SW_VALIDATE_STRICT": "true", "TEST_SYSTEM_STATE": "degraded", "TEST_FAILED_UNITS": "fwupd-refresh.service",
+		}, detail: "systemd pass state=degraded tolerated_failed_units=fwupd-refresh.service"},
+		{name: "another failed unit", config: map[string]string{"SW_VALIDATE_STRICT": "true", "TEST_SYSTEM_STATE": "degraded"},
+			detail: "systemd fail state=degraded failed_units=fixture.service", failed: []string{"systemd"}, exitCode: 1},
+		{name: "multiple failed units", config: map[string]string{
+			"SW_VALIDATE_STRICT": "true", "TEST_SYSTEM_STATE": "degraded", "TEST_FAILED_UNITS": "fwupd-refresh.service fixture.service",
+		}, detail: "systemd fail state=degraded failed_units=fwupd-refresh.service fixture.service", failed: []string{"systemd"}, exitCode: 1},
+		{name: "non-degraded state", config: map[string]string{
+			"SW_VALIDATE_STRICT": "true", "TEST_SYSTEM_STATE": "starting", "TEST_FAILED_UNITS": "fwupd-refresh.service",
+		}, detail: "systemd fail state=starting failed_units=fwupd-refresh.service", failed: []string{"systemd"}, exitCode: 1},
+		{name: "failed unit listing", config: map[string]string{
+			"SW_VALIDATE_STRICT": "true", "TEST_SYSTEM_STATE": "degraded", "TEST_FAILED_UNITS": "fwupd-refresh.service", "TEST_LIST_FAILED": "true",
+		}, detail: "systemd fail state=degraded failed_units=fwupd-refresh.service", failed: []string{"systemd"}, exitCode: 1},
 		{name: "degraded and build overrides left behind, report only", config: map[string]string{"TEST_SYSTEM_STATE": "degraded"}, buildHacks: true,
 			failed: []string{"systemd", "apt_timers", "dpkg_io", "man_db", "initramfs"}},
 		{name: "strict records every failure", config: map[string]string{
-			"SW_VALIDATE_STRICT": "true", "SW_UBUNTU_TYPE": "desktop", "TEST_SYSTEM_STATE": "degraded", "TEST_NETWORK": "", "TEST_DNS": "fail",
+			"SW_VALIDATE_STRICT": "true", "SW_UBUNTU_TYPE": "desktop", "TEST_SYSTEM_STATE": "degraded", "TEST_NETWORK": "", "TEST_DNS_FAILURES": "3",
 			"TEST_DISPLAY_MANAGER": "lightdm.service", "TEST_RENDERER": "networkd", "TEST_AGENT_ENABLED": "masked",
 		}, buildHacks: true, failed: []string{"systemd", "network", "dns", "guest_agent", "gdm3", "renderer", "apt_timers", "dpkg_io", "man_db", "initramfs"}, exitCode: 1},
 	} {
@@ -381,6 +407,7 @@ func TestUbuntuQemuValidityCheckReportsAllResults(t *testing.T) {
 			writeQemuTestFile(t, dir, "boot/grub/grub.cfg", " linux /boot/vmlinuz-"+nextKernel+" root=test\n", 0o600)
 			writeQemuTestFile(t, dir, "boot/vmlinuz-"+nextKernel, "", 0o600)
 			writeQemuTestFile(t, dir, "boot/initrd.img-"+nextKernel, "", 0o600)
+			writeQemuTestFile(t, dir, "dns.log", "", 0o600)
 			writeQemuTestFile(t, dir, "usr/lib/udev/rules.d/60-qemu-guest-agent.rules",
 				`SUBSYSTEM=="virtio-ports", ATTR{name}=="org.qemu.guest_agent.0", \
   TAG+="systemd", ENV{SYSTEMD_WANTS}="qemu-guest-agent.service"`, 0o600)
@@ -406,7 +433,11 @@ case "${0##*/}" in
     systemctl)
         case "$1 $2" in
             "is-system-running ") echo "$TEST_SYSTEM_STATE"; [ "$TEST_SYSTEM_STATE" = running ] ;;
-            "list-units --failed") echo "fixture.service loaded failed failed test" ;;
+            "list-units --failed")
+                for unit in $TEST_FAILED_UNITS; do
+                    printf '%s loaded failed failed\n' "$unit"
+                done
+                [ "$TEST_LIST_FAILED" != true ] ;;
             "is-active qemu-guest-agent.service") echo "$TEST_AGENT_ACTIVE"; [ "$TEST_AGENT_ACTIVE" = active ] ;;
             "is-enabled qemu-guest-agent.service") echo "$TEST_AGENT_ENABLED" ;;
             "is-enabled apt-daily.timer") echo "$TEST_APT_TIMER" ;;
@@ -416,15 +447,19 @@ case "${0##*/}" in
             *) exit 99 ;;
         esac ;;
     ip) echo "$TEST_NETWORK" ;;
-    apt-get) echo "https://mirror/ubuntu" ;;
+    apt-get) echo "$TEST_APT_SITE" ;;
     apt-config) printf '%s\n' "$TEST_APT_CONFIG" ;;
-    getent) [ "$1 $2" = "ahostsv4 mirror" ] && [ "$TEST_DNS" = pass ] ;;
+    getent)
+        echo getent >> dns.log
+        [ "$*" = "ahostsv4 10.0.2.2" ] &&
+            [ "$(grep -c '^getent$' dns.log)" -gt "$TEST_DNS_FAILURES" ] ;;
+    sleep) echo "sleep $*" >> dns.log ;;
     netplan) echo "$TEST_RENDERER" ;;
     debconf-communicate) echo "$TEST_MAN_DB" ;;
     *) exit 99 ;;
 esac
 `
-			for _, command := range []string{"sudo", "uname", "dpkg-query", "systemctl", "ip", "apt-get", "apt-config", "getent", "netplan", "debconf-communicate"} {
+			for _, command := range []string{"sudo", "uname", "dpkg-query", "systemctl", "ip", "apt-get", "apt-config", "getent", "sleep", "netplan", "debconf-communicate"} {
 				writeQemuTestFile(t, dir, "bin/"+command, shim, 0o700)
 			}
 			env := map[string]string{
@@ -443,7 +478,9 @@ esac
 				"TEST_AGENT_ACTIVE":             "inactive",
 				"TEST_AGENT_ENABLED":            "static",
 				"TEST_NETWORK":                  "IPv4 fixture",
-				"TEST_DNS":                      "pass",
+				"TEST_FAILED_UNITS":             "fixture.service",
+				"TEST_APT_SITE":                 "https://10.0.2.2/ubuntu",
+				"TEST_DNS_FAILURES":             "0",
 				"TEST_DISPLAY_MANAGER":          "gdm.service",
 				"TEST_DISPLAY_STATE":            "loaded",
 				"TEST_RENDERER":                 "NetworkManager",
@@ -460,6 +497,7 @@ esac
 			}
 			maps.Copy(env, tc.config)
 			cmd := exec.Command("sh", filepath.Join(dir, "validate.sh"))
+			cmd.Dir = dir
 			for key, value := range env {
 				cmd.Env = append(cmd.Env, key+"="+value)
 			}
@@ -483,7 +521,8 @@ esac
 			names = append(names, "apt_timers", "apt_proxy", "dpkg_io", "man_db", "initramfs")
 			format := regexp.MustCompile(`^SW_BENCH_CHECK ([a-z0-9_]+) (pass|fail) (.+)$`)
 			var got, failed []string
-			for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+			lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+			for _, line := range lines {
 				match := format.FindStringSubmatch(line)
 				if match == nil {
 					t.Errorf("unexpected validity check output %q", line)
@@ -496,6 +535,15 @@ esac
 			}
 			if !slices.Equal(got, names) || !slices.Equal(failed, tc.failed) {
 				t.Errorf("checks %v failed %v, want checks %v failed %v\n%s", got, failed, names, tc.failed, output)
+			}
+			if tc.detail != "" && !slices.Contains(lines, "SW_BENCH_CHECK "+tc.detail) {
+				t.Errorf("expected detail %q\n%s", tc.detail, output)
+			}
+			if tc.dnsLog != "" || env["TEST_APT_SITE"] == "" {
+				calls, err := os.ReadFile(filepath.Join(dir, "dns.log"))
+				if err != nil || string(calls) != tc.dnsLog {
+					t.Errorf("DNS calls = %q, %v, want %q", calls, err, tc.dnsLog)
+				}
 			}
 		})
 	}
