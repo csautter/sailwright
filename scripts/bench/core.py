@@ -379,13 +379,34 @@ def _subject(s: Any) -> dict[str, str]:
 
 SUBJECT_FREE_TEXT = ("os_version", "edition")
 HOST_FREE_TEXT = ("cpu_model", "os", "os_release")
+# The fixed detail shapes of the cloudimg.upgrade check. Mode words that are
+# all in CLOUDIMG_UPGRADE_MODES are identifiers, not log text: a user or host
+# named ``batch`` must not turn ``mode=batch`` into ``mode=<user>``.
+_UPGRADE_CHECK = "cloudimg.upgrade"
+_UPGRADE_DETAIL = re.compile(r"mode=([a-z]+)(?: \(no guest marker\)| expected, guest reported ([a-z]+))?")
+
+
+def _is_upgrade_mode_detail(check: Mapping[str, Any]) -> bool:
+    """True for a cloudimg.upgrade detail in its fixed shape whose mode words are all supported modes."""
+    if check.get("name") != _UPGRADE_CHECK or not isinstance(check.get("detail"), str):
+        return False
+    m = _UPGRADE_DETAIL.fullmatch(check["detail"])
+    return m is not None and all(w in CLOUDIMG_UPGRADE_MODES for w in m.groups() if w is not None)
+
+
+def _sanitize_check(check: dict[str, Any], sanitizer: Sanitizer) -> dict[str, Any]:
+    if _is_upgrade_mode_detail(check):
+        return dict(check)
+    return {**check, "detail": sanitizer.sanitize(check["detail"])}
 
 
 def sanitize_record(record: dict[str, Any], sanitizer: Sanitizer) -> dict[str, Any]:
     """Return a copy with every free-text field sanitized and identifiers left as they are.
 
     Free text: subject ``os_version``/``edition``, host CPU model, OS and
-    release, tool version values, switch values and check details. Ids,
+    release, tool version values, switch values and check details. A
+    ``cloudimg.upgrade`` detail in its fixed ``mode=<mode>`` shape with only
+    supported mode words is kept as it is. Ids,
     names, units and dict keys are identifiers: the schema validates them.
     The subject descriptors come from the adapter, not from log content, so
     they get path/address redaction but no host/user name replacement: a user
@@ -413,7 +434,7 @@ def sanitize_record(record: dict[str, Any], sanitizer: Sanitizer) -> dict[str, A
     }
     out["variant"] = variant
     validity_ = dict(record["validity"])
-    validity_["checks"] = [{**c, "detail": sanitizer.sanitize(c["detail"])} for c in record["validity"]["checks"]]
+    validity_["checks"] = [_sanitize_check(c, sanitizer) for c in record["validity"]["checks"]]
     out["validity"] = validity_
     return out
 

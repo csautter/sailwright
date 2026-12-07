@@ -312,7 +312,8 @@ A result line has two kinds of strings:
   written: check details, subject `os_version` and `edition`, the host CPU
   model, OS and release, tool version strings and switch values. The
   `apt_proxy`, `install_source` and `perf_cloudimg_upgrade` enum values are
-  fixed identifiers. Subject
+  fixed identifiers, and so is a `cloudimg.upgrade` check detail in its fixed
+  `mode=<mode>` form when every mode word in it is a supported mode. Subject
   `os_version` and `edition` are descriptors the adapter sets, so they get
   path, address and `*.local`-style name redaction but no local host or user
   name replacement: with a user `ubuntu`, `Ubuntu 24.04` stays as it is.

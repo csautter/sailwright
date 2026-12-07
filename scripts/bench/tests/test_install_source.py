@@ -146,13 +146,45 @@ class CloudImageSwitchTest(unittest.TestCase):
                 for mode in modes
             ),
         ])
-        # Mode names double as usernames: the switch values must survive sanitizing.
-        rows = self._run_cloud_matrix(matrix, Sanitizer(usernames=modes))
-        self.assertEqual(rows["default"]["variant"]["switches"], base_switches)
-        for mode in modes:
-            with self.subTest(mode=mode):
-                self.assertEqual(rows[mode]["variant"]["switches"]["perf_cloudimg_upgrade"], mode)
-                self.assertTrue(upgrade_check(rows[mode])["passed"])
+        # Mode names double as user or host names: the switch values and the
+        # recorded effective mode must survive sanitizing.
+        for sanitizer in (Sanitizer(usernames=modes), Sanitizer(hostnames=modes)):
+            with self.subTest(sanitizer=sanitizer):
+                rows = self._run_cloud_matrix(matrix, sanitizer)
+                self.assertEqual(rows["default"]["variant"]["switches"], base_switches)
+                self.assertEqual(
+                    upgrade_check(rows["default"]),
+                    {"name": "cloudimg.upgrade", "passed": True, "detail": "mode=batch", "source": "log"},
+                )
+                for mode in modes:
+                    with self.subTest(mode=mode):
+                        self.assertEqual(rows[mode]["variant"]["switches"]["perf_cloudimg_upgrade"], mode)
+                        self.assertEqual(
+                            upgrade_check(rows[mode]),
+                            {"name": "cloudimg.upgrade", "passed": True, "detail": f"mode={mode}", "source": "log"},
+                        )
+
+    def test_only_fixed_upgrade_details_skip_name_redaction(self) -> None:
+        sanitizer = Sanitizer(usernames=("batch", "guest"), hostnames=("off", "builder"))
+        kept = (
+            "mode=batch",
+            "mode=off (no guest marker)",
+            "mode=unattended expected, guest reported off",
+        )
+        for detail in kept:
+            with self.subTest(detail=detail):
+                check = {"name": "cloudimg.upgrade", "passed": True, "detail": detail, "source": "log"}
+                self.assertEqual(core._sanitize_check(check, sanitizer), check)
+        redacted = (
+            ("cloudimg.upgrade", "mode=builder", "mode=<host>"),
+            ("cloudimg.upgrade", "mode=batch on builder", "mode=<user> on <host>"),
+            ("cloudimg.upgrade", "mode=batch expected, guest reported builder", "mode=<user> expected, <user> reported <host>"),
+            ("other.check", "mode=batch", "mode=<user>"),
+        )
+        for name, detail, want in redacted:
+            with self.subTest(name=name, detail=detail):
+                check = {"name": name, "passed": True, "detail": detail, "source": "log"}
+                self.assertEqual(core._sanitize_check(check, sanitizer)["detail"], want)
 
     def test_rows_record_the_effective_upgrade_mode(self) -> None:
         base_switches = {"arch": "amd64", "install_source": "cloudimg"}
