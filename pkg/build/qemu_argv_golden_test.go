@@ -699,7 +699,12 @@ func TestUbuntuQemuPerfSwitchesValidateValues(t *testing.T) {
 func TestUbuntuQemuWrapperScriptsPassPerfSwitchesThrough(t *testing.T) {
 	t.Parallel()
 
-	forbidden := regexp.MustCompile(`(?m)-var[ =]+["']?perf_|\bPKR_VAR_perf_\w+=|env\s+-i\b|env\s+-u\b|\bunset\s+[^\n]*PKR_VAR|\bexport\s+-n\b`)
+	forbidden := regexp.MustCompile(`(?m)-var[ =]+["']?perf_|PKR_VAR_perf_|env\s+-i\b|env\s+-u\b|\bunset\s+[^\n]*PKR_VAR|\bexport\s+-n\b`)
+	// The installer path can check whether this variable is set and report it.
+	allowedReferences := strings.NewReplacer(
+		`${PKR_VAR_perf_cloudimg_upgrade+x}`, "",
+		`'PKR_VAR_perf_cloudimg_upgrade requires --install-source cloudimg.'`, "",
+	)
 	for scriptPath, runsPacker := range map[string]bool{
 		ubuntuQemuScriptPath:      true,
 		ubuntuMacOSQemuScriptPath: true,
@@ -710,7 +715,7 @@ func TestUbuntuQemuWrapperScriptsPassPerfSwitchesThrough(t *testing.T) {
 			t.Parallel()
 
 			got := readRepoFile(t, scriptPath)
-			if match := forbidden.FindString(got); match != "" {
+			if match := forbidden.FindString(allowedReferences.Replace(got)); match != "" {
 				t.Errorf("script %q must leave PKR_VAR_perf_* to Packer, found %q", scriptPath, match)
 			}
 			if runsPacker && !regexp.MustCompile(`(?m)^\s*packer build\b`).MatchString(got) {
