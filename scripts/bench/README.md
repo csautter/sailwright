@@ -226,9 +226,10 @@ host and environment gets its own table, which marks the baseline and the
 fastest median. Fields a session did not record show "–"; install source,
 upgrade mode and APT proxy of a measured row come from its valid runs. A
 failed run that detected no accelerator joins the row of the accelerator it
-requested, with a note. Output is deterministic like `plot`'s;
-`--markdown-only` needs no matplotlib and embeds only the charts that already
-exist. The command never deletes files:
+requested, with a note. Output is deterministic like `plot`'s. Without
+matplotlib the full command stops before writing anything and writes the page
+only after its charts; `--markdown-only` needs no matplotlib and embeds only
+the charts that already exist. The command never deletes files:
 after a platform disappears from the results, remove its old SVGs by hand.
 
 ## Adapters

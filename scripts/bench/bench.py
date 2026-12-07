@@ -136,14 +136,15 @@ def cmd_overview(args: argparse.Namespace, bench_dir: Path) -> int:
 
     results_dir = args.results or overview.DEFAULT_RESULTS_DIR
     out = args.out or overview.DEFAULT_OUT
-    report = overview.load_overview(results_dir)
-    print(f"wrote {overview.write_markdown(report, out, results_dir, existing_charts_only=args.markdown_only)}")
-    if args.markdown_only:
-        return 0
-    if not plot.matplotlib_available():
+    # Full mode checks matplotlib before writing anything and publishes the page after its
+    # charts, so a failed run never leaves a page linking to charts that were not written.
+    if not args.markdown_only and not plot.matplotlib_available():
         raise BenchError(plot.MATPLOTLIB_HINT)
-    for path in overview.write_charts(report, out):
-        print(f"wrote {path}")
+    report = overview.load_overview(results_dir)
+    if not args.markdown_only:
+        for path in overview.write_charts(report, out):
+            print(f"wrote {path}")
+    print(f"wrote {overview.write_markdown(report, out, results_dir, existing_charts_only=args.markdown_only)}")
     return 0
 
 

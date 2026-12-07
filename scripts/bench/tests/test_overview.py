@@ -15,6 +15,7 @@ import json
 import re
 import tempfile
 import unittest
+from unittest import mock
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -318,6 +319,19 @@ class MarkdownTest(unittest.TestCase):
                 self.assertEqual(bench.main(args), 0)
             embeds = re.findall(r"!\[[^]]*\]\(([^)]+)\)", f.out.read_text(encoding="utf-8"))
             self.assertEqual(embeds, ["overview/time-amd64-kvm.svg"])
+
+    def test_missing_matplotlib_leaves_existing_output_untouched(self) -> None:
+        with Fixture() as f:
+            f.out.write_text("custom page\n", encoding="utf-8")
+            args = ["overview", "--results", str(f.results), "--out", str(f.out)]
+            with mock.patch.object(plot, "matplotlib_available", return_value=False), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertNotEqual(bench.main(args), 0)
+                self.assertEqual(f.out.read_text(encoding="utf-8"), "custom page\n")
+                self.assertFalse((f.root / "overview").exists())
+                # The Markdown-only mode stays available without matplotlib.
+                self.assertEqual(bench.main([*args, "--markdown-only"]), 0)
+            self.assertNotEqual(f.out.read_text(encoding="utf-8"), "custom page\n")
 
     def test_links_never_leave_the_page_folder(self) -> None:
         with Fixture() as f:
