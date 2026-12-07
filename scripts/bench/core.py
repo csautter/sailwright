@@ -31,6 +31,7 @@ from typing import Any, TypeVar
 
 from .adapter import (
     APT_PROXY_MODES,
+    CLOUDIMG_UPGRADE_MODES,
     DEFAULT_INSTALL_SOURCE,
     INSTALL_SOURCES,
     Adapter,
@@ -402,7 +403,11 @@ def sanitize_record(record: dict[str, Any], sanitizer: Sanitizer) -> dict[str, A
     variant = dict(record["variant"])
     variant["switches"] = {
         k: v
-        if (k == "apt_proxy" and v in APT_PROXY_MODES) or (k == "install_source" and v in INSTALL_SOURCES)
+        if (
+            (k == "apt_proxy" and v in APT_PROXY_MODES)
+            or (k == "install_source" and v in INSTALL_SOURCES)
+            or (k == "perf_cloudimg_upgrade" and v in CLOUDIMG_UPGRADE_MODES)
+        )
         else sanitizer.sanitize(v)
         for k, v in record["variant"]["switches"].items()
     }

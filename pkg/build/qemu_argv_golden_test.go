@@ -694,12 +694,12 @@ func TestUbuntuQemuPerfSwitchesValidateValues(t *testing.T) {
 	}
 }
 
-// The wrappers pass fixed -var flags; perf_* switches reach Packer only through
-// PKR_VAR_perf_* in the environment, so the wrappers must neither set nor clear them.
+// The wrappers pass fixed -var flags and can reject a switch for the wrong
+// install source. Accepted perf_* switches reach Packer through the environment.
 func TestUbuntuQemuWrapperScriptsPassPerfSwitchesThrough(t *testing.T) {
 	t.Parallel()
 
-	forbidden := regexp.MustCompile(`(?m)-var[ =]+["']?perf_|PKR_VAR_perf_|env\s+-i\b|env\s+-u\b|\bunset\s+[^\n]*PKR_VAR|\bexport\s+-n\b`)
+	forbidden := regexp.MustCompile(`(?m)-var[ =]+["']?perf_|\bPKR_VAR_perf_\w+=|env\s+-i\b|env\s+-u\b|\bunset\s+[^\n]*PKR_VAR|\bexport\s+-n\b`)
 	for scriptPath, runsPacker := range map[string]bool{
 		ubuntuQemuScriptPath:      true,
 		ubuntuMacOSQemuScriptPath: true,

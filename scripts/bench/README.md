@@ -56,6 +56,22 @@ Every `run` creates a session directory:
   runs/<run id>/<run id>.log   raw log, kept after cleanup
 ```
 
+For `packer_qemu_ubuntu` variants with `install_source=cloudimg`, set
+`perf_cloudimg_upgrade` in the matrix's `switches`. All three modes refresh
+package indexes and install the base packages. They differ in the upgrade
+step timed within `apt_base`.
+
+| Mode | Upgrade step |
+|------|--------------|
+| `unattended` (default) | Applies Ubuntu's unattended security updates. |
+| `batch` | Runs one non-interactive `apt-get full-upgrade`, applying the same or newer versions for security fixes and pending non-security updates from `-updates`. |
+| `off` | Skips the upgrade step. Security fixes outside the base package install stay unapplied until the first upgrade after deployment. |
+
+Result rows keep explicit choices in `variant.switches.perf_cloudimg_upgrade`.
+A cloud image row without this switch used `unattended`. Batch and off builds
+also emit a `SW_BENCH_CLOUDIMG_UPGRADE` line in their raw logs.
+See the [cloud image upgrade settings](../../build/packer/linux/ubuntu/README.md#cloud-image-package-upgrades).
+
 A failing run never aborts the matrix: an adapter exception, a non-zero exit
 code or a failed check produces a result line with `validity.valid: false`.
 After the validity checks and disk measurements, the run
@@ -277,8 +293,8 @@ A result line has two kinds of strings:
 - **Free text** passes through `sanitize.Sanitizer` before the line is
   written: check details, subject `os_version` and `edition`, the host CPU
   model, OS and release, tool version strings and switch values. The
-  `apt_proxy` modes `off`, `cold` and `warm` and the `install_source` values
-  `installer` and `cloudimg` are fixed identifiers. Subject
+  `apt_proxy`, `install_source` and `perf_cloudimg_upgrade` enum values are
+  fixed identifiers. Subject
   `os_version` and `edition` are descriptors the adapter sets, so they get
   path, address and `*.local`-style name redaction but no local host or user
   name replacement: with a user `ubuntu`, `Ubuntu 24.04` stays as it is.

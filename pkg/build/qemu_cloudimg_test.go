@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -300,6 +301,60 @@ func TestUbuntuCloudImageTemplateAppliesPerfSwitches(t *testing.T) {
 	}
 }
 
+func TestUbuntuCloudImageUpgradeModes(t *testing.T) {
+	t.Parallel()
+
+	render := func(extra map[string]string) cloudImageRendering {
+		t.Helper()
+		return renderCloudImageTemplate(t, cloudImageTemplateVars("linux", "amd64", "arm64", extra))
+	}
+	implicit := render(nil)
+	explicit := render(map[string]string{"perf_cloudimg_upgrade": "unattended"})
+	// Each console invocation generates a fresh instance ID.
+	implicit.MetaData, explicit.MetaData = "", ""
+	if !reflect.DeepEqual(implicit, explicit) {
+		t.Errorf("implicit and explicit unattended renderings differ:\n%#v\n%#v", implicit, explicit)
+	}
+	base := implicit.AptBase[:5]
+	end := implicit.AptBase[len(implicit.AptBase)-1]
+
+	off := render(map[string]string{"perf_cloudimg_upgrade": "off"})
+	wantOff := slices.Concat(base, []string{"echo 'SW_BENCH_CLOUDIMG_UPGRADE off'", end})
+	if !slices.Equal(off.AptBase, wantOff) {
+		t.Errorf("off apt_base = %q, want %q", off.AptBase, wantOff)
+	}
+
+	const upgrade = "sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get"
+	const options = " full-upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold" +
+		" -o DPkg::Lock::Timeout=600 -o APT::Get::Always-Include-Phased-Updates=true"
+	batch := render(map[string]string{"perf_cloudimg_upgrade": "batch"})
+	if len(batch.AptBase) != len(base)+4 {
+		t.Fatalf("batch apt_base = %q, expected base install, mode marker, timer wait, upgrade and phase end", batch.AptBase)
+	}
+	wait := batch.AptBase[len(base)+1]
+	assertContainsAll(t, "APT timer wait", wait,
+		"systemctl show --property=ActiveState --value apt-daily.service apt-daily-upgrade.service",
+		"^(active|activating|deactivating|reloading)$",
+		"sleep 2",
+	)
+	wantBatch := slices.Concat(base, []string{"echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'", wait, upgrade + options, end})
+	if !slices.Equal(batch.AptBase, wantBatch) {
+		t.Errorf("batch apt_base = %q, want %q", batch.AptBase, wantBatch)
+	} else {
+		t.Log(batch.AptBase[len(base)+2])
+	}
+
+	batchWithOptions := render(map[string]string{
+		"perf_cloudimg_upgrade": "batch",
+		"perf_batch_apt":        "true",
+		"perf_apt_proxy":        ubuntuQemuTestAptProxy,
+	})
+	wantUpgrade := upgrade + " -o Acquire::Languages=none -o 'Acquire::http::Proxy=" + ubuntuQemuTestAptProxy + "'" + options
+	if !slices.Contains(batchWithOptions.AptBase, wantUpgrade) {
+		t.Errorf("batch apt_base lacks upgrade command %q: %q", wantUpgrade, batchWithOptions.AptBase)
+	}
+}
+
 // packer console does not run variable validation blocks and packer validate needs
 // the QEMU plugin, so evaluate each validation condition directly.
 func TestUbuntuCloudImageTemplateRejectsUnsupportedSettings(t *testing.T) {
@@ -319,6 +374,8 @@ func TestUbuntuCloudImageTemplateRejectsUnsupportedSettings(t *testing.T) {
 		{"perf_autoinstall_virtual_kernel", "true", "does not apply to the cloud image install source"},
 		{"perf_keep_installer_kernel", "true", "does not apply to the cloud image install source"},
 		{"perf_skip_optional_software", "true", "does not apply to the cloud image install source"},
+		{"perf_cloudimg_upgrade", "security", "must be 'unattended', 'batch' or 'off'"},
+		{"perf_cloudimg_upgrade", "", "must be 'unattended', 'batch' or 'off'"},
 	} {
 		t.Run(tc.name+"="+tc.invalid, func(t *testing.T) {
 			t.Parallel()
@@ -721,6 +778,7 @@ case "${0##*/}" in
             init) exit 0 ;;
             console) [[ "$TEST_FAIL_TOOL" != console ]] || exit 1; exec "$TEST_PACKER" "$@" ;;
             build)
+                printf 'cloudimg_upgrade=%s\n' "${PKR_VAR_perf_cloudimg_upgrade:-}" >> "$TEST_CALLS"
                 printf '%s\n' "$@" > "$TEST_BUILD_ARGS"
                 [[ "$TEST_FAIL_TOOL" != build ]] || exit 1
                 for arg in "$@"; do
@@ -762,7 +820,7 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 		}
 		cases := []wrapperCase{
 			{name: "amd64", arch: "amd64", ubuntuType: "server"},
-			{name: "arm64 with 20G", arch: "arm64", ubuntuType: "server", diskSize: "20"},
+			{name: "arm64 with 20G and batch upgrade", arch: "arm64", ubuntuType: "server", diskSize: "20", option: "perf_cloudimg_upgrade", optionValue: "batch"},
 			{name: "managed staged publication", arch: "amd64", ubuntuType: "server", managedBuild: true},
 			{name: "managed final path", arch: "amd64", ubuntuType: "server", managedPath: true, wantError: "use sailwright build ubuntu"},
 			{name: "managed final path alias", arch: "amd64", ubuntuType: "server", managedPath: true, managedAlias: true, wantError: "use sailwright build ubuntu"},
@@ -990,6 +1048,9 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 					"qemu-img convert -O qcow2 "+image+" "+workingDisk+"\n",
 					"qemu-img resize "+workingDisk+" "+size+"\n",
 				)
+				if tc.option == "perf_cloudimg_upgrade" {
+					assertContainsAll(t, "Packer build environment", string(callLog), "cloudimg_upgrade="+tc.optionValue+"\n")
+				}
 				assertContainsAll(t, "packer build args", string(data),
 					"iso_url="+image+"\n",
 					"iso_checksum=sha256:"+sha+"\n",
@@ -1007,6 +1068,36 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestUbuntuQemuInstallerWrappersRejectCloudImageUpgrade(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("the Ubuntu wrappers need a Unix shell")
+	}
+
+	for _, script := range []string{ubuntuQemuScriptPath, ubuntuMacOSQemuScriptPath} {
+		t.Run(filepath.Base(script), func(t *testing.T) {
+			root := cloudImageWrapperFixture(t, script)
+			for _, mode := range []string{"batch", "unattended", ""} {
+				calls := filepath.Join(t.TempDir(), "calls")
+				cmd := exec.Command("bash", script)
+				cmd.Dir = root
+				cmd.Env = packerConsoleEnv(t, map[string]string{
+					"PATH":                          filepath.Join(root, "bin") + string(os.PathListSeparator) + os.Getenv("PATH"),
+					"PKR_VAR_perf_cloudimg_upgrade": mode,
+					"TEST_CALLS":                    calls,
+				})
+				if output, err := cmd.CombinedOutput(); err == nil ||
+					!strings.Contains(string(output), "\nPKR_VAR_perf_cloudimg_upgrade requires --install-source cloudimg.\n") {
+					t.Errorf("installer with mode %q: %v\n%s", mode, err, output)
+				}
+				if called, err := os.ReadFile(calls); !os.IsNotExist(err) {
+					t.Errorf("installer with mode %q reached host tools: %v\n%s", mode, err, called)
+				}
+			}
+		})
 	}
 }
 

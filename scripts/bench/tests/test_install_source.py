@@ -9,8 +9,10 @@ from pathlib import Path
 from unittest import mock
 
 from scripts.bench import core
+from scripts.bench.adapter import RunContext
 from scripts.bench.adapters import packer_qemu_ubuntu as pq
-from scripts.bench.core import Matrix, Variant, record_install_source
+from scripts.bench.core import Matrix, Variant, parse_matrix, record_install_source
+from scripts.bench.sanitize import Sanitizer
 from scripts.bench.schema import validate_result
 from scripts.bench.tests.fake_adapters import FakeBuildAdapter
 from scripts.bench.tests.test_core import make_runner, read_lines
@@ -110,6 +112,50 @@ class CloudImageSwitchTest(unittest.TestCase):
     def test_apt_proxy_works_on_the_cloud_path(self) -> None:
         cloud = self.adapter.translate({"arch": "amd64", "install_source": "cloudimg", "apt_proxy": "cold"})
         self.assertEqual(cloud.env[pq.APT_PROXY_ENV], pq.APT_PROXY_URL)
+
+    def test_cloud_upgrade_mode_validation(self) -> None:
+        for source in ({}, {"install_source": "installer"}):
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, "perf_cloudimg_upgrade requires install_source=cloudimg"):
+                    self.adapter.translate({"arch": "amd64", "perf_cloudimg_upgrade": "unattended", **source})
+
+        for mode in ("", "security", True, None):
+            with self.subTest(mode=mode):
+                with self.assertRaisesRegex(ValueError, "perf_cloudimg_upgrade must be one of unattended, batch, off"):
+                    self.adapter.translate({"arch": "amd64", "install_source": "cloudimg", "perf_cloudimg_upgrade": mode})
+
+    def test_cloud_upgrade_modes_pass_through_and_are_recorded(self) -> None:
+        modes = ("unattended", "batch", "off")
+        base_switches = {"arch": "amd64", "install_source": "cloudimg"}
+        matrix = parse_matrix([
+            {"name": "default", "switches": base_switches},
+            *(
+                {"name": mode, "switches": {**base_switches, "perf_cloudimg_upgrade": mode}}
+                for mode in modes
+            ),
+        ])
+        upgrade_env = "PKR_VAR_perf_cloudimg_upgrade"
+
+        def fake_build(adapter: pq.PackerQemuUbuntu, ctx: RunContext) -> int:
+            env = adapter.run_env(ctx, {upgrade_env: "inherited"})
+            self.assertEqual(env.get(upgrade_env), ctx.switches.get("perf_cloudimg_upgrade"))
+            adapter.artifact_path(ctx).write_bytes(b"image")
+            ctx.log_path.write_text(fixture(CLOUD_FIXTURE))
+            return 0
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(pq.PackerQemuUbuntu, "_run_build", fake_build),
+            mock.patch.object(pq.PackerQemuUbuntu, "tool_versions", return_value={}),
+        ):
+            runner = core.Runner(pq.PackerQemuUbuntu, Path(tmp), sanitizer=Sanitizer(usernames=modes))
+            summary = runner.run(matrix, reps=1, seed=1)
+            self.assertEqual((summary.total, summary.invalid), (4, 0))
+            rows = {row["variant"]["name"]: row for row in core.load_results(summary.results_path)}
+        self.assertEqual(rows["default"]["variant"]["switches"], base_switches)
+        for mode in modes:
+            with self.subTest(mode=mode):
+                self.assertEqual(rows[mode]["variant"]["switches"]["perf_cloudimg_upgrade"], mode)
 
     def test_dry_run_shows_the_install_source(self) -> None:
         matrix = Matrix(

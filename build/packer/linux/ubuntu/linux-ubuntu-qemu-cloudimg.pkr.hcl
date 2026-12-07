@@ -339,6 +339,16 @@ variable "perf_batch_apt" {
   description = "Install base and any desktop packages in one apt transaction without recommends or translation downloads."
 }
 
+variable "perf_cloudimg_upgrade" {
+  type        = string
+  default     = "unattended"
+  description = "Post-install upgrade mode. unattended applies security updates, batch also applies other pending updates, and off leaves pending security fixes unapplied."
+  validation {
+    condition     = contains(["unattended", "batch", "off"], var.perf_cloudimg_upgrade)
+    error_message = "The variable perf_cloudimg_upgrade must be 'unattended', 'batch' or 'off'."
+  }
+}
+
 variable "perf_apt_proxy" {
   type        = string
   default     = ""
@@ -556,19 +566,34 @@ locals {
     "printf '%s\n' 'COMPRESS=lz4' | sudo -A tee ${local.initramfs_config} >/dev/null",
   ] : [], ["echo 'SW_BENCH_PHASE cloudinit end'"])
 
-  # Security updates are part of the build: the index refresh and the
-  # unattended-upgrade run fail the build on any error. With perf_apt_proxy the
-  # cloud-init apt proxy drop-in routes unattended-upgrade through the proxy too.
-  apt_base_commands = [
+  # With perf_apt_proxy the cloud-init apt proxy drop-in routes
+  # unattended-upgrade through the proxy too.
+  apt_upgrade_commands = var.perf_cloudimg_upgrade == "unattended" ? [
+    "echo 'Installing security updates...'",
+    "sudo -A unattended-upgrade --verbose",
+    ] : var.perf_cloudimg_upgrade == "batch" ? [
+    "echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'",
+    # The apt-daily oneshot units can be busy in the activating state.
+    trimspace(<<-WAIT
+    while :; do
+      apt_states=$(systemctl show --property=ActiveState --value apt-daily.service apt-daily-upgrade.service) || exit 1
+      printf '%s\n' "$apt_states" | grep -Eq '^(active|activating|deactivating|reloading)$' || break
+      sleep 2
+    done
+    WAIT
+    ),
+    # full-upgrade (dist-upgrade) can install or remove dependencies, so it
+    # can pick up new kernel ABIs that apt-get upgrade would hold back.
+    "sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get${local.apt_options} full-upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600 -o APT::Get::Always-Include-Phased-Updates=true",
+  ] : ["echo 'SW_BENCH_CLOUDIMG_UPGRADE off'"]
+
+  apt_base_commands = concat([
     "echo 'SW_BENCH_PHASE apt_base start'",
     "echo 'Updating package lists...'",
     "sudo -A apt-get${local.apt_options} update -q --error-on=any",
     "echo 'Installing base packages...'",
     "sudo -A apt-get${local.apt_options} install -y${var.perf_batch_apt ? " --no-install-recommends" : ""} ${join(" ", local.base_packages)}",
-    "echo 'Installing security updates...'",
-    "sudo -A unattended-upgrade --verbose",
-    "echo 'SW_BENCH_PHASE apt_base end'",
-  ]
+  ], local.apt_upgrade_commands, ["echo 'SW_BENCH_PHASE apt_base end'"])
 
   finalize_environment = [
     "SUDO_ASKPASS=/tmp/askpass.sh",

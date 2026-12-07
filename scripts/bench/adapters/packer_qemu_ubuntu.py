@@ -23,6 +23,8 @@ Switch                 Effect
 ``install_source``     ``installer`` (default) or ``cloudimg``: wrapper
                        ``--install-source cloudimg``, server only; the
                        installer-only ``perf_*`` switches are rejected
+``perf_cloudimg_upgrade``  Cloud image only: ``unattended`` (default),
+                          ``batch`` or ``off``
 ``perf_<name>``        ``PKR_VAR_perf_<name>``; booleans become ``true`` /
                        ``false``. Only the template's ``perf_*`` variables are
                        accepted. The adapter sets ``perf_validate`` and
@@ -105,6 +107,7 @@ from typing import Any
 
 from ..adapter import (
     APT_PROXY_MODES,
+    CLOUDIMG_UPGRADE_MODES,
     DEFAULT_INSTALL_SOURCE,
     INSTALL_SOURCES,
     Adapter,
@@ -183,8 +186,8 @@ INSTALLER_ONLY_SWITCHES = frozenset(
     }
 )
 
-# The template's perf_* variables and their value kinds. A test keeps this in
-# step with the template. The adapter manages validation and the proxy URL.
+# The templates' perf_* variables and their value kinds. A test keeps this in
+# step with both templates. The adapter manages validation and the proxy URL.
 PERF_SWITCHES: dict[str, type] = {
     "perf_amd64_disk_interface": str,
     "perf_disk_cache": str,
@@ -210,6 +213,7 @@ PERF_SWITCHES: dict[str, type] = {
     "perf_mask_apt_timers": bool,
     "perf_unsafe_dpkg_io": bool,
     "perf_batch_apt": bool,
+    "perf_cloudimg_upgrade": str,
     "perf_initramfs_lz4": bool,
     "perf_validate_strict": bool,
 }
@@ -579,6 +583,12 @@ class PackerQemuUbuntu(Adapter):
             if unsupported:
                 raise ValueError(f"switches {', '.join(unsupported)} do not apply to install_source=cloudimg")
             args += ["--install-source", "cloudimg"]
+        if "perf_cloudimg_upgrade" in switches:
+            if install_source != "cloudimg":
+                raise ValueError("switch perf_cloudimg_upgrade requires install_source=cloudimg")
+            mode = switches["perf_cloudimg_upgrade"]
+            if mode not in CLOUDIMG_UPGRADE_MODES:
+                raise ValueError(f"switch perf_cloudimg_upgrade must be one of {', '.join(CLOUDIMG_UPGRADE_MODES)}, got {mode!r}")
         env: dict[str, str] = {}
         if accelerator == "tcg":
             env[FORCE_TCG_ENV] = "1"

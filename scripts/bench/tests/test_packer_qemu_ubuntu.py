@@ -363,14 +363,20 @@ class TranslateTest(unittest.TestCase):
             with self.subTest(switches=switches), self.assertRaises(ValueError):
                 self.adapter.translate(switches)
 
-    def test_perf_switches_match_the_template(self) -> None:
-        template = (REPO_ROOT / pq.TEMPLATE).read_text(encoding="utf-8")
-        variables = dict(re.findall(r'variable "(perf_\w+)" \{\s*type\s*=\s*(\w+)', template))
-        self.assertEqual(set(variables) - {"perf_validate", "perf_apt_proxy"}, set(pq.PERF_SWITCHES))
+    def test_perf_switches_match_the_templates(self) -> None:
         kinds = {"string": str, "number": int, "bool": bool}
-        for name, kind in pq.PERF_SWITCHES.items():
-            with self.subTest(name=name):
-                self.assertIs(kinds[variables[name]], kind)
+        for path in (pq.TEMPLATE, pq.CLOUD_TEMPLATE):
+            with self.subTest(template=path):
+                template = (REPO_ROOT / path).read_text(encoding="utf-8")
+                variables = {
+                    name: kinds[kind]
+                    for name, kind in re.findall(r'variable "(perf_\w+)" \{\s*type\s*=\s*(\w+)', template)
+                    if name not in ("perf_validate", "perf_apt_proxy")
+                }
+                expected = dict(pq.PERF_SWITCHES)
+                if path == pq.TEMPLATE:
+                    del expected["perf_cloudimg_upgrade"]
+                self.assertEqual(variables, expected)
 
     def test_run_environment_and_command(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

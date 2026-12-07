@@ -361,8 +361,8 @@ with its source recorded.
   size). The build attaches a per-build `cidata` seed, which is never part of
   the artifact.
 - The guest accepts only exit `0` from `cloud-init status --wait`, installs
-  the same package list as the installer path, runs `unattended-upgrade` for
-  security updates and then seals the image with
+  the same package list as the installer path, applies the selected upgrade
+  mode and then seals the image with
   [finalize.sh](cloud-init/qemu-cloudimg/finalize.sh): cloud-init cleaned and
   disabled, machine IDs, host keys and build-only authentication removed, and
   an `ssh.service` prerequisite that runs `ssh-keygen -A`. SSH starts only
@@ -385,6 +385,25 @@ With `perf_validate=true` the cloud build adds the checks `cloud_init`,
 `cloud_init_disabled`, `rootfs`, `ssh_host_key_unit`, `ssh_host_keys` and
 `ssh_password_auth`. Benchmark logs report boot to SSH as the `cloud_boot`
 phase; there is no `boot`, `install` or `export` phase.
+
+#### Cloud image package upgrades
+
+Set `PKR_VAR_perf_cloudimg_upgrade` on a cloud image build to select the
+upgrade step in `apt_base`. Every mode refreshes the package indexes and
+installs the base packages first.
+
+| Mode | Package updates |
+|------|-----------------|
+| `unattended` (default) | Runs `unattended-upgrade --verbose` with Ubuntu's security update policy. |
+| `batch` | Runs one non-interactive `apt-get full-upgrade`. It applies security fixes at the same or newer package versions and includes pending non-security updates from the configured pockets, including phased updates. |
+| `off` | Skips the upgrade step. Security fixes outside the base package install stay unapplied until the first upgrade after deployment. |
+
+`full-upgrade` is equivalent to `dist-upgrade`. It can install or remove
+dependencies to complete an update, such as installing a new kernel ABI
+that a plain `apt-get upgrade` would hold back. Batch mode waits for active
+APT timer jobs and gives a late job up to 600 seconds to release the dpkg
+lock. It suspends `needrestart` for the upgrade transaction and passes
+through the `perf_batch_apt` and `perf_apt_proxy` APT options.
 
 #### Updating the cloud image pin
 

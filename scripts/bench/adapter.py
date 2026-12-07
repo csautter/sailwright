@@ -39,6 +39,7 @@ APT_PROXY_MODES = ("off", "cold", "warm")
 # Install sources of the build; rows without the field were built from the installer.
 INSTALL_SOURCES = ("installer", "cloudimg")
 DEFAULT_INSTALL_SOURCE = INSTALL_SOURCES[0]
+CLOUDIMG_UPGRADE_MODES = ("unattended", "batch", "off")
 
 
 class AdapterError(Exception):

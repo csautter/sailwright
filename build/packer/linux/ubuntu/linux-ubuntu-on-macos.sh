@@ -396,6 +396,9 @@ if [[ "$install_source" == "cloudimg" ]]; then
 	# shellcheck source=build/packer/linux/ubuntu/cloud-image-build.sh
 	source "$script_dir/cloud-image-build.sh" || exit 1
 	check_cloud_build_options "$artifact_output_path" || exit 1
+elif [[ -n "${PKR_VAR_perf_cloudimg_upgrade+x}" ]]; then
+	echo 'PKR_VAR_perf_cloudimg_upgrade requires --install-source cloudimg.' >&2
+	exit 1
 fi
 cloud_disk_size_gib="${PKR_VAR_cloud_disk_size_gib:-64}"
 
