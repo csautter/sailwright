@@ -32,6 +32,11 @@ came from network-dependent guest checks unrelated to the switches. The
 validity gate excluded both builds from the results, and the overnight
 window left no time for a retry.
 
+No QEMU command ran for the skipped baseline row, so its accelerator is
+`unknown`. The generated summary therefore lists it in its own
+`arm64-unknown` group, with the checks that a build which never started
+fails. That group's waterfall plot is empty.
+
 ## Build time
 
 C1 took 9889 s versus 7797 s for the checkpoint 1 arm64/TCG baseline, an
@@ -57,9 +62,10 @@ upgraded about 100 packages in small steps and triggered roughly 40
 restarts of the unattended-upgrades service.
 
 C1 was about 5% faster in the amd64/KVM re-measurement. In this
-arm64/TCG configuration, C1 increased build time by about 27%. The
-security-update step offers the largest opportunity to reduce that time,
-for example with a newer cloud image serial or a different update strategy.
+arm64/TCG configuration, C1 increased build time by about 27%. This is a
+single run compared with a run from an earlier session. Most of the added
+time is in the security-update step; a newer cloud image serial or a
+different update strategy are possible levers to examine.
 [amd64/KVM re-measurement](../20261206T204407Z-cp2-amd64-kvm-rerun/notes.md)
 
 ## Disk usage
