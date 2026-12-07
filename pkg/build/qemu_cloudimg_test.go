@@ -373,6 +373,94 @@ func TestUbuntuCloudImageUpgradeModes(t *testing.T) {
 	}
 }
 
+// With masked apt timers, an apt upgrade leaves the timers failed. The default
+// batch mode upgrades apt, so finalization must clear exactly that state.
+func TestUbuntuCloudImageMaskedAptTimersRecoverAfterDefaultUpgrade(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("finalize.sh needs a Unix shell")
+	}
+
+	r := renderCloudImageTemplate(t, cloudImageTemplateVars("linux", "amd64", "amd64", map[string]string{
+		"perf_mask_apt_timers": "true",
+	}))
+	const units = "apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service"
+	assertContainsAll(t, "cloudinit", strings.Join(r.Cloudinit, "\n"), "sudo -A systemctl mask --runtime "+units)
+	assertContainsAll(t, "apt_base", strings.Join(r.AptBase, "\n"), "echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'", " full-upgrade -y ")
+	for _, want := range []string{"SW_MASK_APT_TIMERS=true", "SW_APT_UNITS=" + units} {
+		if !slices.Contains(r.Environment, want) {
+			t.Fatalf("finalize environment %v lacks %s", r.Environment, want)
+		}
+	}
+
+	// Run finalize.sh with every privileged command recorded instead of run.
+	const shim = `#!/bin/sh
+printf '%s %s\n' "${0##*/}" "$*" >> "$TEST_CALLS"
+case "${0##*/}" in
+    sudo) cat >/dev/null ;;
+    systemctl)
+        [ "$1 $2" = "is-failed --quiet" ] || exit 99
+        case " $TEST_FAILED_UNITS " in *" $3 "*) exit 0 ;; esac
+        exit 1 ;;
+esac
+`
+	for _, tc := range []struct {
+		name string
+		mask string
+		want []string
+	}{
+		{name: "masked", mask: "true", want: []string{
+			"sudo -A systemctl unmask --runtime " + units,
+			"sudo -A systemctl reset-failed apt-daily.timer",
+			"sudo -A systemctl reset-failed apt-daily-upgrade.timer",
+		}},
+		{name: "unmasked", mask: "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			finalize := strings.ReplaceAll(readRepoFile(t, ubuntuCloudImageSeedDir+"/finalize.sh"), "/tmp/", dir+"/tmp/")
+			writeQemuTestFile(t, dir, "finalize.sh", finalize, 0o600)
+			writeQemuTestFile(t, dir, "tmp/sailwright-check-root-size.sh", "exit 0\n", 0o600)
+			for _, command := range []string{"sudo", "systemctl"} {
+				writeQemuTestFile(t, dir, "bin/"+command, shim, 0o700)
+			}
+			calls := filepath.Join(dir, "calls")
+			cmd := exec.Command("sh", filepath.Join(dir, "finalize.sh"))
+			for _, entry := range r.Environment {
+				if !strings.HasPrefix(entry, "SW_MASK_APT_TIMERS=") {
+					cmd.Env = append(cmd.Env, entry)
+				}
+			}
+			cmd.Env = append(cmd.Env,
+				"SW_MASK_APT_TIMERS="+tc.mask,
+				"PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"TEST_CALLS="+calls,
+				// An unrelated failed unit must stay failed for guest validation.
+				"TEST_FAILED_UNITS=apt-daily-upgrade.timer fwupd-refresh.service apt-daily.timer",
+			)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("finalize.sh: %v\n%s", err, output)
+			}
+			var got []string
+			raw, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, call := range strings.Split(string(raw), "\n") {
+				if strings.Contains(call, "unmask") || strings.Contains(call, "failed") || strings.Contains(call, "apt-daily") {
+					if !strings.HasPrefix(call, "systemctl is-failed --quiet ") {
+						got = append(got, call)
+					}
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("apt unit calls = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // packer console does not run variable validation blocks and packer validate needs
 // the QEMU plugin, so evaluate each validation condition directly.
 func TestUbuntuCloudImageTemplateRejectsUnsupportedSettings(t *testing.T) {

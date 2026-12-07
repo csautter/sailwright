@@ -18,6 +18,17 @@ if [ "${SW_MASK_APT_TIMERS:-}" = true ]; then
 	# SW_APT_UNITS is a space-separated unit list.
 	# shellcheck disable=SC2086
 	sudo -A systemctl unmask --runtime $SW_APT_UNITS
+	# An apt package upgrade (batch or unattended mode) restarts the apt-daily
+	# timers from its postinst. Masked, they end up failed, and guest
+	# validation sees a degraded system. Clear the failed state of only these
+	# units. Leave the timers stopped, as in a build without an apt upgrade:
+	# starting a persistent timer now could run apt-daily before sealing.
+	# They start again on the next boot.
+	for unit in $SW_APT_UNITS; do
+		if systemctl is-failed --quiet "$unit"; then
+			sudo -A systemctl reset-failed "$unit"
+		fi
+	done
 fi
 if [ "${SW_UNSAFE_DPKG_IO:-}" = true ]; then
 	sudo -A rm -f "$SW_DPKG_IO_CONFIG"

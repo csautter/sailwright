@@ -267,7 +267,11 @@ and configuration overrides used by the build, restores the Ubuntu default
 `fstrim -av`. With `perf_fstrim=true`, the final provisioner runs that trim
 after any guest validation. If it exceeds 10 minutes, Packer logs
 `Cancelling provisioner after a timeout...` and fails the build.
-Apt timers resume on the next boot. Initramfs
+Apt timers resume on the next boot. If a cloud image upgrade updates the
+`apt` package while B5 is enabled, its attempt to restart the masked timers
+leaves them failed; the cloud image finalization clears the failed state of
+the masked apt units only, so other failed units still fail guest validation.
+Initramfs
 archives generated during provisioning keep their compression, and future
 updates use the guest's usual compression configuration.
 

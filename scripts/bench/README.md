@@ -74,7 +74,9 @@ security patch level as unattended.
 
 Batch waits for any running `apt-daily` or `apt-daily-upgrade` job. Use
 `perf_mask_apt_timers=true` across comparable runs for more reproducible
-`apt_base` timings.
+`apt_base` timings. This works with every upgrade mode: when an upgraded `apt`
+package tries to restart the masked timers, finalization clears their failed
+state after removing the masks.
 
 Result rows keep explicit choices in `variant.switches.perf_cloudimg_upgrade`.
 The adapter always passes the effective mode to the build, `batch` when the
