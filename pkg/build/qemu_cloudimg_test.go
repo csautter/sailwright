@@ -340,8 +340,6 @@ func TestUbuntuCloudImageUpgradeModes(t *testing.T) {
 	wantBatch := slices.Concat(base, []string{"echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'", wait, upgrade + options, end})
 	if !slices.Equal(batch.AptBase, wantBatch) {
 		t.Errorf("batch apt_base = %q, want %q", batch.AptBase, wantBatch)
-	} else {
-		t.Log(batch.AptBase[len(base)+2])
 	}
 
 	batchWithOptions := render(map[string]string{
