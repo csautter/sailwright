@@ -148,6 +148,19 @@ def is_default_baseline(name: str) -> bool:
     return name == "baseline" or name.startswith("baseline-")
 
 
+def group_of(record: dict[str, Any]) -> Group:
+    """The group of a result line: host label, environment, subject and accelerator."""
+    s = record["subject"]
+    return Group(
+        host=record["host"]["label"],
+        environment=record["environment"],
+        os=s["os"],
+        arch=s["arch"],
+        edition=s.get("edition") or "",
+        accelerator=record["accelerator"],
+    )
+
+
 def _merge_order(order: list[str], seen: Sequence[str]) -> None:
     """Add phases in the order a run reports them, each after its predecessor in that run."""
     previous = None
@@ -165,15 +178,7 @@ def build_report(records: Iterable[dict[str, Any]], baseline: str | None = None)
     for r in records:
         total_runs += 1
         single = single and bool(r.get("single_sample"))
-        s = r["subject"]
-        group = Group(
-            host=r["host"]["label"],
-            environment=r["environment"],
-            os=s["os"],
-            arch=s["arch"],
-            edition=s.get("edition") or "",
-            accelerator=r["accelerator"],
-        )
+        group = group_of(r)
         name = r["variant"]["name"]
         cell = cells.setdefault((group, name), Cell(group, name))
         cell.runs += 1
