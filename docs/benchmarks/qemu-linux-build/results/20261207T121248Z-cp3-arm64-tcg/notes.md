@@ -79,20 +79,22 @@ set `perf_fstrim`, so this session does not isolate the effect of each
 switch. The
 [amd64/KVM cloud image session](../20261207T093349Z-cp3-amd64-kvm-cloudimg/notes.md)
 has a batch-only variant (`c1-a-batch`) for the effect of the upgrade mode
-alone. The build logs suggest that `needrestart` service restarts during the
-unattended upgrade account for part of the gap; this was not measured.
+alone. In `batch` mode the template runs `full-upgrade` with `needrestart`
+suspended; the `unattended` mode does not.
 
 `c1-a2-batch-apt` was the fastest of the four variants run here (n = 1):
 2709 s (-65.3% vs. checkpoint 1, -66.7% vs. this session's baseline). Its
-allocated size, 2.743 GiB, is about the same as that of the other two cloud
-image runs (2.787 and 2.790 GiB; within n = 1 noise). Although it does not set
+allocated size, 2.743 GiB, is about the same as `c1-a2-d1` (2.787 GiB) and
+the previous night session's C1 run (2.790 GiB); a difference of 1.7% at most
+cannot be interpreted at n = 1. Although it does not set
 `perf_fstrim`, its finalize step still trims, because the template's restore
 step for `perf_unsafe_dpkg_io` runs `fstrim`. `perf_batch_apt` installs
 without recommends and `batch` applies all pending updates, so its image
 contents differ from those of the `unattended` variants.
 
 `c1-a2-d1` with `unattended` took 11436 s, slower than the installer and
-1547 s (15.6%) slower than the previous C1 run, almost all in `apt_base`
+1547 s (15.6%) slower than the previous C1 run (different session, default
+switches), almost all in `apt_base`
 (11110 s vs. 9542 s). No benefit from A2 and D1 is visible; whether the
 +15.6% is run-to-run variation or a real effect cannot be told apart at
 n = 1. `c1-a2-d1` (A2+D1) has about the same allocated size as the previous C1
@@ -116,8 +118,10 @@ changed between the checkpoints in guest checks, image preparation and new
 opt-in switches that are off in the baseline. Differences of that order
 between single runs are not significant. The 5438 s gap between
 `c1-a2-batch-apt` and this session's baseline is far larger than this drift.
-This session does not show which of the switches in that variant (upgrade
-mode `batch`, `perf_unsafe_dpkg_io`, `perf_batch_apt`) caused the gain.
+Relative to `c1-a2-d1` on the same cloud image, the variant differs in
+upgrade mode `batch`, `perf_unsafe_dpkg_io` and `perf_batch_apt` and does not
+set `perf_fstrim`; this session does not show which of these caused the
+2405 s vs. 11110 s `apt_base` gap.
 
 All four runs passed validation: 10 of 10 guest checks for the installer and
 16 of 16 for the cloud image. The network-dependent checks that failed in the
