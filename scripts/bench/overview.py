@@ -41,7 +41,6 @@ UPGRADE_DETAIL_RE = re.compile(r"mode=([a-z]+)")
 UNDETECTED_ACCELERATOR = "unknown"
 ACCELERATOR_LABELS = {"kvm": "KVM", "tcg": "TCG", "hvf": "HVF", "whpx": "WHPX"}
 DASH = "–"
-CHART_PREFIXES = ("time-", "artifact-size-")
 
 
 # ----------------------------------------------------------------- model
@@ -202,6 +201,9 @@ def build_overview(sessions: Sequence[tuple[Session, Sequence[dict[str, Any]]]])
             cell_records = by_cell[group, variant]
             invalid += len(cell.invalid)
             platform, notes = _platform(group, cell_records)
+            # Metadata of a measured row describes its valid runs, like its statistics; an
+            # invalid-only row keeps what its attempts recorded or requested.
+            meta = [r for r in cell_records if r["validity"]["valid"]] or cell_records
             if cell.headline_metric == {"wall_time"}:
                 notes.append("wall time")
             elif len(cell.headline_metric) > 1:
@@ -212,9 +214,9 @@ def build_overview(sessions: Sequence[tuple[Session, Sequence[dict[str, Any]]]])
                     platform=platform,
                     subject=Subject(group.host, group.environment, group.os, group.edition),
                     cell=cell,
-                    install_source=_joined(cell_records, install_source_of),
-                    upgrade=_joined(cell_records, upgrade_mode_of),
-                    apt_proxy=_joined(cell_records, apt_proxy_of),
+                    install_source=_joined(meta, install_source_of),
+                    upgrade=_joined(meta, upgrade_mode_of),
+                    apt_proxy=_joined(meta, apt_proxy_of),
                     baseline=report.baselines.get(group) == variant,
                     notes=notes,
                 )
@@ -262,8 +264,11 @@ def _marks(row: Row) -> str:
     return "; ".join([*marks, *row.notes])
 
 
-def render_overview(overview: Overview, out: Path, results_dir: Path) -> str:
-    """The Markdown page; links are relative to ``out``'s folder."""
+def render_overview(overview: Overview, out: Path, results_dir: Path, *, existing_charts_only: bool = False) -> str:
+    """The Markdown page; links are relative to ``out``'s folder.
+
+    With ``existing_charts_only`` (``--markdown-only``), a chart is embedded only when its file exists.
+    """
     base = out.parent
     results_rel = _rel(results_dir, base)
     source = f"[`{results_rel}`]({results_rel}/)" if results_rel else f"`{Path(results_dir).name}`"
@@ -307,10 +312,9 @@ def render_overview(overview: Overview, out: Path, results_dir: Path) -> str:
     for platform in overview.platforms():
         lines += [f"## {platform.label}", ""]
         time_svg, size_svg = chart_paths(out, platform)
-        lines.append(f"![Median time per variant, {platform.label}]({_rel(time_svg, base)})")
-        lines.append("")
-        lines.append(f"![Median allocated artifact size per variant, {platform.label}]({_rel(size_svg, base)})")
-        lines.append("")
+        for svg, alt in ((time_svg, "Median time per variant"), (size_svg, "Median allocated artifact size per variant")):
+            if not existing_charts_only or svg.is_file():
+                lines += [f"![{alt}, {platform.label}]({_rel(svg, base)})", ""]
         for subject in overview.subjects(platform):
             lines += [f"### {' · '.join(subject.fields())}", ""]
             lines.append(
@@ -329,10 +333,11 @@ def render_overview(overview: Overview, out: Path, results_dir: Path) -> str:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def write_markdown(overview: Overview, out: Path, results_dir: Path) -> Path:
+def write_markdown(overview: Overview, out: Path, results_dir: Path, *, existing_charts_only: bool = False) -> Path:
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render_overview(overview, out, results_dir), encoding="utf-8")
+    text = render_overview(overview, out, results_dir, existing_charts_only=existing_charts_only)
+    out.write_text(text, encoding="utf-8")
     return out
 
 
@@ -380,7 +385,7 @@ def _bar_chart(plt, rows: Sequence[Row], labels: Sequence[str], values: Sequence
 
 
 def write_charts(overview: Overview, out: Path) -> list[Path]:
-    """Two SVGs per platform; removes charts of platforms that are gone. Raises ImportError without matplotlib."""
+    """Two SVGs per platform; never deletes a file. Raises ImportError without matplotlib."""
     plt = plot._pyplot()
     out = Path(out)
     svg_dir = out.parent / out.stem
@@ -413,8 +418,4 @@ def write_charts(overview: Overview, out: Path) -> list[Path]:
                 f"median allocated size (GiB; {DASH}: not recorded)",
             )
         )
-    keep = {p.name for p in written}
-    for stale in sorted(svg_dir.glob("*.svg")):
-        if stale.name.startswith(CHART_PREFIXES) and stale.name not in keep:
-            stale.unlink()
     return written

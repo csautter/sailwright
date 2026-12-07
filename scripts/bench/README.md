@@ -223,8 +223,11 @@ only, the same headline time and baseline. Each row is one variant of one
 session, so same-named variants of different sessions stay apart. Platforms
 (architecture and accelerator) are separate sections; each OS, edition,
 host and environment gets its own table, which marks the baseline and the
-fastest median. Fields a session did not record show "–". Output is
-deterministic like `plot`'s; `--markdown-only` needs no matplotlib.
+fastest median. Fields a session did not record show "–"; install source,
+upgrade mode and APT proxy of a measured row come from its valid runs. Output
+is deterministic like `plot`'s; `--markdown-only` needs no matplotlib and
+embeds only the charts that already exist. The command never deletes files:
+after a platform disappears from the results, remove its old SVGs by hand.
 
 ## Adapters
 

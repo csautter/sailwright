@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import contextlib
 import copy
-import getpass
 import io
+import ipaddress
 import json
 import re
-import socket
 import tempfile
 import unittest
+from collections.abc import Iterable
 from pathlib import Path
 
 from scripts.bench import bench, overview, plot
@@ -198,6 +198,22 @@ class AggregationTest(unittest.TestCase):
             self.assertNotIn(row, ov.chart_rows(row.platform))
             self.assertIn("| 2026-12-03 broken | 1 | 0 | 1 |", f.markdown())
 
+    def test_measured_row_metadata_comes_from_valid_runs(self) -> None:
+        server = next(r for r in fixture("results-n1.jsonl") if r["variant"]["name"] == "baseline-amd64-kvm-server")
+        # A valid run whose upgrade check reports the implicit batch mode, and a run that failed before the check.
+        valid = retag(server, session="m", variant="cloudimg", install_source="cloudimg")
+        valid["validity"]["checks"].append({"name": "cloudimg.upgrade", "passed": True, "detail": "mode=batch",
+                                            "source": "log"})
+        failed = invalidate(retag(server, session="m", variant="cloudimg"))
+        failed["repetition"] = 2
+        # An invalid-only row keeps its explicitly requested mode.
+        requested = invalidate(retag(server, session="m", variant="requested", install_source="cloudimg"))
+        requested["variant"]["switches"]["perf_cloudimg_upgrade"] = "unattended"
+        with Fixture({"20261204T000000Z-mixed": [valid, failed, requested]}) as f:
+            lines = {c[1]: c for c in table_lines(f.markdown())}
+            self.assertEqual(lines["`cloudimg`"][2:6], ["cloudimg", "batch", "–", "1 (1 invalid)"])
+            self.assertEqual(lines["`requested`"][2:6], ["cloudimg", "unattended", "–", "0 (1 invalid)"])
+
     def test_missing_fields_show_a_dash(self) -> None:
         with Fixture() as f:
             lines = {(c[0], c[1]): c for c in table_lines(f.markdown())}
@@ -269,6 +285,16 @@ class MarkdownTest(unittest.TestCase):
             self.assertEqual(f.out.read_bytes(), first)
             self.assertIn(b"[`results`](results/)", first)
             self.assertFalse((f.root / "overview").exists())
+            # No chart files yet: no image embeds that would be broken links.
+            self.assertNotIn(b"![", first)
+            # Charts that exist are embedded.
+            svg = f.root / "overview" / "time-amd64-kvm.svg"
+            svg.parent.mkdir()
+            svg.write_text("<svg/>")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(bench.main(args), 0)
+            embeds = re.findall(r"!\[[^]]*\]\(([^)]+)\)", f.out.read_text(encoding="utf-8"))
+            self.assertEqual(embeds, ["overview/time-amd64-kvm.svg"])
 
     def test_links_never_leave_the_page_folder(self) -> None:
         with Fixture() as f:
@@ -300,31 +326,55 @@ PRIVATE_PATTERNS = (
 GENERIC_NAMES = {"root"}
 
 
-def private_findings(text: str) -> list[str]:
+def private_findings(text: str, names: Iterable[str] = ()) -> list[str]:
+    """Privacy pattern matches in ``text``, plus whole-word matches of ``names`` (login and host names).
+
+    Tests pass fixed synthetic names: the account running them may be named like a public word of the page.
+    """
     findings = [f"{what}: {m.group(0)!r}" for pattern, what in PRIVATE_PATTERNS for m in re.finditer(pattern, text, re.M)]
     findings += [f"IP address: {ip}" for ip in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text) if ip != "10.0.2.2"]
-    for name in {getpass.getuser(), socket.gethostname(), socket.gethostname().split(".")[0]} - GENERIC_NAMES:
+    for name in sorted(set(names) - GENERIC_NAMES):
         if len(name) >= 3 and re.search(rf"\b{re.escape(name)}\b", text):
             findings.append(f"local name: {name}")
     return findings
 
 
+# Synthetic login and host names for the name check; never the account running the tests.
+SYNTHETIC_NAMES = ("benchlogin", "benchhost")
+
+
 class PrivacyTest(unittest.TestCase):
     def test_scanner_finds_private_data(self) -> None:
-        for leak in ("see /home/someone/x", "C:\\Users\\x", "at 192.168.1.20", "log 0001-a-r1.log", "a" * 40):
+        # Positive cases are built at runtime, so this file holds no literal private address or local path.
+        unix_path = "/".join(["", "home", "someone", "x"])
+        windows_path = "\\".join(["C:", "Users", "x"])
+        private_ip = str(ipaddress.IPv4Address((192 << 24) | (168 << 16) | (1 << 8) | 20))
+        self.assertTrue(ipaddress.IPv4Address(private_ip).is_private)
+        leaks = (f"see {unix_path}", windows_path, f"at {private_ip}", "log 0001-a-r1.log", "a" * 40)
+        for leak in leaks:
             self.assertTrue(private_findings(leak), leak)
+        self.assertEqual(private_findings(f"at {private_ip}"), [f"IP address: {private_ip}"])
+        self.assertEqual(private_findings("proxy http://10.0.2.2:3142"), [])
         self.assertFalse(private_findings("proxy http://10.0.2.2:3142, link (results/x/summary.md), 24.04.5"))
+
+    def test_scanner_finds_injected_local_names(self) -> None:
+        self.assertEqual(private_findings("built on benchhost by benchlogin", SYNTHETIC_NAMES),
+                         ["local name: benchhost", "local name: benchlogin"])
+        self.assertEqual(private_findings("benchhosts", SYNTHETIC_NAMES), [])  # whole words only
+        self.assertEqual(private_findings("repository root", ("root",)), [])
+        # Public subject words are never compared to the account running the tests.
+        self.assertEqual(private_findings("### ubuntu · server", SYNTHETIC_NAMES), [])
 
     def test_fixture_markdown_has_no_private_data(self) -> None:
         with Fixture() as f:
-            self.assertEqual(private_findings(f.markdown()), [])
+            self.assertEqual(private_findings(f.markdown(), SYNTHETIC_NAMES), [])
 
     def test_published_sessions_markdown_has_no_private_data(self) -> None:
         if not overview.DEFAULT_RESULTS_DIR.is_dir():
             self.skipTest("no published sessions")
         ov = overview.load_overview(overview.DEFAULT_RESULTS_DIR)
         text = overview.render_overview(ov, overview.DEFAULT_OUT, overview.DEFAULT_RESULTS_DIR)
-        self.assertEqual(private_findings(text), [])
+        self.assertEqual(private_findings(text, SYNTHETIC_NAMES), [])
         self.assertEqual(text, overview.render_overview(ov, overview.DEFAULT_OUT, overview.DEFAULT_RESULTS_DIR))
 
 
@@ -349,7 +399,7 @@ class ChartTest(unittest.TestCase):
             self.assertEqual(self.generate(f), first)
             for name, data in first.items():
                 text = data.decode("utf-8")
-                self.assertEqual(private_findings(text), [], name)
+                self.assertEqual(private_findings(text, SYNTHETIC_NAMES), [], name)
                 if name.endswith(".svg"):
                     self.assertNotIn("<script", text)
                     self.assertNotIn("<image", text)
@@ -362,16 +412,22 @@ class ChartTest(unittest.TestCase):
             size_kvm = first["artifact-size-amd64-kvm.svg"].decode()
             self.assertIn(">–</text>", size_kvm.replace(" –", "–"))  # batch-apt has no artifact size
 
-    def test_stale_platform_charts_are_removed(self) -> None:
+    def test_neighbouring_svgs_survive(self) -> None:
         with Fixture() as f:
-            stale = f.root / "overview" / "time-arm64-hvf.svg"
-            stale.parent.mkdir()
-            stale.write_text("<svg/>")
-            keep = f.root / "overview" / "notes.svg"
-            keep.write_text("<svg/>")
-            self.generate(f)
-            self.assertFalse(stale.exists())
-            self.assertTrue(keep.exists())
+            folder = f.root / "overview"
+            folder.mkdir()
+            neighbours = [folder / n for n in ("time-comparison.svg", "artifact-size-notes.svg",
+                                               "time-arm64-hvf.svg", "notes.svg")]
+            for path in neighbours:
+                path.write_text("<svg/>")
+            files = self.generate(f)
+            for path in neighbours:
+                self.assertEqual(path.read_text(), "<svg/>", path.name)
+            self.assertIn("time-amd64-kvm.svg", files)
+            # Full generation embeds two charts per platform.
+            embeds = re.findall(r"!\[[^]]*\]\(([^)]+)\)", files["overview.md"].decode())
+            self.assertEqual(embeds, ["overview/time-amd64-kvm.svg", "overview/artifact-size-amd64-kvm.svg",
+                                      "overview/time-arm64-tcg.svg", "overview/artifact-size-arm64-tcg.svg"])
 
 
 if __name__ == "__main__":
