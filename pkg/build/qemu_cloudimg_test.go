@@ -232,6 +232,11 @@ func TestUbuntuCloudImageTemplateRendersBothArchitectures(t *testing.T) {
 			if fmt.Sprint(got) != fmt.Sprint(installerPackages) {
 				t.Errorf("packages %v, want the installer list %v", got, installerPackages)
 			}
+			for _, pkg := range r.Packages {
+				if strings.HasPrefix(pkg, "linux-cloud-tools") || pkg == "hyperv-daemons" {
+					t.Errorf("cloud image build installs the Hyper-V guest tool %s", pkg)
+				}
+			}
 
 			cloudinit := strings.Join(r.Cloudinit, "\n")
 			assertContainsAll(t, "cloud-init wait", cloudinit,
@@ -244,14 +249,24 @@ func TestUbuntuCloudImageTemplateRendersBothArchitectures(t *testing.T) {
 				"exit 1",
 				"echo 'SW_BENCH_PHASE cloudinit end'",
 			)
+			// The default upgrade mode is batch: wait for the APT timer jobs, then
+			// one full-upgrade with phased updates.
+			var timerWait string
+			if len(r.AptBase) > 6 {
+				timerWait = r.AptBase[6]
+			}
+			assertContainsAll(t, "APT timer wait", timerWait, "apt-daily.service apt-daily-upgrade.service")
 			wantApt := []string{
 				"echo 'SW_BENCH_PHASE apt_base start'",
 				"echo 'Updating package lists...'",
 				"sudo -A apt-get update -q --error-on=any",
 				"echo 'Installing base packages...'",
 				"sudo -A apt-get install -y " + strings.Join(r.Packages, " "),
-				"echo 'Installing security updates...'",
-				"sudo -A unattended-upgrade --verbose",
+				"echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'",
+				timerWait,
+				"sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y" +
+					" -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold" +
+					" -o DPkg::Lock::Timeout=600 -o APT::Get::Always-Include-Phased-Updates=true",
 				"echo 'SW_BENCH_PHASE apt_base end'",
 			}
 			if !slices.Equal(r.AptBase, wantApt) {
@@ -309,14 +324,20 @@ func TestUbuntuCloudImageUpgradeModes(t *testing.T) {
 		return renderCloudImageTemplate(t, cloudImageTemplateVars("linux", "amd64", "arm64", extra))
 	}
 	implicit := render(nil)
-	explicit := render(map[string]string{"perf_cloudimg_upgrade": "unattended"})
+	batch := render(map[string]string{"perf_cloudimg_upgrade": "batch"})
 	// Each console invocation generates a fresh instance ID.
-	implicit.MetaData, explicit.MetaData = "", ""
-	if !reflect.DeepEqual(implicit, explicit) {
-		t.Errorf("implicit and explicit unattended renderings differ:\n%#v\n%#v", implicit, explicit)
+	implicit.MetaData, batch.MetaData = "", ""
+	if !reflect.DeepEqual(implicit, batch) {
+		t.Errorf("implicit and explicit batch renderings differ:\n%#v\n%#v", implicit, batch)
 	}
 	base := implicit.AptBase[:5]
 	end := implicit.AptBase[len(implicit.AptBase)-1]
+
+	unattended := render(map[string]string{"perf_cloudimg_upgrade": "unattended"})
+	wantUnattended := slices.Concat(base, []string{"echo 'SW_BENCH_CLOUDIMG_UPGRADE unattended'", "echo 'Installing security updates...'", "sudo -A unattended-upgrade --verbose", end})
+	if !slices.Equal(unattended.AptBase, wantUnattended) {
+		t.Errorf("unattended apt_base = %q, want %q", unattended.AptBase, wantUnattended)
+	}
 
 	off := render(map[string]string{"perf_cloudimg_upgrade": "off"})
 	wantOff := slices.Concat(base, []string{"echo 'SW_BENCH_CLOUDIMG_UPGRADE off'", end})
@@ -327,7 +348,6 @@ func TestUbuntuCloudImageUpgradeModes(t *testing.T) {
 	const upgrade = "sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get"
 	const options = " full-upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold" +
 		" -o DPkg::Lock::Timeout=600 -o APT::Get::Always-Include-Phased-Updates=true"
-	batch := render(map[string]string{"perf_cloudimg_upgrade": "batch"})
 	if len(batch.AptBase) != len(base)+4 {
 		t.Fatalf("batch apt_base = %q, expected base install, mode marker, timer wait, upgrade and phase end", batch.AptBase)
 	}
@@ -818,7 +838,7 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 		}
 		cases := []wrapperCase{
 			{name: "amd64", arch: "amd64", ubuntuType: "server"},
-			{name: "arm64 with 20G and batch upgrade", arch: "arm64", ubuntuType: "server", diskSize: "20", option: "perf_cloudimg_upgrade", optionValue: "batch"},
+			{name: "arm64 with 20G and unattended upgrade", arch: "arm64", ubuntuType: "server", diskSize: "20", option: "perf_cloudimg_upgrade", optionValue: "unattended"},
 			{name: "managed staged publication", arch: "amd64", ubuntuType: "server", managedBuild: true},
 			{name: "managed final path", arch: "amd64", ubuntuType: "server", managedPath: true, wantError: "use sailwright build ubuntu"},
 			{name: "managed final path alias", arch: "amd64", ubuntuType: "server", managedPath: true, managedAlias: true, wantError: "use sailwright build ubuntu"},

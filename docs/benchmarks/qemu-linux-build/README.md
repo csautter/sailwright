@@ -56,6 +56,7 @@ cache, background load) does not line up with one variant.
 | `cpus`, `memory` (whole numbers) | `--cpus`, `--memory` |
 | `apt_proxy` (`off`, `cold`, `warm`; default `off`) | Starts a benchmark-owned apt-cacher-ng for `cold` and `warm` and sets `PKR_VAR_perf_apt_proxy=http://10.0.2.2:3142` |
 | `perf_<name>` (the template's variables; booleans as JSON `true`/`false`) | `PKR_VAR_perf_<name>` |
+| `perf_cloudimg_upgrade` (`batch`, `unattended`, `off`; cloud image only, default `batch`) | `PKR_VAR_perf_cloudimg_upgrade`, always set for cloud image runs |
 
 The adapter manages `perf_validate` and `perf_apt_proxy`. It validates the
 matrix's switches before launching each variant.
@@ -176,7 +177,8 @@ A run is valid only when every check passes:
 | `exit_code` | the wrapper exits non-zero (124: timeout) |
 | `packer.build` | Packer prints `Build '...' errored after`, reports a non-zero `error-count`, or never prints `finished after`. Other `ui,error` lines are guest stderr (for example apt warnings) and only counted (`ui_error_lines`) |
 | `phases.complete` | a required phase is missing (`apt_desktop` for desktops), or `total` is not positive |
-| `guest.<name>` | the validation provisioner prints `SW_BENCH_CHECK <name> fail <detail>` (kernel, systemd, network, dns, guest_agent, gdm3, renderer, apt_timers, dpkg_io, man_db, initramfs) |
+| `guest.<name>` | the validation provisioner prints `SW_BENCH_CHECK <name> fail <detail>` (kernel, systemd, network, dns, guest_agent, hyperv_tools, gdm3, renderer, apt_timers, dpkg_io, man_db, initramfs) |
+| `cloudimg.upgrade` | cloud image runs only: the adapter's expected upgrade mode and the build's `SW_BENCH_CLOUDIMG_UPGRADE` line disagree. The passing check records the effective mode in its detail |
 | `guest.apt_proxy` | the validation provisioner reports leftover proxy configuration or omits the check from a log whose adapter header expects it |
 | `guest.validate` | the log holds no `SW_BENCH_CHECK` line at all |
 | `accelerator` | the variant asks for `kvm` or `tcg` and the wrapper chose the other one (for example a KVM fallback) or the log shows no decision (for example a failure before `packer build`), read from its `set -x` trace of `packer build` |
@@ -304,3 +306,9 @@ and report median, min and max.
 | Checkpoint 2 arm64/TCG night session | arm64/TCG server, one valid variant with disk metrics | 1 | [Summary](results/20261206T232457Z-cp2-arm64-tcg/summary.md), [Results note](results/20261206T232457Z-cp2-arm64-tcg/notes.md) |
 | Checkpoint 3 amd64/KVM cloud image | amd64/KVM server, installer baseline and six cloud image variants with disk metrics | 3 | [Summary](results/20261207T093349Z-cp3-amd64-kvm-cloudimg/summary.md), [Results note](results/20261207T093349Z-cp3-amd64-kvm-cloudimg/notes.md) |
 | Checkpoint 3 arm64/TCG re-runs | arm64/TCG server, baseline, A2+D1, C1+A2+D1 and C1 with the upgrade mode and apt accelerators of the fastest amd64/KVM variant that applies updates, with disk metrics | 1 | [Summary](results/20261207T121248Z-cp3-arm64-tcg/summary.md), [Results note](results/20261207T121248Z-cp3-arm64-tcg/notes.md) |
+
+The cloud image upgrade default changed from `unattended` to `batch` on
+2026-12-07. Cloud image rows in sessions published before then that set no
+`perf_cloudimg_upgrade` switch, such as the checkpoint 3 amd64/KVM `c1` and
+`c1-a` rows, ran `unattended`. See the
+[upgrade mode notes](../../../scripts/bench/README.md#run).

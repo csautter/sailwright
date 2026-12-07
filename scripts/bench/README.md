@@ -63,8 +63,8 @@ step timed within `apt_base`.
 
 | Mode | Upgrade step |
 |------|--------------|
-| `unattended` (default) | Applies Ubuntu's unattended security updates. |
-| `batch` | Runs one non-interactive `apt-get full-upgrade` with pending security and non-security updates. |
+| `batch` (default) | Runs one non-interactive `apt-get full-upgrade` with pending security and non-security updates. |
+| `unattended` | Applies Ubuntu's unattended security updates. |
 | `off` | Skips the upgrade step. Security fixes outside the base package install stay unapplied until the first upgrade after deployment. |
 
 Batch includes phased `-updates` packages that a deployed machine would still
@@ -77,8 +77,17 @@ Batch waits for any running `apt-daily` or `apt-daily-upgrade` job. Use
 `apt_base` timings.
 
 Result rows keep explicit choices in `variant.switches.perf_cloudimg_upgrade`.
-A cloud image row without this switch used `unattended`. Batch and off builds
-also emit a `SW_BENCH_CLOUDIMG_UPGRADE` line in their raw logs.
+The adapter always passes the effective mode to the build, `batch` when the
+switch is unset. It records that mode in the `cloudimg.upgrade` check (detail
+`mode=<mode>`), from its log header and the build's
+`SW_BENCH_CLOUDIMG_UPGRADE <mode>` line. The check fails only when the two
+disagree.
+
+The default was `unattended` until 2026-12-07. Sessions published before then
+ran cloud image rows without the switch on `unattended`, for example the
+checkpoint 3 amd64/KVM `c1` and `c1-a` rows. Their logs have no
+`cloudimg.upgrade` header and their rows no such check; read them as
+`unattended`.
 See the [cloud image upgrade settings](../../build/packer/linux/ubuntu/README.md#cloud-image-package-upgrades).
 
 A failing run never aborts the matrix: an adapter exception, a non-zero exit

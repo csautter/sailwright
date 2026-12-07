@@ -325,6 +325,8 @@ the output and Packer can finish the build.
   activation may be inactive while waiting for the port.
 - On desktop images, `gdm3` checks that systemd loads GDM as the display manager and
   `renderer` checks that the effective netplan renderer is NetworkManager.
+- `hyperv_tools` fails if `linux-cloud-tools-common` is installed or any
+  `hv-kvp-daemon`, `hv-vss-daemon` or `hv-fcopy-daemon` unit exists.
 - `apt_timers`, `dpkg_io`, `man_db` and `initramfs` check for leftover
   build masks, the dpkg override, disabled man-db updates and the initramfs
   compression override.
@@ -394,9 +396,13 @@ installs the base packages first.
 
 | Mode | Package updates |
 |------|-----------------|
-| `unattended` (default) | Runs `unattended-upgrade --verbose` with Ubuntu's security update policy. |
-| `batch` | Runs one non-interactive `apt-get full-upgrade` with pending security and non-security updates from the configured pockets. |
+| `batch` (default) | Runs one non-interactive `apt-get full-upgrade` with pending security and non-security updates from the configured pockets. |
+| `unattended` | Runs `unattended-upgrade --verbose` with Ubuntu's security update policy. |
 | `off` | Skips the upgrade step. Security fixes outside the base package install stay unapplied until the first upgrade after deployment. |
+
+The default changed from `unattended` to `batch` on 2026-12-07; set
+`unattended` explicitly to keep the former behaviour. Each mode prints a
+`SW_BENCH_CLOUDIMG_UPGRADE <mode>` line in the build log.
 
 Batch includes phased `-updates` packages that a deployed machine would still
 defer under `unattended-upgrade` or a plain `apt full-upgrade`. Updates from
@@ -454,10 +460,16 @@ On existing named UTM and libvirt guests,
 repairs an inherited machine ID and refreshes the network clients on the first
 managed start, including for clones made from older cached images.
 
-Ubuntu QEMU images include `qemu-guest-agent` and `spice-vdagent`, and the
-libvirt domain enables the SPICE agent channel so `virt-manager` can provide
-better clipboard, pointer, and dynamic display resize integration for desktop
-guests. The Linux libvirt runtime uses a `virtio` video device for Ubuntu
+By default, Ubuntu QEMU images install `openssh-server`, `linux-virtual`,
+`linux-tools-virtual`, `net-tools`, `qemu-guest-agent` and `spice-vdagent`,
+plus `linux-tools-generic` on servers. They leave out the Hyper-V guest tools
+(`linux-cloud-tools-*`) that the Hyper-V build installs: under QEMU their
+`hv-*` daemons wait for a Hyper-V VMBus device during the
+package install and then fail.
+
+For `spice-vdagent`, the libvirt domain enables the SPICE agent channel so
+`virt-manager` can provide better clipboard, pointer, and dynamic display
+resize integration for desktop guests. The Linux libvirt runtime uses a `virtio` video device for Ubuntu
 guests.
 
 - Default libvirt connection: `qemu:///system`

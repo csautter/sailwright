@@ -104,6 +104,25 @@ else
 	check_result guest_agent fail "$agent_detail"
 fi
 
+# Hyper-V guest tools do not belong in a QEMU guest: their daemons wait for a
+# vmbus device that never appears and then fail.
+hv_package=$(dpkg-query -W -f='${db:Status-Status}' linux-cloud-tools-common 2>/dev/null)
+case "$hv_package" in
+	''|not-installed|config-files) hv_package= ;;
+esac
+hv_units=
+for unit in hv-kvp-daemon.service hv-vss-daemon.service hv-fcopy-daemon.service; do
+	load_state=$(systemctl show -p LoadState --value "$unit")
+	if [ "$load_state" != not-found ]; then
+		hv_units="$hv_units $unit=${load_state:-unknown}"
+	fi
+done
+if [ -z "$hv_package" ] && [ -z "$hv_units" ]; then
+	check_result hyperv_tools pass "no Hyper-V guest tools"
+else
+	check_result hyperv_tools fail "linux-cloud-tools-common=${hv_package:-absent} units:${hv_units:- none}"
+fi
+
 if [ "$SW_UBUNTU_TYPE" = desktop ]; then
 	display_manager=$(systemctl show -p Id --value display-manager.service)
 	display_state=$(systemctl show -p LoadState --value display-manager.service)

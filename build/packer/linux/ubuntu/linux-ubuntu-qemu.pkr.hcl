@@ -495,10 +495,13 @@ locals {
   # Packages are installed via Packer provisioners (instead of cloud-init) to
   # improve reliability under cross-architecture TCG emulation where the
   # autoinstall phase is extremely slow and has no retry mechanism.
+  # Hyper-V guest tools (linux-cloud-tools-*) stay out: their hv-* daemons wait
+  # for a vmbus device that QEMU does not provide and then fail. validate.sh
+  # checks that none of them is installed.
   base_packages = compact(concat(
     ["openssh-server"],
     var.perf_keep_installer_kernel ? [] : ["linux-virtual", "linux-tools-virtual"],
-    ["linux-cloud-tools-common", "net-tools", "qemu-guest-agent", "spice-vdagent"],
+    ["net-tools", "qemu-guest-agent", "spice-vdagent"],
     var.ubuntu_type == "server" ? ["linux-tools-generic"] : [],
     var.perf_initramfs_lz4 ? ["lz4"] : []
   ))

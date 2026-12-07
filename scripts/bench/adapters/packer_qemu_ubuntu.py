@@ -23,8 +23,9 @@ Switch                 Effect
 ``install_source``     ``installer`` (default) or ``cloudimg``: wrapper
                        ``--install-source cloudimg``, server only; the
                        installer-only ``perf_*`` switches are rejected
-``perf_cloudimg_upgrade``  Cloud image only: ``unattended`` (default),
-                          ``batch`` or ``off``
+``perf_cloudimg_upgrade``  Cloud image only: ``batch`` (default),
+                          ``unattended`` or ``off``; always passed to the
+                          wrapper explicitly
 ``perf_<name>``        ``PKR_VAR_perf_<name>``; booleans become ``true`` /
                        ``false``. Only the template's ``perf_*`` variables are
                        accepted. The adapter sets ``perf_validate`` and
@@ -83,6 +84,13 @@ disk directly and writes the artifact without a post-processor, so it reports
 those installer-only phases are optional there and ``cloud_boot`` is required.
 For installer builds ``cloud_boot`` is optional.
 
+A cloud image run records its effective upgrade mode in the ``cloudimg.upgrade``
+check: the ``SW_BENCH_ADAPTER expect cloudimg_upgrade=`` header (the
+``perf_cloudimg_upgrade`` switch, else ``batch``) compared with the guest's
+``SW_BENCH_CLOUDIMG_UPGRADE`` marker. It fails only when both are present and
+disagree. Logs from before the header record the marker's mode, or no check when
+neither is present (those builds used the former default ``unattended``).
+
 The ``accelerator`` of a record is the wrapper's decision found in the log
 (``unknown`` without one); the requested accelerator stays in the variant's
 switches and in the ``accelerator`` check.
@@ -140,6 +148,9 @@ DEFAULT_TIMEOUT_S = 8 * 3600
 STOP_GRACE_S = 60
 HEADER_PREFIX = "SW_BENCH_ADAPTER"
 APT_PROXY_ENV = "PKR_VAR_perf_apt_proxy"
+CLOUDIMG_UPGRADE_ENV = "PKR_VAR_perf_cloudimg_upgrade"
+# The cloud image template's perf_cloudimg_upgrade default.
+DEFAULT_CLOUDIMG_UPGRADE = "batch"
 APT_PROXY_PORT = 3142
 APT_PROXY_URL = f"http://10.0.2.2:{APT_PROXY_PORT}"
 APT_CACHE_BIND_ADDRESS = "127.0.0.1"
@@ -236,6 +247,8 @@ _HEADER_EXPECT = re.compile(r"^" + HEADER_PREFIX + r" expect accelerator=([a-z]+
 _HEADER_EDITION = re.compile(r"^" + HEADER_PREFIX + r" expect ubuntu_type=([a-z]+)\s*$", re.MULTILINE)
 _HEADER_APT_PROXY = re.compile(r"^" + HEADER_PREFIX + r" expect apt_proxy=(off|cold|warm)$", re.MULTILINE)
 _HEADER_INSTALL_SOURCE = re.compile(r"^" + HEADER_PREFIX + r" expect install_source=([a-z]+)\s*$", re.MULTILINE)
+_HEADER_CLOUDIMG_UPGRADE = re.compile(r"^" + HEADER_PREFIX + r" expect cloudimg_upgrade=([a-z]+)\s*$", re.MULTILINE)
+_CLOUDIMG_UPGRADE = re.compile(r"(?:^|\s)SW_BENCH_CLOUDIMG_UPGRADE ([a-z]+)\s*$")
 _TRACE_BUILD = re.compile(r"^\++ packer build\b.*$", re.MULTILINE)
 _FORCE_MSG = re.compile(r"forcing software emulation|falling back to software emulation")
 _KVM_MSG = re.compile(r"KVM acceleration probe succeeded")
@@ -333,6 +346,28 @@ def detect_install_source(log_text: str) -> str:
     return expected[-1] if expected and expected[-1] in INSTALL_SOURCES else DEFAULT_INSTALL_SOURCE
 
 
+def cloudimg_upgrade_mode(switches: Mapping[str, Any]) -> str | None:
+    """The effective upgrade mode of a cloud image variant; None for installer variants."""
+    if switches.get("install_source", DEFAULT_INSTALL_SOURCE) != "cloudimg":
+        return None
+    return switches.get("perf_cloudimg_upgrade", DEFAULT_CLOUDIMG_UPGRADE)
+
+
+def _cloudimg_upgrade_check(log_text: str, events: Sequence[UiEvent]) -> Check | None:
+    """The cloud image upgrade mode the adapter expected and the guest reported."""
+    expected = _HEADER_CLOUDIMG_UPGRADE.findall(log_text)
+    want = expected[-1] if expected else None
+    seen = [m.group(1) for e in events if (m := _CLOUDIMG_UPGRADE.search(e.text))]
+    got = seen[-1] if seen else None
+    if want is None and got is None:
+        return None
+    if want is not None and got is not None and want != got:
+        return Check("cloudimg.upgrade", False, f"mode={want} expected, guest reported {got}")
+    if got is None:
+        return Check("cloudimg.upgrade", True, f"mode={want} (no guest marker)")
+    return Check("cloudimg.upgrade", True, f"mode={got}")
+
+
 def _input_media_path(log_text: str) -> Path | None:
     """The local dependency passed as ``iso_url`` by either wrapper build path."""
     traces = _TRACE_BUILD.findall(log_text)
@@ -428,6 +463,11 @@ def parse_log(log_text: str) -> ParsedLog:
     else:
         parsed.checks.append(Check("packer.build", True, "build finished"))
     parsed.metrics.append(Metric("ui_error_lines", sum(1 for e in events if e.kind == "error" and e.text.strip()), "count"))
+
+    if cloud:
+        upgrade = _cloudimg_upgrade_check(log_text, events)
+        if upgrade is not None:
+            parsed.checks.append(upgrade)
 
     if checks:
         parsed.checks.extend(checks)
@@ -607,6 +647,10 @@ class PackerQemuUbuntu(Adapter):
             if key not in PERF_SWITCHES:
                 raise ValueError(f"unknown switch {key!r}")
             env[f"PKR_VAR_{key}"] = _perf_value(key, value)
+        if install_source == "cloudimg":
+            # Pass the effective mode explicitly so the run does not depend on
+            # the template default.
+            env[CLOUDIMG_UPGRADE_ENV] = cloudimg_upgrade_mode(switches)
         return Invocation(env=env, args=args)
 
     # ---- running
@@ -732,6 +776,8 @@ class PackerQemuUbuntu(Adapter):
             fh.write(f"{HEADER_PREFIX} command {self._describe_build(ctx)}\n")
             fh.write(f"{HEADER_PREFIX} expect apt_proxy={ctx.switches.get('apt_proxy', 'off')}\n")
             fh.write(f"{HEADER_PREFIX} expect install_source={ctx.switches.get('install_source', DEFAULT_INSTALL_SOURCE)}\n")
+            if (upgrade := cloudimg_upgrade_mode(ctx.switches)) is not None:
+                fh.write(f"{HEADER_PREFIX} expect cloudimg_upgrade={upgrade}\n")
             fh.flush()
             proc = subprocess.Popen(
                 self.command(ctx),

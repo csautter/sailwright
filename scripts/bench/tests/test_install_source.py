@@ -23,6 +23,18 @@ CLOUD_CHECK_NAMES = ("cloud_init", "cloud_init_disabled", "rootfs", "ssh_host_ke
 RESULT_ROW = Path(__file__).parent / "fixtures" / "results" / "results-n1.jsonl"
 
 
+def _with_upgrade_marker(text: str, mode: str) -> str:
+    """The cloud fixture with the guest's upgrade mode marker at the start of apt_base."""
+    start = "qemu.ubuntu: SW_BENCH_PHASE apt_base start\n"
+    marker_line = next(line for line in text.splitlines(keepends=True) if line.endswith(start))
+    ts = marker_line.split(",", 1)[0]
+    return text.replace(marker_line, marker_line + f"{ts},,ui,message,    qemu.ubuntu: SW_BENCH_CLOUDIMG_UPGRADE {mode}\n", 1)
+
+
+def upgrade_check(row: dict) -> dict | None:
+    return next((c for c in row["validity"]["checks"] if c["name"] == "cloudimg.upgrade"), None)
+
+
 class CloudImageParserTest(unittest.TestCase):
     def test_cloud_fixture_reports_boot_to_ssh_as_cloud_boot(self) -> None:
         text = fixture(CLOUD_FIXTURE)
@@ -86,14 +98,14 @@ class CloudImageSwitchTest(unittest.TestCase):
     def setUp(self) -> None:
         self.adapter = pq.PackerQemuUbuntu()
 
-    def test_cloud_image_adds_only_the_install_source_argument(self) -> None:
+    def test_cloud_image_adds_only_the_install_source_argument_and_upgrade_mode(self) -> None:
         installer = self.adapter.translate({"arch": "arm64", "perf_disk_cache": "none"})
         default = self.adapter.translate({"arch": "arm64", "install_source": "installer", "perf_disk_cache": "none"})
         cloud = self.adapter.translate({"arch": "arm64", "install_source": "cloudimg", "perf_disk_cache": "none"})
         self.assertEqual(installer, default)
         self.assertNotIn("--install-source", installer.args)
         self.assertEqual(list(cloud.args), [*installer.args, "--install-source", "cloudimg"])
-        self.assertEqual(cloud.env, installer.env)
+        self.assertEqual(cloud.env, {**installer.env, "PKR_VAR_perf_cloudimg_upgrade": "batch"})
 
     def test_cloud_image_rejects_unsupported_switches(self) -> None:
         for switches, message in (
@@ -134,13 +146,37 @@ class CloudImageSwitchTest(unittest.TestCase):
                 for mode in modes
             ),
         ])
+        # Mode names double as usernames: the switch values must survive sanitizing.
+        rows = self._run_cloud_matrix(matrix, Sanitizer(usernames=modes))
+        self.assertEqual(rows["default"]["variant"]["switches"], base_switches)
+        for mode in modes:
+            with self.subTest(mode=mode):
+                self.assertEqual(rows[mode]["variant"]["switches"]["perf_cloudimg_upgrade"], mode)
+                self.assertTrue(upgrade_check(rows[mode])["passed"])
+
+    def test_rows_record_the_effective_upgrade_mode(self) -> None:
+        base_switches = {"arch": "amd64", "install_source": "cloudimg"}
+        matrix = parse_matrix([
+            {"name": "default", "switches": base_switches},
+            {"name": "unattended", "switches": {**base_switches, "perf_cloudimg_upgrade": "unattended"}},
+        ])
+        rows = self._run_cloud_matrix(matrix, Sanitizer())
+        self.assertEqual(
+            upgrade_check(rows["default"]), {"name": "cloudimg.upgrade", "passed": True, "detail": "mode=batch", "source": "log"}
+        )
+        self.assertEqual(upgrade_check(rows["unattended"])["detail"], "mode=unattended")
+
+    def _run_cloud_matrix(self, matrix: Matrix, sanitizer: Sanitizer) -> dict[str, dict]:
+        """Run a cloud image matrix with a fake build that logs like the template does."""
         upgrade_env = "PKR_VAR_perf_cloudimg_upgrade"
 
         def fake_build(adapter: pq.PackerQemuUbuntu, ctx: RunContext) -> int:
             env = adapter.run_env(ctx, {upgrade_env: "inherited"})
-            self.assertEqual(env.get(upgrade_env), ctx.switches.get("perf_cloudimg_upgrade"))
+            mode = ctx.switches.get("perf_cloudimg_upgrade", "batch")
+            self.assertEqual(env.get(upgrade_env), mode)
             adapter.artifact_path(ctx).write_bytes(b"image")
-            ctx.log_path.write_text(fixture(CLOUD_FIXTURE))
+            header = f"SW_BENCH_ADAPTER expect cloudimg_upgrade={pq.cloudimg_upgrade_mode(ctx.switches)}\n"
+            ctx.log_path.write_text(header + _with_upgrade_marker(fixture(CLOUD_FIXTURE), mode))
             return 0
 
         with (
@@ -148,14 +184,37 @@ class CloudImageSwitchTest(unittest.TestCase):
             mock.patch.object(pq.PackerQemuUbuntu, "_run_build", fake_build),
             mock.patch.object(pq.PackerQemuUbuntu, "tool_versions", return_value={}),
         ):
-            runner = core.Runner(pq.PackerQemuUbuntu, Path(tmp), sanitizer=Sanitizer(usernames=modes))
+            runner = core.Runner(pq.PackerQemuUbuntu, Path(tmp), sanitizer=sanitizer)
             summary = runner.run(matrix, reps=1, seed=1)
-            self.assertEqual((summary.total, summary.invalid), (4, 0))
-            rows = {row["variant"]["name"]: row for row in core.load_results(summary.results_path)}
-        self.assertEqual(rows["default"]["variant"]["switches"], base_switches)
-        for mode in modes:
+            self.assertEqual((summary.total, summary.invalid), (len(matrix.variants), 0))
+            return {row["variant"]["name"]: row for row in core.load_results(summary.results_path)}
+
+    def test_cloud_translation_passes_the_effective_upgrade_mode(self) -> None:
+        base = {"arch": "amd64", "install_source": "cloudimg"}
+        self.assertEqual(self.adapter.translate(base).env["PKR_VAR_perf_cloudimg_upgrade"], "batch")
+        for mode in ("unattended", "batch", "off"):
             with self.subTest(mode=mode):
-                self.assertEqual(rows[mode]["variant"]["switches"]["perf_cloudimg_upgrade"], mode)
+                env = self.adapter.translate({**base, "perf_cloudimg_upgrade": mode}).env
+                self.assertEqual(env["PKR_VAR_perf_cloudimg_upgrade"], mode)
+        self.assertNotIn("PKR_VAR_perf_cloudimg_upgrade", self.adapter.translate({"arch": "amd64"}).env)
+        self.assertEqual(pq.cloudimg_upgrade_mode(base), "batch")
+        self.assertIsNone(pq.cloudimg_upgrade_mode({"arch": "amd64"}))
+
+    def test_cloud_upgrade_check_compares_header_and_guest_marker(self) -> None:
+        text = fixture(CLOUD_FIXTURE)
+        header = "SW_BENCH_ADAPTER expect cloudimg_upgrade={}\n"
+        for name, log, want in (
+            ("published log without header or marker", text, None),
+            ("header only", header.format("batch") + text, (True, "mode=batch (no guest marker)")),
+            ("marker only", _with_upgrade_marker(text, "off"), (True, "mode=off")),
+            ("header and marker agree", header.format("batch") + _with_upgrade_marker(text, "batch"), (True, "mode=batch")),
+            ("header and marker disagree", header.format("batch") + _with_upgrade_marker(text, "unattended"),
+             (False, "mode=batch expected, guest reported unattended")),
+        ):
+            with self.subTest(name):
+                self.assertEqual(checks(pq.parse_log(log)).get("cloudimg.upgrade"), want)
+        installer = fixture("amd64-kvm-server.txt")
+        self.assertNotIn("cloudimg.upgrade", checks(pq.parse_log(header.format("batch") + installer)))
 
     def test_dry_run_shows_the_install_source(self) -> None:
         matrix = Matrix(
@@ -182,6 +241,7 @@ class CloudImageSwitchTest(unittest.TestCase):
                 self.adapter.run(ctx)
             text = ctx.log_path.read_text()
         self.assertIn("SW_BENCH_ADAPTER expect install_source=cloudimg\n", text)
+        self.assertIn("SW_BENCH_ADAPTER expect cloudimg_upgrade=batch\n", text)
         self.assertEqual(pq.detect_install_source(text), "cloudimg")
 
     def test_subject_names_the_cloud_image_serial(self) -> None:

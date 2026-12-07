@@ -72,9 +72,24 @@ func TestUbuntuQemuProvisioningSwitches(t *testing.T) {
 				assertContainsAll(t, "baseline base packages", fmt.Sprint(baseline["apt_base"]), "linux-virtual", "linux-tools-virtual")
 				got := evalUbuntuQemuJSON(t, caseName, map[string]string{"perf_keep_installer_kernel": "true"}, nil, expressionLine)
 				base := fmt.Sprint(got["apt_base"])
-				assertContainsAll(t, "base packages", base, "linux-cloud-tools-common")
+				assertContainsAll(t, "base packages", base, "net-tools", "qemu-guest-agent")
 				if strings.Contains(base, "linux-virtual") || strings.Contains(base, "linux-tools-virtual") {
 					t.Errorf("installer kernel switch left a virtual kernel package in %s", base)
+				}
+			})
+			t.Run("no Hyper-V guest tools", func(t *testing.T) {
+				for _, vars := range []map[string]string{
+					nil,
+					{"perf_keep_installer_kernel": "true"},
+					{"perf_autoinstall_virtual_kernel": "true"},
+					{"perf_batch_apt": "true"},
+					{"perf_initramfs_lz4": "true"},
+				} {
+					got := evalUbuntuQemuJSON(t, caseName, vars, nil, expressionLine)
+					apt := fmt.Sprint(got["apt_base"], got["apt_desktop"])
+					if strings.Contains(apt, "linux-cloud-tools") || strings.Contains(apt, "hyperv-daemons") {
+						t.Errorf("QEMU build with %v installs Hyper-V guest tools: %s", vars, apt)
+					}
 				}
 			})
 			t.Run("perf_batch_apt", func(t *testing.T) {
@@ -362,6 +377,12 @@ func TestUbuntuQemuValidityCheckReportsAllResults(t *testing.T) {
 		{name: "wrong running kernel flavour", config: map[string]string{"TEST_RUNNING": "6.8.0-60-lowlatency"}, failed: []string{"kernel"}},
 		{name: "static agent inactive despite connected port", port: true, failed: []string{"guest_agent"}},
 		{name: "disabled agent", config: map[string]string{"TEST_AGENT_ENABLED": "disabled"}, failed: []string{"guest_agent"}},
+		{name: "Hyper-V tools package left over", config: map[string]string{"SW_VALIDATE_STRICT": "true", "TEST_HV_PACKAGE": "installed"},
+			detail: "hyperv_tools fail linux-cloud-tools-common=installed units: none", failed: []string{"hyperv_tools"}, exitCode: 1},
+		{name: "Hyper-V daemon units present", config: map[string]string{"TEST_HV_UNITS": "hv-kvp-daemon.service hv-fcopy-daemon.service"},
+			detail: "hyperv_tools fail linux-cloud-tools-common=absent units: hv-kvp-daemon.service=loaded hv-fcopy-daemon.service=loaded", failed: []string{"hyperv_tools"}},
+		{name: "Hyper-V tools removed with configuration kept", config: map[string]string{"TEST_HV_PACKAGE": "config-files"},
+			detail: "hyperv_tools pass no Hyper-V guest tools"},
 		{name: "masked GDM", config: map[string]string{"SW_UBUNTU_TYPE": "desktop", "TEST_DISPLAY_STATE": "masked"}, failed: []string{"gdm3"}},
 		{name: "proxy apt configuration",
 			config: map[string]string{"SW_VALIDATE_STRICT": "true", "TEST_APT_CONFIG": `Acquire::https::Proxy::mirror "` + ubuntuQemuTestAptProxy + `";`},
@@ -394,7 +415,8 @@ func TestUbuntuQemuValidityCheckReportsAllResults(t *testing.T) {
 		{name: "strict records every failure", config: map[string]string{
 			"SW_VALIDATE_STRICT": "true", "SW_UBUNTU_TYPE": "desktop", "TEST_SYSTEM_STATE": "degraded", "TEST_NETWORK": "", "TEST_DNS_FAILURES": "3",
 			"TEST_DISPLAY_MANAGER": "lightdm.service", "TEST_RENDERER": "networkd", "TEST_AGENT_ENABLED": "masked",
-		}, buildHacks: true, failed: []string{"systemd", "network", "dns", "guest_agent", "gdm3", "renderer", "apt_timers", "dpkg_io", "man_db", "initramfs"}, exitCode: 1},
+			"TEST_HV_UNITS": "hv-vss-daemon.service",
+		}, buildHacks: true, failed: []string{"systemd", "network", "dns", "guest_agent", "hyperv_tools", "gdm3", "renderer", "apt_timers", "dpkg_io", "man_db", "initramfs"}, exitCode: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -427,6 +449,8 @@ case "${0##*/}" in
     dpkg-query)
         if [ "$3" = linux-image-virtual ]; then
             [ -n "$TEST_VIRTUAL" ] && echo "linux-image-$TEST_VIRTUAL (= 1.0)"
+        elif [ "$3" = linux-cloud-tools-common ]; then
+            [ -n "$TEST_HV_PACKAGE" ] && echo "$TEST_HV_PACKAGE"
         else
             echo installed
         fi ;;
@@ -443,7 +467,9 @@ case "${0##*/}" in
             "is-enabled apt-daily.timer") echo "$TEST_APT_TIMER" ;;
             "is-enabled "*) echo static ;;
             "show -p")
-                if [ "$3" = Id ]; then echo "$TEST_DISPLAY_MANAGER"; else echo "$TEST_DISPLAY_STATE"; fi ;;
+                if [ "${5#hv-}" != "$5" ]; then
+                    case " $TEST_HV_UNITS " in *" $5 "*) echo loaded ;; *) echo not-found ;; esac
+                elif [ "$3" = Id ]; then echo "$TEST_DISPLAY_MANAGER"; else echo "$TEST_DISPLAY_STATE"; fi ;;
             *) exit 99 ;;
         esac ;;
     ip) echo "$TEST_NETWORK" ;;
@@ -485,6 +511,8 @@ esac
 				"TEST_DISPLAY_STATE":            "loaded",
 				"TEST_RENDERER":                 "NetworkManager",
 				"TEST_MAN_DB":                   "0 true",
+				"TEST_HV_PACKAGE":               "",
+				"TEST_HV_UNITS":                 "",
 			}
 			if tc.buildHacks {
 				for _, path := range []string{"dpkg-io", "initramfs-conf"} {
@@ -514,7 +542,7 @@ esac
 				t.Errorf("validity check exited %d, want %d\n%s", result, tc.exitCode, output)
 			}
 
-			names := []string{"kernel", "systemd", "network", "dns", "guest_agent"}
+			names := []string{"kernel", "systemd", "network", "dns", "guest_agent", "hyperv_tools"}
 			if env["SW_UBUNTU_TYPE"] == "desktop" {
 				names = append(names, "gdm3", "renderer")
 			}

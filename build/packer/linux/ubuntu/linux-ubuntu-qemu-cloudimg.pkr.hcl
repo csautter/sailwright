@@ -341,8 +341,8 @@ variable "perf_batch_apt" {
 
 variable "perf_cloudimg_upgrade" {
   type        = string
-  default     = "unattended"
-  description = "Post-install upgrade mode. unattended applies security updates, batch also applies other pending updates, and off leaves pending security fixes unapplied."
+  default     = "batch"
+  description = "Post-install upgrade mode. batch (default) applies all pending security and other updates in one apt-get full-upgrade, unattended applies only security updates, and off leaves pending security fixes unapplied."
   validation {
     condition     = contains(["unattended", "batch", "off"], var.perf_cloudimg_upgrade)
     error_message = "The variable perf_cloudimg_upgrade must be 'unattended', 'batch' or 'off'."
@@ -503,10 +503,11 @@ locals {
     disable_dhcp6 = var.perf_disable_dhcp6
   })
 
-  # Same explicit package list as the installer template.
+  # Same explicit package list as the installer template, without Hyper-V
+  # guest tools.
   base_packages = compact(concat(
     ["openssh-server", "linux-virtual", "linux-tools-virtual"],
-    ["linux-cloud-tools-common", "net-tools", "qemu-guest-agent", "spice-vdagent"],
+    ["net-tools", "qemu-guest-agent", "spice-vdagent"],
     ["linux-tools-generic"],
     var.perf_initramfs_lz4 ? ["lz4"] : []
   ))
@@ -569,6 +570,7 @@ locals {
   # With perf_apt_proxy the cloud-init apt proxy drop-in routes
   # unattended-upgrade through the proxy too.
   apt_upgrade_commands = var.perf_cloudimg_upgrade == "unattended" ? [
+    "echo 'SW_BENCH_CLOUDIMG_UPGRADE unattended'",
     "echo 'Installing security updates...'",
     "sudo -A unattended-upgrade --verbose",
     ] : var.perf_cloudimg_upgrade == "batch" ? [
