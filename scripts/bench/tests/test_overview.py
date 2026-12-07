@@ -198,6 +198,29 @@ class AggregationTest(unittest.TestCase):
             self.assertNotIn(row, ov.chart_rows(row.platform))
             self.assertIn("| 2026-12-03 broken | 1 | 0 | 1 |", f.markdown())
 
+    def test_valid_and_undetected_repetitions_of_one_variant_stay_one_row(self) -> None:
+        tcg = next(r for r in fixture("results-n1.jsonl") if r["accelerator"] == "tcg")
+        session = "20261205T000000Z-arm"
+        valid = retag(tcg, session=session, install_source="cloudimg")
+        valid["variant"]["switches"]["accelerator"] = "tcg"
+        broken = invalidate(retag(tcg, session=session, accelerator="unknown"))
+        broken["variant"]["switches"]["accelerator"] = "tcg"
+        broken["repetition"] = 2
+        broken["run_id"] = valid["run_id"] + "-2"
+        with Fixture({session: [valid, broken]}) as f:
+            ov = f.overview()
+            self.assertEqual(len(ov.rows), 1)
+            row = ov.rows[0]
+            self.assertEqual(row.platform, overview.Platform("arm64", "tcg"))
+            self.assertEqual((row.n_valid, row.n_invalid), (1, 1))
+            self.assertIn("accelerator not detected", row.notes)
+            [line] = table_lines(f.markdown())
+            self.assertEqual(line[2], "cloudimg")
+            self.assertEqual(line[5:7], ["1 (1 invalid)", plot._s(row.stats.median)])
+            # plot keeps grouping on the recorded accelerator.
+            report = plot.build_report([valid, broken])
+            self.assertEqual(sorted(g.accelerator for g, _ in report.cells), ["tcg", "unknown"])
+
     def test_measured_row_metadata_comes_from_valid_runs(self) -> None:
         server = next(r for r in fixture("results-n1.jsonl") if r["variant"]["name"] == "baseline-amd64-kvm-server")
         # A valid run whose upgrade check reports the implicit batch mode, and a run that failed before the check.

@@ -178,29 +178,36 @@ def _joined(records: Iterable[Mapping[str, Any]], get: Callable[[Mapping[str, An
     return " / ".join(sorted({get(r) or DASH for r in records})) or DASH
 
 
-def _platform(group: plot.Group, records: Sequence[Mapping[str, Any]]) -> tuple[Platform, list[str]]:
-    """Recorded accelerator; runs without a detected one (always invalid) go to the requested one."""
-    if group.accelerator != UNDETECTED_ACCELERATOR:
-        return Platform(group.arch, group.accelerator), []
-    requested = sorted({str(r["variant"]["switches"].get("accelerator", "")) for r in records} - {"", "auto"})
-    if len(requested) == 1:
-        return Platform(group.arch, requested[0]), ["accelerator not detected"]
-    return Platform(group.arch, group.accelerator), []
+def _resolve_accelerator(record: dict[str, Any]) -> dict[str, Any]:
+    """An invalid run without a detected accelerator, as the accelerator it explicitly requested.
+
+    The overview places such a run in the row of the requested accelerator, so a variant
+    with a valid and an undetected repetition stays one row. ``plot`` keeps its grouping.
+    """
+    if record["accelerator"] != UNDETECTED_ACCELERATOR or record["validity"]["valid"]:
+        return record
+    requested = str(record["variant"]["switches"].get("accelerator") or "")
+    if requested in ("", "auto", UNDETECTED_ACCELERATOR):
+        return record
+    return {**record, "accelerator": requested}
 
 
 def build_overview(sessions: Sequence[tuple[Session, Sequence[dict[str, Any]]]]) -> Overview:
     rows: list[Row] = []
     summary: list[tuple[Session, int, int]] = []
     for session, records in sorted(sessions, key=lambda s: s[0]):
-        report = plot.build_report(records)
+        resolved = [_resolve_accelerator(r) for r in records]
+        undetected = {id(r) for r, o in zip(resolved, records) if r is not o}
+        report = plot.build_report(resolved)
         by_cell: dict[tuple[plot.Group, str], list[dict[str, Any]]] = {}
-        for record in records:
+        for record in resolved:
             by_cell.setdefault((plot.group_of(record), record["variant"]["name"]), []).append(record)
         invalid = 0
         for (group, variant), cell in sorted(report.cells.items()):
             cell_records = by_cell[group, variant]
             invalid += len(cell.invalid)
-            platform, notes = _platform(group, cell_records)
+            platform = Platform(group.arch, group.accelerator)
+            notes = ["accelerator not detected"] if any(id(r) in undetected for r in cell_records) else []
             # Metadata of a measured row describes its valid runs, like its statistics; an
             # invalid-only row keeps what its attempts recorded or requested.
             meta = [r for r in cell_records if r["validity"]["valid"]] or cell_records
