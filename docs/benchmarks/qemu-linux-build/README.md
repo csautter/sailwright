@@ -302,3 +302,4 @@ and report median, min and max.
 | Checkpoint 2 amd64/KVM | amd64/KVM server, eight variants | 3 | [Summary](results/20261206T151726Z-cp2-amd64-kvm/summary.md), [Results note](results/20261206T151726Z-cp2-amd64-kvm/notes.md) |
 | Checkpoint 2 amd64/KVM re-measurement | amd64/KVM server, five variants with disk metrics | 3 | [Summary](results/20261206T204407Z-cp2-amd64-kvm-rerun/summary.md), [Results note](results/20261206T204407Z-cp2-amd64-kvm-rerun/notes.md) |
 | Checkpoint 2 arm64/TCG night session | arm64/TCG server, one valid variant with disk metrics | 1 | [Summary](results/20261206T232457Z-cp2-arm64-tcg/summary.md), [Results note](results/20261206T232457Z-cp2-arm64-tcg/notes.md) |
+| Checkpoint 3 amd64/KVM cloud image | amd64/KVM server, installer baseline and six cloud image variants with disk metrics | 3 | [Summary](results/20261207T093349Z-cp3-amd64-kvm-cloudimg/summary.md), [Results note](results/20261207T093349Z-cp3-amd64-kvm-cloudimg/notes.md) |
