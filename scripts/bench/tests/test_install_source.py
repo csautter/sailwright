@@ -29,6 +29,7 @@ CLOUD_DESKTOP_CHECK_NAMES = (
     "nm_connection",
     "networkd_disabled",
     "cloud_init_netplan",
+    "nm_build_state",
 )
 RESULT_ROW = Path(__file__).parent / "fixtures" / "results" / "results-n1.jsonl"
 
@@ -50,9 +51,15 @@ def cloud_desktop_log() -> str:
         "1764930302,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE apt_desktop start\n"
         "1764930306,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE apt_desktop end\n"
     )
+    finalize_end = "1764930325,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE finalize end\n"
+    seal = "1764930325,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK nm_build_state pass persistent state is empty\n"
     last_check = "1764930328,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK ssh_password_auth pass PasswordAuthentication yes\n"
-    checks_text = "".join(f"1764930328,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK {name} pass ok\n" for name in CLOUD_DESKTOP_CHECK_NAMES)
-    for old, new in ((base_end, base_end + desktop), (last_check, last_check + checks_text)):
+    checks_text = "".join(
+        f"1764930328,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK {name} pass ok\n"
+        for name in CLOUD_DESKTOP_CHECK_NAMES
+        if name != "nm_build_state"
+    )
+    for old, new in ((base_end, base_end + desktop), (finalize_end, seal + finalize_end), (last_check, last_check + checks_text)):
         assert text.count(old) == 1, old
         text = text.replace(old, new)
     return text
@@ -124,6 +131,11 @@ class CloudImageParserTest(unittest.TestCase):
                 self.assertEqual(failed(pq.parse_log(text)), [f"guest.{name}"])
         # A cloud server does not need the desktop checks.
         self.assertEqual(failed(pq.parse_log(fixture(CLOUD_FIXTURE))), [])
+
+    def test_cloud_desktop_rejects_failed_network_manager_seal(self) -> None:
+        text = cloud_desktop_log().replace("nm_build_state pass", "nm_build_state fail")
+        self.assertEqual(failed(pq.parse_log(text)), ["guest.nm_build_state"])
+        self.assertNotIn("guest.nm_build_state", checks(pq.parse_log(fixture("amd64-kvm-desktop.txt"))))
 
     def test_installer_fixtures_keep_their_phases(self) -> None:
         for name in ("amd64-kvm-server.txt", "arm64-tcg-server.txt", "amd64-kvm-desktop.txt"):

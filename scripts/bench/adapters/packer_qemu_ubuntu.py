@@ -190,8 +190,8 @@ CLOUD_REQUIRED_GUEST_CHECKS = (
     "ssh_host_keys",
     "ssh_password_auth",
 )
-# Check names a cloud image desktop adds: the desktop checks of every desktop
-# build and the network handover from systemd-networkd to NetworkManager.
+# Check names a cloud image desktop adds, including the finalizer's
+# NetworkManager state check.
 CLOUD_DESKTOP_REQUIRED_GUEST_CHECKS = (
     "gdm3",
     "renderer",
@@ -201,6 +201,7 @@ CLOUD_DESKTOP_REQUIRED_GUEST_CHECKS = (
     "nm_connection",
     "networkd_disabled",
     "cloud_init_netplan",
+    "nm_build_state",
 )
 # Match the installer-only environment settings rejected by the cloud wrappers.
 INSTALLER_ONLY_SWITCHES = frozenset(
@@ -513,7 +514,8 @@ def parse_log(log_text: str) -> ParsedLog:
         for name in (*CLOUD_REQUIRED_GUEST_CHECKS, *(CLOUD_DESKTOP_REQUIRED_GUEST_CHECKS if desktop else ())):
             guest_check = f"guest.{name}"
             if guest_check not in reported_checks:
-                parsed.checks.append(Check(guest_check, False, f"the validation provisioner did not report {name}"))
+                provisioner = "finalize" if name == "nm_build_state" else "validation"
+                parsed.checks.append(Check(guest_check, False, f"the {provisioner} provisioner did not report {name}"))
 
     expected = _HEADER_EXPECT.findall(log_text)
     if expected and expected[-1] in ("kvm", "tcg"):

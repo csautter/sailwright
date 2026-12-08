@@ -337,17 +337,35 @@ if [ "${SW_INSTALL_SOURCE:-installer}" = cloudimg ]; then
 		# Require both halves: the persisted netplan files, rendered into an
 		# empty root as netplan's generator does on every boot, give
 		# NetworkManager a profile for the e* match and networkd nothing; and the
-		# live default-route link is on a NetworkManager netplan profile that
-		# systemd-networkd does not manage, so the dns check above resolved
-		# through NetworkManager.
+		# live default-route link is on a NetworkManager netplan profile, is
+		# unmanaged by networkd, and still has DNS servers in resolved.
 		nm_link=$(default_route_link)
-		nm_live=$(nmcli -g GENERAL.CONNECTION device show "${nm_link:-none}" 2>/dev/null || true)
-		nm_networkd=$(networkctl list --no-legend --no-pager "${nm_link:-none}" 2>/dev/null | awk '{ print $5; exit }')
-		case "$nm_live:${nm_networkd:-unmanaged}" in
-		netplan-*:unmanaged) nm_live_ok=true ;;
+		nm_live=
+		nm_networkd=unverified
+		nm_dns=unverified
+		if [ -n "$nm_link" ]; then
+			nm_live=$(timeout --signal=KILL 10 nmcli -g GENERAL.CONNECTION device show "$nm_link" 2>/dev/null) || nm_live=
+			if nm_status=$(timeout --signal=KILL 10 networkctl list --no-legend --no-pager "$nm_link" 2>/dev/null); then
+				nm_networkd=$(printf '%s\n' "$nm_status" | awk -v link="$nm_link" '
+					NR == 1 && NF == 5 && $1 ~ /^[1-9][0-9]*$/ && $2 == link { setup = $5 }
+					END { if (NR != 1 || setup == "") exit 1; print setup }') || nm_networkd=unverified
+			fi
+			if nm_status=$(timeout --signal=KILL 10 resolvectl dns "$nm_link" 2>/dev/null) &&
+				printf '%s\n' "$nm_status" | awk -v link="$nm_link" '
+					NR == 1 && $1 == "Link" && $2 ~ /^[1-9][0-9]*$/ && $3 == "(" link "):" {
+						header = 1; servers = NF - 3; next
+					}
+					NR > 1 && /^[[:blank:]]/ { servers += NF; next }
+					{ exit 1 }
+					END { if (!header || !servers) exit 1 }'; then
+				nm_dns=present
+			fi
+		fi
+		case "$nm_live:$nm_networkd:$nm_dns" in
+		netplan-*:unmanaged:present) nm_live_ok=true ;;
 		*) nm_live_ok=false ;;
 		esac
-		nm_live_detail="live ${nm_link:-no default route}: ${nm_live:-no NetworkManager profile}, networkd ${nm_networkd:-unmanaged}"
+		nm_live_detail="live ${nm_link:-no default route}: ${nm_live:-no NetworkManager profile}, networkd $nm_networkd, resolved DNS $nm_dns"
 		nm_root=$(mktemp -d)
 		# shellcheck disable=SC2016
 		if sudo -A sh -c 'set -e; cd "$1"; mkdir -p etc lib; cp -a "$2" etc/netplan; if [ -d "$3" ]; then cp -a "$3" lib/netplan; fi; netplan generate --root-dir "$1"' \

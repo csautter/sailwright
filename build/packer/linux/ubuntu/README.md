@@ -471,14 +471,20 @@ installer. See
   default. It renders the persisted
   netplan files offline with `netplan generate --root-dir` and fails if that
   yields no NetworkManager profile for the `e*` match or any networkd file.
-  It then hands the live link over in order (networkd releases it, then
-  NetworkManager activates `netplan-default`) and fails with
-  `SW_NETWORK_HANDOVER_FAILED` unless NetworkManager is online on that
-  profile and `systemd-resolved` lists a DNS server for the link within a
-  bounded wait. It then stops networkd's wait-online unit and logs and
-  clears its failed state if present. See
+  Before activating `netplan-default`, it requires networkd to report the
+  link as unmanaged and resolved to report an empty DNS list for it. After
+  activation it verifies the live profile, the current per-link DNS servers
+  and networkd's unmanaged state. Each poll bounds the elapsed time including
+  the queries. Failures report `SW_NETWORK_HANDOVER_FAILED`. Finalize then
+  stops networkd's wait-online unit and logs and clears its failed state if
+  present. See
   [ADR 0011](../../../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md#network-handover-to-networkmanager)
   for why the order matters.
+- Finalize moves NetworkManager's live state to a bind mount backed by
+  `/run`, then clears and verifies the underlying disk directory, including
+  the build DHCP lease. The live connection uses the runtime copy through
+  shutdown. A successful seal reports `nm_build_state` on every desktop
+  cloud-image build.
 - The image is `qemu-ubuntu-desktop-packer-<arch>.qcow2`, built in
   `qemu-out-ubuntu-desktop-cloudimg-<arch>`, and its artifact state records
   `install_source` like the server.
@@ -486,8 +492,9 @@ installer. See
   `default_target`, `network_manager`, `nm_connection`, `networkd_disabled`
   and `cloud_init_netplan` to the desktop checks `gdm3` and `renderer`;
   `nm_connection` repeats the offline netplan rendering and requires the live
-  link on a NetworkManager `netplan-*` profile that networkd does not manage,
-  so `dns` resolves through NetworkManager. `networkd_disabled` also verifies
+  link on a NetworkManager `netplan-*` profile, a successful unmanaged status
+  from networkd and DNS servers in resolved for that link.
+  `networkd_disabled` also verifies
   that `network-online.target` depends on NetworkManager's wait-online unit.
   A failed network, DNS or desktop
   network check prints a bounded `SW_NETWORK_DIAG` state dump, including the

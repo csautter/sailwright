@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -648,7 +649,8 @@ func TestUbuntuCloudImageFinalizeNetworkHandover(t *testing.T) {
 	// NetworkManager file, a networkd file otherwise. networkctl, nmcli and
 	// resolvectl model the handover: networkd lets the link go on reload,
 	// resolved then flushes the link's DNS and reports NetworkManager's DNS
-	// from the TEST_DNS_AFTER_UPS-th activation on.
+	// after activation. The mount shim preserves an open cwd in the disk copy
+	// while redirecting fresh lookups to the runtime state.
 	const shim = `#!/bin/sh
 printf '%s %s\n' "${0##*/}" "$*" >> "$TEST_CALLS"
 state=$TEST_ROOT/state
@@ -657,7 +659,7 @@ case "${0##*/}" in
     sudo)
         shift
         case "$1" in nmcli|networkctl) exec "$@" ;; esac
-        case "$1 $2" in "journalctl -b"|"systemctl stop"|"systemctl reset-failed") exec "$@" ;; esac
+        case "$1 $2" in "timeout --signal=KILL"|"sh -e"|"systemctl stop"|"systemctl reset-failed") exec "$@" ;; esac
         case "$*" in *"$TEST_ROOT"*) exec "$@" ;; esac
         cat >/dev/null ;;
     systemctl)
@@ -666,6 +668,7 @@ case "${0##*/}" in
             "is-failed --quiet systemd-networkd-wait-online.service") [ -n "$TEST_WAIT_ONLINE_FAILED" ] ;;
             "reset-failed systemd-networkd-wait-online.service") [ -e "$state/wait-stopped" ] ;;
             "--failed --no-pager --plain --no-legend") echo 'systemd-networkd-wait-online.service loaded failed failed' ;;
+            "show -p MainPID --value NetworkManager.service") echo 123 ;;
             *) exit 99 ;;
         esac ;;
     journalctl)
@@ -697,7 +700,10 @@ case "${0##*/}" in
             list)
                 setup=configured
                 [ ! -e "$state/released" ] || setup=unmanaged
-                echo "2 ens3 ether routable $setup" ;;
+                if [ -e "$state/ups" ] && [ -n "$TEST_NETWORKD_RECLAIM" ]; then setup=configured; fi
+                status=${TEST_NETWORKD_STATUS-"2 ens3 ether routable $setup"}
+                [ -z "$status" ] || printf '%s\n' "$status"
+                exit "${TEST_NETWORKD_RC:-0}" ;;
         esac ;;
     nmcli)
         case "$*" in
@@ -709,15 +715,33 @@ case "${0##*/}" in
         esac ;;
     resolvectl)
         [ "$*" = "dns ens3" ] || exit 0
-        ups=0
-        [ ! -e "$state/ups" ] || ups=$(wc -l < "$state/ups")
-        if [ "$ups" -ge "${TEST_DNS_AFTER_UPS:-1}" ] || [ ! -e "$state/released" ]; then
+        if [ -n "$TEST_DNS_SLOW" ]; then
+            trap '' TERM
+            exec sleep 5
+        fi
+        if [ ! -e "$state/released" ] || [ -n "$TEST_DNS_STALE" ]; then
             echo 'Link 2 (ens3): 10.0.2.2'
+        elif [ -e "$state/ups" ]; then
+            if [ -n "$TEST_DNS_MISSING" ] || { [ -n "$TEST_DNS_DELAYED" ] && [ ! -e "$state/dns-queried" ]; }; then
+                : > "$state/dns-queried"
+                echo 'Link 2 (ens3):'
+            else
+                echo 'Link 2 (ens3): 10.0.2.2'
+            fi
+            exit "${TEST_POST_DNS_RC:-0}"
         else
             echo 'Link 2 (ens3):'
-        fi ;;
+        fi
+        exit "${TEST_PRE_DNS_RC:-0}" ;;
     nm-online) exit "${TEST_NM_ONLINE_RC:-0}" ;;
-    sleep) ;;
+    NetworkManager) [ "$*" = --print-config ] && echo 'dns=systemd-resolved' ;;
+    systemd-mount)
+        [ "$1 $2 $3" = "--type=none --options=bind --property=Before=NetworkManager.service" ] || exit 99
+        mv "$5" "$state/nm-on-disk"
+        ln -s "$4" "$5" ;;
+    find)
+        if [ "$*" = ". -mindepth 1 -delete" ] && [ -n "$TEST_KEEP_NM_STATE" ]; then exit 0; fi
+        exec "$TEST_FIND" "$@" ;;
     *) exit 99 ;;
 esac
 `
@@ -737,14 +761,41 @@ esac
 		{name: "desktop", ubuntuType: "desktop", wantUps: 1},
 		{name: "desktop with failed networkd wait-online", ubuntuType: "desktop",
 			config: map[string]string{"TEST_WAIT_ONLINE_FAILED": "true"}, wantUps: 1},
-		{name: "desktop DNS after the second activation", ubuntuType: "desktop",
-			config: map[string]string{"TEST_DNS_AFTER_UPS": "2"}, wantUps: 2},
+		{name: "desktop DNS arrives on the next poll", ubuntuType: "desktop",
+			config: map[string]string{"TEST_DNS_DELAYED": "true"}, wantUps: 1},
 		{name: "desktop without DNS in resolved", ubuntuType: "desktop",
-			config:   map[string]string{"TEST_DNS_AFTER_UPS": "9"},
-			wantFail: "SW_NETWORK_HANDOVER_FAILED systemd-resolved has no DNS server for ens3", wantUps: 2},
+			config:   map[string]string{"TEST_DNS_MISSING": "true"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED could not confirm systemd-resolved has DNS for ens3", wantUps: 1},
 		{name: "desktop link kept by networkd", ubuntuType: "desktop",
 			config:   map[string]string{"TEST_NETWORKD_KEEP": "true"},
-			wantFail: "SW_NETWORK_HANDOVER_FAILED systemd-networkd still manages ens3"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED could not confirm systemd-networkd released ens3"},
+		{name: "desktop networkd query fails with plausible data", ubuntuType: "desktop",
+			config:   map[string]string{"TEST_NETWORKD_RC": "1"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED could not confirm systemd-networkd released ens3"},
+		{name: "desktop networkd query returns no status", ubuntuType: "desktop",
+			config:   map[string]string{"TEST_NETWORKD_STATUS": ""},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED could not confirm systemd-networkd released ens3"},
+		{name: "desktop networkd query returns a malformed row", ubuntuType: "desktop",
+			config:   map[string]string{"TEST_NETWORKD_STATUS": "idx ens3 ether routable unmanaged"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED could not confirm systemd-networkd released ens3"},
+		{name: "desktop networkd query returns another link", ubuntuType: "desktop",
+			config:   map[string]string{"TEST_NETWORKD_STATUS": "3 ens4 ether routable unmanaged"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED could not confirm systemd-networkd released ens3"},
+		{name: "desktop link reclaimed by networkd", ubuntuType: "desktop",
+			config:   map[string]string{"TEST_NETWORKD_RECLAIM": "true"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED could not confirm ens3 remains unmanaged by systemd-networkd", wantUps: 1},
+		{name: "desktop resolved keeps stale DNS", ubuntuType: "desktop",
+			config:   map[string]string{"TEST_DNS_STALE": "true"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED could not confirm systemd-resolved cleared DNS for ens3"},
+		{name: "desktop resolved query fails before activation", ubuntuType: "desktop",
+			config:   map[string]string{"TEST_PRE_DNS_RC": "1"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED could not confirm systemd-resolved cleared DNS for ens3"},
+		{name: "desktop resolved query fails after activation", ubuntuType: "desktop",
+			config:   map[string]string{"TEST_POST_DNS_RC": "1"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED could not confirm systemd-resolved has DNS for ens3", wantUps: 1},
+		{name: "desktop resolved probe overruns the poll deadline", ubuntuType: "desktop",
+			config:   map[string]string{"TEST_DNS_SLOW": "true"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED could not confirm systemd-resolved cleared DNS for ens3"},
 		{name: "desktop activation fails", ubuntuType: "desktop",
 			config:   map[string]string{"TEST_NM_UP_RC": "4"},
 			wantFail: "SW_NETWORK_HANDOVER_FAILED NetworkManager could not activate netplan-default on ens3", wantUps: 1},
@@ -761,13 +812,18 @@ esac
 			wantFail: "SW_NETWORK_HANDOVER_FAILED rendered NetworkManager profiles for e*: 1, networkd files: 1"},
 		{name: "desktop netplan render fails", ubuntuType: "desktop", netplanFail: true,
 			wantFail: "SW_NETWORK_HANDOVER_FAILED netplan could not render the persisted configuration"},
+		{name: "desktop seal assertion detects persistent state", ubuntuType: "desktop",
+			config:   map[string]string{"TEST_KEEP_NM_STATE": "true"},
+			wantFail: "SW_BENCH_CHECK nm_build_state fail", wantUps: 1},
 		{name: "server", ubuntuType: "server"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			finalize := readRepoFile(t, ubuntuCloudImageSeedDir+"/finalize.sh")
-			for _, path := range []string{"/tmp/", "/etc/netplan", "/usr/lib/netplan"} {
+			// Use the real timeout with shorter poll periods in the fixture.
+			finalize = strings.NewReplacer("wait_for 30 ", "wait_for 2 ", "wait_for 10 ", "wait_for 2 ").Replace(finalize)
+			for _, path := range []string{"/tmp/", "/etc/netplan", "/usr/lib/netplan", "/var/lib/NetworkManager", "/run/sailwright-networkmanager.", "/proc/"} {
 				finalize = strings.ReplaceAll(finalize, path, dir+path)
 			}
 			writeQemuTestFile(t, dir, "finalize.sh", finalize, 0o600)
@@ -776,7 +832,25 @@ esac
 			if tc.extra {
 				writeQemuTestFile(t, dir, "etc/netplan/60-extra.yaml", "network: {}\n", 0o600)
 			}
-			for _, command := range []string{"sudo", "systemctl", "journalctl", "netplan", "ip", "networkctl", "nmcli", "resolvectl", "nm-online", "sleep"} {
+			stateFiles := map[string]string{"internal-lease.lease": "build address", "secret_key": "build key", "timestamps": "build timestamps"}
+			for name, content := range stateFiles {
+				writeQemuTestFile(t, dir, "var/lib/NetworkManager/"+name, content, 0o600)
+			}
+			if err := os.MkdirAll(filepath.Join(dir, "run"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			procDir := filepath.Join(dir, "proc/123")
+			if err := os.MkdirAll(procDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("/", filepath.Join(procDir, "root")); err != nil {
+				t.Fatal(err)
+			}
+			find, err := exec.LookPath("find")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, command := range []string{"sudo", "systemctl", "journalctl", "netplan", "ip", "networkctl", "nmcli", "resolvectl", "nm-online", "NetworkManager", "systemd-mount", "find"} {
 				writeQemuTestFile(t, dir, "bin/"+command, shim, 0o700)
 			}
 			calls := filepath.Join(dir, "calls")
@@ -787,6 +861,7 @@ esac
 				"PATH=" + filepath.Join(dir, "bin") + string(os.PathListSeparator) + os.Getenv("PATH"),
 				"TEST_CALLS=" + calls,
 				"TEST_ROOT=" + dir,
+				"TEST_FIND=" + find,
 			}
 			if tc.netplanFail {
 				cmd.Env = append(cmd.Env, "TEST_NETPLAN_FAIL=true")
@@ -794,7 +869,11 @@ esac
 			for key, value := range tc.config {
 				cmd.Env = append(cmd.Env, key+"="+value)
 			}
+			start := time.Now()
 			output, err := cmd.CombinedOutput()
+			if tc.config["TEST_DNS_SLOW"] != "" && time.Since(start) >= 4*time.Second {
+				t.Errorf("the two-second poll waited for the five-second DNS probe: %s\n%s", time.Since(start), output)
+			}
 			if (err != nil) != (tc.wantFail != "") || !strings.Contains(string(output), tc.wantFail) {
 				t.Fatalf("finalize.sh error = %v, want failure %q\n%s", err, tc.wantFail, output)
 			}
@@ -813,7 +892,8 @@ esac
 			ups := strings.Count(string(raw), "\n"+activate+"\n")
 			stoppedAt := slices.Index(callLines, stopWaitOnline)
 			resetAt := slices.Index(callLines, resetWaitOnline)
-			wantStop := tc.ubuntuType == "desktop" && tc.wantFail == ""
+			completedHandover := tc.wantFail == "" || strings.HasPrefix(tc.wantFail, "SW_BENCH_CHECK")
+			wantStop := tc.ubuntuType == "desktop" && completedHandover
 			wantReset := tc.config["TEST_WAIT_ONLINE_FAILED"] != ""
 			if (stoppedAt >= 0) != wantStop || (resetAt >= 0) != wantReset ||
 				(wantStop && stoppedAt <= slices.Index(callLines, handover)) ||
@@ -824,7 +904,8 @@ esac
 
 			if tc.name == "server" {
 				if !slices.Equal(netplanCalls, []string{"sudo -A netplan generate"}) || disabled || ups != 0 ||
-					strings.Contains(string(raw), "NetworkManager") || strings.Contains(string(raw), "networkctl") {
+					strings.Contains(string(raw), "NetworkManager") || strings.Contains(string(raw), "networkctl") ||
+					strings.Contains(string(output), "nm_build_state") {
 					t.Errorf("server netplan calls %q, networkd disabled %t\n%s", netplanCalls, disabled, raw)
 				}
 				return
@@ -853,7 +934,8 @@ esac
 			// networkd lets the link go before NetworkManager activates it, and
 			// NetworkManager runs with the netplan configuration loaded.
 			order := []string{"sudo -A netplan generate", "sudo -A systemctl start NetworkManager.service",
-				"sudo -A networkctl reload", "sudo -A nmcli general reload conf", "sudo -A nmcli connection reload",
+				"sudo -A networkctl reload", "networkctl list --no-legend --no-pager ens3", "resolvectl dns ens3",
+				"sudo -A nmcli general reload conf", "sudo -A nmcli connection reload",
 				"sudo -A nmcli device set ens3 managed yes", "sudo -A " + activate}
 			if tc.wantUps > 0 {
 				next := 0
@@ -868,12 +950,12 @@ esac
 			}
 			// The units change only once the live handover is proven; a failed
 			// handover prints the bounded diagnostic dump.
-			if disabled != (tc.wantFail == "") ||
-				strings.Contains(string(raw), "sudo -A systemctl enable NetworkManager.service\n") != (tc.wantFail == "") {
+			if disabled != completedHandover ||
+				strings.Contains(string(raw), "sudo -A systemctl enable NetworkManager.service\n") != completedHandover {
 				t.Errorf("handover units changed %t with failure %q\n%s", disabled, tc.wantFail, raw)
 			}
 			diagnostics := strings.Count(string(output), "SW_NETWORK_DIAG ")
-			wantDiagnostics := tc.wantFail != "" || wantReset
+			wantDiagnostics := !completedHandover || wantReset
 			if (diagnostics > 0) != wantDiagnostics || diagnostics > 80 {
 				t.Errorf("%d network diagnostic lines with failure %q\n%s", diagnostics, tc.wantFail, output)
 			}
@@ -885,8 +967,24 @@ esac
 					t.Errorf("expected diagnostic %q present = %t\n%s", line, wantDiagnostics, output)
 				}
 			}
-			if tc.wantFail == "" && !strings.Contains(string(output), "SW_NETWORK_HANDOVER ens3 NetworkManager=netplan-default dns=10.0.2.2\n") {
+			if completedHandover && !strings.Contains(string(output), "SW_NETWORK_HANDOVER ens3 NetworkManager=netplan-default dns=10.0.2.2\n") {
 				t.Errorf("handover summary missing\n%s", output)
+			}
+			wantSealed := tc.wantFail == ""
+			if strings.Contains(string(output), "SW_BENCH_CHECK nm_build_state pass") != wantSealed {
+				t.Errorf("unexpected seal result, want success %t\n%s", wantSealed, output)
+			}
+			if !wantSealed {
+				return
+			}
+			if files, err := os.ReadDir(filepath.Join(dir, "state/nm-on-disk")); err != nil || len(files) != 0 {
+				t.Errorf("persistent NetworkManager state = %v, %v", files, err)
+			}
+			for name, want := range stateFiles {
+				content, err := os.ReadFile(filepath.Join(dir, "var/lib/NetworkManager", name))
+				if err != nil || string(content) != want {
+					t.Errorf("live NetworkManager state %s = %q, %v, want %q", name, content, err, want)
+				}
 			}
 		})
 	}
@@ -1870,6 +1968,16 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 		// not prove that the dns check resolved through NetworkManager.
 		{name: "desktop build link still on networkd", desktop: true, files: desktopFiles,
 			config: map[string]string{"TEST_NETWORKD_SETUP": "configured"}, failed: []string{"nm_connection"}},
+		{name: "desktop networkd query fails with plausible data", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_NETWORKD_RC": "1"}, failed: []string{"nm_connection"}},
+		{name: "desktop networkd query has no setup status", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_NETWORKD_SETUP": ""}, failed: []string{"nm_connection"}},
+		{name: "desktop networkd query reports the wrong link", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_NETWORKD_LINK": "ens4"}, failed: []string{"nm_connection"}},
+		{name: "desktop resolved query fails with plausible data", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_DNS_RC": "1"}, failed: []string{"nm_connection"}},
+		{name: "desktop resolved query has no current DNS", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_DNS": ""}, failed: []string{"nm_connection"}},
 		{name: "desktop build link on another NetworkManager profile", desktop: true, files: desktopFiles,
 			config: map[string]string{"TEST_NM_LIVE": "Wired connection 1"}, failed: []string{"nm_connection"}},
 		{name: "desktop left on systemd-networkd", desktop: true, files: map[string]string{
@@ -1996,11 +2104,17 @@ case "${0##*/}" in
         done ;;
     ip) [ "$*" != "-4 route show default" ] || echo 'default via 10.0.2.2 dev ens3 proto dhcp metric 100' ;;
     nmcli) [ "$*" != "-g GENERAL.CONNECTION device show ens3" ] || echo "$TEST_NM_LIVE" ;;
-    networkctl) [ "$1" != list ] || echo "2 ens3 ether routable $TEST_NETWORKD_SETUP" ;;
+    networkctl)
+        [ "$1" != list ] || echo "2 ${TEST_NETWORKD_LINK:-ens3} ether routable $TEST_NETWORKD_SETUP"
+        exit "${TEST_NETWORKD_RC:-0}" ;;
+    resolvectl)
+        [ "$*" = "dns ens3" ] || exit 0
+        printf 'Link 2 (ens3): %s\n' "$TEST_DNS"
+        exit "${TEST_DNS_RC:-0}" ;;
     *) exit 99 ;;
 esac
 `
-			for _, command := range []string{"sudo", "findmnt", "lsblk", "df", "systemctl", "ssh-keygen", "sshd", "netplan", "ip", "nmcli", "networkctl"} {
+			for _, command := range []string{"sudo", "findmnt", "lsblk", "df", "systemctl", "ssh-keygen", "sshd", "netplan", "ip", "nmcli", "networkctl", "resolvectl"} {
 				writeQemuTestFile(t, dir, "bin/"+command, shim, 0o700)
 			}
 			env := map[string]string{
@@ -2025,6 +2139,7 @@ esac
 				"TEST_NETPLAN_LOG":       filepath.Join(dir, "netplan.log"),
 				"TEST_NM_LIVE":           "netplan-default",
 				"TEST_NETWORKD_SETUP":    "unmanaged",
+				"TEST_DNS":               "10.0.2.2",
 			}
 			if tc.desktop {
 				env["SW_UBUNTU_TYPE"] = "desktop"

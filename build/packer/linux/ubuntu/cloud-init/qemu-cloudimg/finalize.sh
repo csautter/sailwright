@@ -5,6 +5,47 @@
 # variables. Any failed step fails the build.
 set -eu
 
+networkd_released() {
+	status=$(networkctl list --no-legend --no-pager "$1") || return 1
+	printf '%s\n' "$status" | awk -v link="$1" '
+		NR == 1 && NF == 5 && $1 ~ /^[1-9][0-9]*$/ && $2 == link && $5 == "unmanaged" { released = 1 }
+		END { exit !(NR == 1 && released) }'
+}
+
+link_dns() {
+	status=$(resolvectl dns "$1") || return 1
+	dns=$(printf '%s\n' "$status" | awk -v link="$1" '
+		NR == 1 {
+			if ($1 != "Link" || $2 !~ /^[1-9][0-9]*$/ || $3 != "(" link "):") exit 1
+			start = 4
+		}
+		NR > 1 {
+			if ($0 !~ /^[[:blank:]]/) exit 1
+			start = 1
+		}
+		{ for (i = start; i <= NF; i++) dns = dns (dns == "" ? "" : " ") $i }
+		END { print dns }') || return 1
+	if [ "$2" = empty ]; then
+		[ -z "$dns" ]
+	else
+		[ -n "$dns" ] && printf '%s\n' "$dns"
+	fi
+}
+
+# Run the poll in its own process group so a slow query, including one
+# blocked in D-Bus, cannot outlive the poll deadline.
+if [ "${1:-}" = --poll ]; then
+	shift
+	until "$@"; do sleep 1; done
+	exit 0
+fi
+
+wait_for() {
+	limit=$1
+	shift
+	timeout --signal=KILL "$limit" sh "$0" --poll "$@" 2>/dev/null
+}
+
 echo 'SW_BENCH_PHASE finalize start'
 
 # Undo the build-only settings, as the installer template does.
@@ -73,9 +114,9 @@ sudo -A rm -f /etc/netplan/50-cloud-init.yaml
 if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
 	wait_online_diagnostics() {
 		echo '$ systemctl --failed'
-		timeout 10 systemctl --failed --no-pager --plain --no-legend 2>&1 | head -n 10
+		timeout --signal=KILL 10 systemctl --failed --no-pager --plain --no-legend 2>&1 | head -n 10
 		echo '$ journalctl -u systemd-networkd-wait-online.service'
-		timeout 10 sudo -A journalctl -b -u systemd-networkd-wait-online.service --no-pager -n 10 -o short-monotonic || true
+		sudo -A timeout --signal=KILL 10 journalctl -b -u systemd-networkd-wait-online.service --no-pager -n 10 -o short-monotonic || true
 	}
 
 	# Bounded, on failure only.
@@ -88,17 +129,17 @@ if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
 			echo '$ ls -l /etc/resolv.conf'
 			ls -l /etc/resolv.conf 2>&1
 			echo '$ resolvectl status'
-			timeout 10 resolvectl status --no-pager 2>&1 | head -n 20
+			timeout --signal=KILL 10 resolvectl status --no-pager 2>&1 | head -n 20
 			echo '$ networkctl list'
-			timeout 10 networkctl list --no-pager 2>&1
+			timeout --signal=KILL 10 networkctl list --no-pager 2>&1
 			echo '$ nmcli device'
-			timeout 10 nmcli -t -f DEVICE,STATE,CONNECTION device 2>&1
+			timeout --signal=KILL 10 nmcli -t -f DEVICE,STATE,CONNECTION device 2>&1
 			echo "\$ nmcli -t -f IP4.DNS device show ${network_link:-}"
-			timeout 10 nmcli -t -f IP4.DNS device show ${network_link:+"$network_link"} 2>&1
+			timeout --signal=KILL 10 nmcli -t -f IP4.DNS device show ${network_link:+"$network_link"} 2>&1
 			echo '$ NetworkManager --print-config (dns, rc-manager, plugins)'
-			timeout 10 sudo -A NetworkManager --print-config 2>&1 | grep -E '^[[:space:]]*(#[[:space:]]*)?(dns|rc-manager|plugins)=' || true
+			sudo -A timeout --signal=KILL 10 NetworkManager --print-config 2>&1 | grep -E '^[[:space:]]*(#[[:space:]]*)?(dns|rc-manager|plugins)=' || true
 			echo '$ journalctl -u NetworkManager (dns, dhcp, state)'
-			timeout 10 sudo -A journalctl -b -u NetworkManager.service --no-pager -o cat 2>&1 |
+			sudo -A timeout --signal=KILL 10 journalctl -b -u NetworkManager.service --no-pager -o cat 2>&1 |
 				grep -Ei 'dns|dhcp|state|send-updates' | tail -n 20
 		} 2>&1 | head -n 80 | sed 's/^/SW_NETWORK_DIAG /' >&2 || true
 	}
@@ -143,54 +184,26 @@ if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
 	network_link=$(ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
 	nm_profile=netplan-default
 
-	# Waits up to $1 seconds for the remaining command to succeed.
-	wait_for() {
-		wait_limit=$1
-		shift
-		wait_seconds=0
-		until "$@"; do
-			wait_seconds=$((wait_seconds + 1))
-			[ "$wait_seconds" -lt "$wait_limit" ] || return 1
-			sleep 1
-		done
-	}
-	networkd_released() {
-		case "$(networkctl list --no-legend --no-pager "$network_link" 2>/dev/null | awk '{ print $5; exit }')" in
-		'' | unmanaged) return 0 ;;
-		*) return 1 ;;
-		esac
-	}
-	link_dns() {
-		resolvectl dns "$network_link" 2>/dev/null | sed -n 's/^[^:]*:[[:space:]]*//p' | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'
-	}
-	link_without_dns() { [ -z "$(link_dns)" ]; }
-	link_with_dns() { [ -n "$(link_dns)" ]; }
-
 	[ -n "$network_link" ] || handover_failed 'no IPv4 default route'
 	sudo -A systemctl start NetworkManager.service || handover_failed 'could not start NetworkManager'
 	sudo -A networkctl reload || handover_failed 'could not reload systemd-networkd'
-	wait_for 30 networkd_released || handover_failed "systemd-networkd still manages $network_link"
-	# resolved flushes the link once it sees networkd let go; an empty DNS list
-	# shows it has. Not fatal: the link may have had no DNS to flush.
-	wait_for 10 link_without_dns || true
+	wait_for 30 networkd_released "$network_link" || handover_failed "could not confirm systemd-networkd released $network_link"
+	# A successful, empty reply is the baseline for attributing the DNS
+	# after activation to NetworkManager, even if DHCP returns the same servers.
+	wait_for 10 link_dns "$network_link" empty || handover_failed "could not confirm systemd-resolved cleared DNS for $network_link"
 	sudo -A nmcli general reload conf || handover_failed 'could not reload NetworkManager configuration'
 	sudo -A nmcli connection reload || handover_failed 'could not reload NetworkManager profiles'
 	sudo -A nmcli device set "$network_link" managed yes || handover_failed "NetworkManager could not manage $network_link"
-	# Activating again resends the DNS, should resolved have rejected the
-	# first update while it still saw networkd's link.
-	for attempt in 1 2; do
-		sudo -A nmcli --wait 60 connection up "$nm_profile" ifname "$network_link" >/dev/null ||
-			handover_failed "NetworkManager could not activate $nm_profile on $network_link"
-		nm-online -q -t 60 || handover_failed 'NetworkManager is not online'
-		if wait_for 30 link_with_dns; then
-			break
-		fi
-		[ "$attempt" -lt 2 ] || handover_failed "systemd-resolved has no DNS server for $network_link"
-	done
-	active_profile=$(nmcli -g GENERAL.CONNECTION device show "$network_link" 2>/dev/null || true)
+	sudo -A nmcli --wait 60 connection up "$nm_profile" ifname "$network_link" >/dev/null ||
+		handover_failed "NetworkManager could not activate $nm_profile on $network_link"
+	nm-online -q -t 60 || handover_failed 'NetworkManager is not online'
+	active_profile=$(timeout --signal=KILL 10 nmcli -g GENERAL.CONNECTION device show "$network_link") ||
+		handover_failed "could not query the NetworkManager profile for $network_link"
 	[ "$active_profile" = "$nm_profile" ] || handover_failed "$network_link is on ${active_profile:-no NetworkManager profile}"
-	networkd_released || handover_failed "systemd-networkd manages $network_link again"
-	echo "SW_NETWORK_HANDOVER $network_link NetworkManager=$nm_profile dns=$(link_dns | tr ' ' ',')"
+	dns=$(wait_for 30 link_dns "$network_link" present) ||
+		handover_failed "could not confirm systemd-resolved has DNS for $network_link"
+	wait_for 10 networkd_released "$network_link" || handover_failed "could not confirm $network_link remains unmanaged by systemd-networkd"
+	echo "SW_NETWORK_HANDOVER $network_link NetworkManager=$nm_profile dns=$(printf '%s' "$dns" | tr ' ' ',')"
 else
 	# The live SSH session keeps its systemd-networkd link until shutdown.
 	sudo -A netplan generate
@@ -248,5 +261,31 @@ sudo -A rm -f /var/lib/dbus/machine-id
 sudo -A truncate -s 0 /etc/machine-id
 sudo -A sh -c 'rm -f /etc/ssh/ssh_host_*'
 sudo -A rm -f /etc/sudoers.d/90-cloud-init-users /root/.ssh/authorized_keys /home/packer/.ssh/authorized_keys
+
+if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
+	# Keep the live daemon's state, including its lease, available in /run.
+	# Stay in the original directory across the bind mount to clean and
+	# check the disk copy. The mount stops after NetworkManager at shutdown,
+	# so renewals and shutdown writes also go to /run.
+	if ! sudo -A sh -e <<'SEAL_NETWORK_MANAGER'
+persistent_state=/var/lib/NetworkManager
+cd "$persistent_state"
+runtime_state=$(mktemp -d /run/sailwright-networkmanager.XXXXXX)
+cp -a . "$runtime_state"
+systemd-mount --type=none --options=bind --property=Before=NetworkManager.service "$runtime_state" "$persistent_state"
+pid=$(systemctl show -p MainPID --value NetworkManager.service)
+[ "$pid" -gt 0 ]
+[ "$runtime_state" -ef "/proc/$pid/root$persistent_state" ]
+[ ! . -ef "$persistent_state" ]
+find . -mindepth 1 -delete
+remaining=$(find . -mindepth 1 -print -quit)
+[ -z "$remaining" ]
+SEAL_NETWORK_MANAGER
+	then
+		echo 'SW_BENCH_CHECK nm_build_state fail could not clear and verify persistent NetworkManager state' >&2
+		exit 1
+	fi
+	echo 'SW_BENCH_CHECK nm_build_state pass persistent NetworkManager state is empty'
+fi
 
 echo 'SW_BENCH_PHASE finalize end'

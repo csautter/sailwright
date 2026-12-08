@@ -216,15 +216,14 @@ provides name resolution before it seals the image.
   which NetworkManager pushes its DNS before networkd releases the link
   leaves the link without DNS. NetworkManager uses systemd-resolved because
   `/etc/resolv.conf` links to the resolved stub, as on the installer desktop.
-- So `finalize.sh` hands the live link over explicitly and in order: `netplan
-  generate`, start NetworkManager, `networkctl reload` (networkd has no
-  `.network` file for the link any more and marks it unmanaged), wait up to
-  30 s for that and up to 10 s for resolved to flush the link, reload
-  NetworkManager's configuration and profiles, mark the link managed and
-  activate `netplan-default` on it with `nmcli connection up`. It then waits
-  for `nm-online` and up to 30 s for `resolvectl dns <link>` to list a
-  server, activating once more if resolved still has none, and requires the
-  link to be on `netplan-default` and not managed by networkd. Any failure
+- `finalize.sh` runs `netplan generate`, starts NetworkManager and reloads
+  networkd. It waits up to 30 s for `networkctl` to report the selected link
+  unmanaged and up to 10 s for a successful, empty DNS reply from resolved.
+  It reloads NetworkManager's configuration and profiles, marks the link
+  managed and activates `netplan-default`. It then waits for `nm-online`,
+  checks the active profile, waits up to 30 s for resolved to report DNS for
+  the link and verifies that networkd still reports it as unmanaged. Each
+  poll deadline includes time spent in the queries. Any failure
   stops the build with `SW_NETWORK_HANDOVER_FAILED` and a bounded
   `SW_NETWORK_DIAG` dump, including failed systemd units and the last ten
   journal lines for networkd's wait-online unit. Success prints
@@ -233,9 +232,9 @@ provides name resolution before it seals the image.
 - The sealed image boots into the same state without a race: networkd is
   disabled, so resolved never sees it manage the link and accepts
   NetworkManager's DNS. The `dns` guest check now resolves through
-  NetworkManager, and `nm_connection` requires both the offline rendering and
-  the live link on a NetworkManager `netplan-*` profile that networkd does not
-  manage.
+  NetworkManager. The `nm_connection` check requires the offline rendering,
+  a live NetworkManager `netplan-*` profile, a successful unmanaged status
+  from networkd and current DNS servers in resolved for the link.
 - A failed `network`, `dns` or desktop network check prints a bounded
   `SW_NETWORK_DIAG` dump: the `/etc/resolv.conf` link, `resolvectl`,
   `networkctl`, `nmcli` with the link's `IP4.DNS`, the `dns`, `rc-manager`
