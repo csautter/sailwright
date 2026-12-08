@@ -75,3 +75,22 @@ plugin v1.1.8 is already installed (`SAILWRIGHT_QEMU_ARGV_PLUGIN_DIR`,
 `PACKER_PLUGIN_PATH` or the default Packer plugin directories) and never
 downloads anything. To inspect a switch, write to a scratch directory:
 `capture.py plugin --install --out "$(mktemp -d)" --var perf_tcg_thread=single`.
+
+## Linux build defaults
+
+`linux-defaults/` records what the Linux QEMU Ubuntu build defaults of
+`sailwright build` render: server from the cloud image and desktop from the
+installer, each for amd64 and arm64. Each file holds the resolved install
+source, the `PKR_VAR_perf_*` environment the resolver sets and the
+`packer console` rendering of the template with that environment (the
+cloud image rendering leaves out the random `meta_data` instance ID). These
+fixtures follow the defaults: `TestLinuxQemuUbuntuDefaultsMatchGolden`
+compares them, and after an intended change to the defaults they are
+regenerated with
+
+```bash
+SAILWRIGHT_UPDATE_DEFAULTS_GOLDEN=1 go test ./pkg/build -run '^TestLinuxQemuUbuntuDefaultsMatchGolden$' -count=1
+```
+
+The fixtures above stay unchanged; see
+[ADR 0011](../../../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md).

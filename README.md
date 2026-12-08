@@ -311,6 +311,7 @@ next level of detail:
 - [Host Test Protocol](./docs/host-test-protocol.md) for preparing and starting a requested host test
 - [Benchmark Harness](./scripts/bench/README.md) for repeatable, adapter-based benchmark studies (`make test-bench`)
 - [Benchmarks](./docs/benchmarks/README.md) for the benchmark studies, their method and results
+- [Linux QEMU Ubuntu build defaults](./docs/adr/0011-linux-qemu-ubuntu-build-defaults.md) for the install source and switches `sailwright build` uses on Linux hosts
 - [Demo Recordings](./docs/demo-recordings.md) for how the quick-start
   recordings and website terminal demo are produced
 - [Managed Application Data](./docs/managed-application-data.md) for cache,

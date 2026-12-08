@@ -168,6 +168,37 @@ sailwright create ubuntu --type server --arch "$arch"
 sailwright start ubuntu --type server --arch "$arch"
 ```
 
+### Linux build defaults
+
+On Linux hosts, `sailwright build` uses the fastest validated settings for
+Ubuntu with QEMU; see
+[ADR 0011](../../../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md):
+
+| Build | Install source | `PKR_VAR_perf_*` set by sailwright |
+|-------|----------------|------------------------------------|
+| Server | `cloudimg` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_cloudimg_upgrade=batch`, `perf_unsafe_dpkg_io=true`, `perf_batch_apt=true`, `perf_mask_apt_timers=true` |
+| Desktop, or server with `--install-source installer` | `installer` | `perf_amd64_disk_interface=virtio-scsi` (amd64 only), `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_fstrim=true` |
+
+- `--install-source installer` or `--install-source cloudimg` always wins
+  over the default source. `build all` builds the server targets from the
+  cloud image; `--install-source cloudimg` still needs a single target.
+- Each exported `PKR_VAR_perf_*` variable overrides its default. With an
+  exported discard mode other than `unmap`, sailwright also leaves
+  `perf_disk_detect_zeroes` and `perf_fstrim` to the template.
+- `--legacy-defaults` or `SAILWRIGHT_LEGACY_BUILD_DEFAULTS=1` restores the
+  former defaults: the installer and no `PKR_VAR_perf_*` set by sailwright.
+- The defaults are set by `sailwright build` only. The wrapper scripts and
+  templates keep their own defaults, and macOS and Windows hosts are
+  unchanged.
+- The cloud image server default builds locally, without the prebuilt offer,
+  and rebuilds an existing installer image once.
+
+```bash
+sailwright build ubuntu --type server --arch amd64                            # cloud image with the defaults
+sailwright build ubuntu --type server --arch amd64 --install-source installer # installer with its defaults
+sailwright build ubuntu --type server --arch amd64 --legacy-defaults          # former defaults
+```
+
 Manual script usage:
 
 ```bash
@@ -349,8 +380,11 @@ the output and Packer can finish the build.
 
 QEMU Ubuntu Server builds on amd64 and arm64 can start from Canonical's
 pinned Noble cloud image instead of the live-server installer. The installer
-stays the default and its template, seed and QEMU arguments are unchanged; see
+template, seed and QEMU arguments are unchanged; see
 [ADR 0010](../../../../docs/adr/0010-ubuntu-cloud-image-install-source.md).
+`sailwright build` uses the cloud image by default on Linux hosts (see
+[Linux build defaults](#linux-build-defaults)); on macOS hosts and in the
+wrapper scripts the installer stays the default.
 
 ```bash
 sailwright build ubuntu --type server --arch amd64 --install-source cloudimg
