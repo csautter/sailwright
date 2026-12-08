@@ -417,6 +417,68 @@ class MarkdownTest(unittest.TestCase):
                     self.assertIn("unrecognized arguments", err.getvalue())
                     self.assertEqual(sorted(f.root.rglob("*")), before, (option, mode))
 
+    def test_errors_print_no_local_path_or_argument(self) -> None:
+        # Local names built at runtime from an address and a login: a temporary folder named after them
+        # holds the study, and the former path options get them as values. Neither may reach stderr.
+        address = ".".join(str(octet) for octet in (172, 16, 9, 44))
+        login = "".join(("bench", "user", "x"))
+        local = f"{login}@{address}"
+        modes = [["--markdown-only"]] + ([[]] if HAS_MATPLOTLIB else [])
+
+        def run(f: Fixture, *args: str) -> tuple[int, str]:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    code = f.main(*args)
+                except SystemExit as exit_:
+                    code = exit_.code
+            return code, err.getvalue()
+
+        def check(f: Fixture, code: int, err: str, expected: str) -> None:
+            self.assertEqual(code, 2)
+            self.assertIn(expected, err)
+            for text in (local, login, address, str(f.root), str(f.root.resolve()), tempfile.gettempdir()):
+                self.assertNotIn(text, err)
+            self.assertEqual(private_findings(err, [login]), [])
+
+        for mode in modes:
+            with self.subTest(case="results folder missing", mode=mode), Fixture({}) as f:
+                f.root = f.root / local
+                f.root.mkdir()
+                code, err = run(f, *mode)
+                check(f, code, err, f"cannot read {overview.PUBLISHED_RESULTS}: ")
+                self.assertEqual(list(f.root.iterdir()), [])
+            with self.subTest(case="page not writable", mode=mode), Fixture() as f:
+                (f.root / local).mkdir()
+                f.results.rename(f.root / local / "results")
+                f.root = f.root / local
+                (f.root / overview.PAGE_NAME).mkdir()
+                code, err = run(f, *mode)
+                check(f, code, err, f"cannot write {overview.PUBLISHED_PAGE}: ")
+            with self.subTest(case="invalid result file", mode=mode), Fixture() as f:
+                session = sorted(f.results.iterdir())[0]
+                with (session / "results.jsonl").open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"raw_log": str(f.root / local)}) + "\n")
+                code, err = run(f, *mode)
+                check(f, code, err, f"{overview.PUBLISHED_RESULTS}/{session.name}/results.jsonl does not match")
+            for option in ("--results", "--out"):
+                with self.subTest(case=option, mode=mode), Fixture() as f:
+                    before = sorted(f.root.rglob("*"))
+                    code, err = run(f, option, str(f.root / local), *mode)
+                    check(f, code, err, "bench: error: overview: unrecognized arguments\n")
+                    code, err = run(f, f"{option}={f.root / local}", *mode)
+                    check(f, code, err, "bench: error: overview: unrecognized arguments\n")
+                    code, err = run(f, "--markdown-only=" + local, *mode)
+                    check(f, code, err, "bench: error: overview: invalid arguments\n")
+                    self.assertEqual(sorted(f.root.rglob("*")), before)
+
+    def test_unexpected_errors_print_only_their_type(self) -> None:
+        login = "".join(("bench", "user", "x"))
+        with Fixture() as f, mock.patch.object(overview, "render_overview",
+                                               side_effect=RuntimeError(f"/home/{login}/x")):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(f.main("--markdown-only"), 2)
+        self.assertEqual(err.getvalue(), "bench: error: overview: unexpected RuntimeError\n")
+
     def test_empty_results(self) -> None:
         with Fixture({}) as f:
             f.results.mkdir()

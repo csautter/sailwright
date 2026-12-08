@@ -27,6 +27,7 @@ and ``plot``'s fixed SVG settings.
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -36,12 +37,17 @@ from typing import Any
 
 from . import plot
 from .adapter import APT_PROXY_MODES, CLOUDIMG_UPGRADE_MODES, INSTALL_SOURCES
-from .core import ARTIFACT_METRIC, REPO_ROOT, RESULTS_FILE, _is_upgrade_mode_detail, load_results
+from .core import ARTIFACT_METRIC, REPO_ROOT, RESULTS_FILE, BenchError, _is_upgrade_mode_detail, load_results
 
-STUDY_DIR = REPO_ROOT / "docs" / "benchmarks" / "qemu-linux-build"
+PUBLISHED_STUDY = "docs/benchmarks/qemu-linux-build"
+STUDY_DIR = REPO_ROOT / PUBLISHED_STUDY
 RESULTS_NAME = "results"
 PAGE_NAME = "overview.md"
 CHART_DIR_NAME = "overview"
+# Repository-relative published names: the only locations error messages may name.
+PUBLISHED_RESULTS = f"{PUBLISHED_STUDY}/{RESULTS_NAME}"
+PUBLISHED_PAGE = f"{PUBLISHED_STUDY}/{PAGE_NAME}"
+PUBLISHED_CHARTS = f"{PUBLISHED_STUDY}/{CHART_DIR_NAME}"
 SESSION_DIR_RE = re.compile(r"(\d{4})(\d{2})(\d{2})T\d{6}Z-([a-z0-9][a-z0-9-]*)")
 UPGRADE_DETAIL_RE = re.compile(r"mode=([a-z]+)")
 UNDETECTED_ACCELERATOR = "unknown"
@@ -168,7 +174,8 @@ def discover_sessions(results_dir: Path) -> list[tuple[Session, list[dict[str, A
     """Every session folder holding ``results.jsonl``, sorted by folder name, with its validated lines.
 
     Folders not named like a session are skipped with a warning on stderr that never names them:
-    a local folder name may hold a login or an address.
+    a local folder name may hold a login or an address. An invalid result file raises BenchError
+    naming only the session folder (it matches the session pattern) and the line, never a value.
     """
     sessions = []
     skipped = 0
@@ -178,7 +185,15 @@ def discover_sessions(results_dir: Path) -> list[tuple[Session, list[dict[str, A
         if not is_session_folder(path.name):
             skipped += 1
         elif (path / RESULTS_FILE).is_file():
-            sessions.append((Session(path.name), load_results(path / RESULTS_FILE)))
+            try:
+                records = load_results(path / RESULTS_FILE)
+            except json.JSONDecodeError as exc:
+                raise BenchError(f"{PUBLISHED_RESULTS}/{path.name}/{RESULTS_FILE} line {exc.lineno} is not JSON") from exc
+            except BenchError as exc:
+                raise BenchError(
+                    f"{PUBLISHED_RESULTS}/{path.name}/{RESULTS_FILE} does not match the result schema"
+                ) from exc
+            sessions.append((Session(path.name), records))
     if skipped:
         noun = "folder that does" if skipped == 1 else "folders that do"
         print(f"bench: warning: skipped {skipped} {noun} not match the session naming pattern", file=sys.stderr)

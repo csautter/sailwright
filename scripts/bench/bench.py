@@ -15,7 +15,9 @@ invalid (the summary lists the failed run ids); 2 for usage and harness
 errors, including unexpected ones (file system errors, an adapter that fails
 to import or construct), reported as ``bench: error: ...`` without a
 traceback. Set ``SAILWRIGHT_BENCH_DEBUG=1`` to also print the traceback of an
-unexpected error.
+unexpected error. ``overview`` errors never print local paths or argument
+values: they name only the published repository-relative locations and a
+short reason (unexpected errors print only their type).
 """
 
 from __future__ import annotations
@@ -45,14 +47,29 @@ from .core import (  # noqa: E402
 )
 
 
+OVERVIEW_ERROR = "bench: error: overview: "
+
+
+class _Parser(argparse.ArgumentParser):
+    """argparse, except that a parser marked ``neutral`` reports errors without echoing argument values."""
+
+    neutral = False
+
+    def error(self, message: str):
+        if self.neutral:
+            self.print_usage(sys.stderr)
+            self.exit(2, OVERVIEW_ERROR + "invalid arguments\n")
+        super().error(message)
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="bench", description="Generic, adapter-based benchmark harness.")
+    parser = _Parser(prog="bench", description="Generic, adapter-based benchmark harness.")
     parser.add_argument(
         "--bench-dir",
         type=Path,
         help="output root (default: $SAILWRIGHT_BENCH_DIR or a per-user cache directory)",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
 
     run = sub.add_parser("run", help="run a variant matrix")
     run.add_argument("--matrix", type=Path, required=True, help="JSON matrix file")
@@ -79,6 +96,7 @@ def _parser() -> argparse.ArgumentParser:
         "overview", help="write the published QEMU Linux build overview page and charts from every published session"
     )
     overview.add_argument("--markdown-only", action="store_true", help="write the Markdown only (no matplotlib needed)")
+    overview.neutral = True
     return parser
 
 
@@ -130,6 +148,11 @@ def cmd_plot(args: argparse.Namespace, bench_dir: Path) -> int:
     return 0
 
 
+def _reason(exc: OSError) -> str:
+    """A path-free reason for an OSError: its strerror (never ``str(exc)``, which holds the filename)."""
+    return exc.strerror or type(exc).__name__
+
+
 def cmd_overview(args: argparse.Namespace, bench_dir: Path) -> int:
     """The published overview.md (stdlib only) and overview/*.svg (matplotlib) from every published session.
 
@@ -141,30 +164,60 @@ def cmd_overview(args: argparse.Namespace, bench_dir: Path) -> int:
     # charts, so a failed run never leaves a page linking to charts that were not written.
     if not args.markdown_only and not plot.matplotlib_available():
         raise BenchError(plot.MATPLOTLIB_HINT)
+    # OSErrors are reported by published relative name and strerror only: their filename is local.
     study_dir = overview.STUDY_DIR
-    report = overview.load_overview(study_dir)
+    try:
+        report = overview.load_overview(study_dir)
+    except OSError as exc:
+        raise BenchError(f"cannot read {overview.PUBLISHED_RESULTS}: {_reason(exc)}") from exc
     if not args.markdown_only:
-        for path in overview.write_charts(report, study_dir):
+        try:
+            charts = overview.write_charts(report, study_dir)
+        except OSError as exc:
+            raise BenchError(f"cannot write an overview chart in {overview.PUBLISHED_CHARTS}: {_reason(exc)}") from exc
+        for path in charts:
             print(f"wrote {path.relative_to(study_dir).as_posix()}")
-    page = overview.write_markdown(report, study_dir, existing_charts_only=args.markdown_only)
+    try:
+        page = overview.write_markdown(report, study_dir, existing_charts_only=args.markdown_only)
+    except OSError as exc:
+        raise BenchError(f"cannot write {overview.PUBLISHED_PAGE}: {_reason(exc)}") from exc
     print(f"wrote {page.relative_to(study_dir).as_posix()}")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args, unknown = parser.parse_known_args(argv)
+    if unknown:
+        if args.command == "overview":
+            parser.print_usage(sys.stderr)
+            parser.exit(2, OVERVIEW_ERROR + "unrecognized arguments\n")
+        parser.error("unrecognized arguments: " + " ".join(unknown))
     bench_dir = args.bench_dir or default_bench_dir()
     handler = {"run": cmd_run, "reparse": cmd_reparse, "plot": cmd_plot, "overview": cmd_overview}[args.command]
     try:
         return handler(args, bench_dir)
     except (BenchError, AdapterError, ValueError) as exc:
+        if args.command == "overview" and type(exc) is not BenchError:
+            # Only the overview's own BenchError messages are path-free by construction.
+            return _overview_failure(exc)
         print(f"bench: error: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:  # noqa: BLE001 - OSError, broken adapter import or constructor: harness error, never 1
+        if args.command == "overview":
+            return _overview_failure(exc)
         if os.environ.get("SAILWRIGHT_BENCH_DEBUG"):
             traceback.print_exc()
         print(f"bench: error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
+
+
+def _overview_failure(exc: Exception) -> int:
+    """An unexpected overview error, by type only: its message may hold a local path."""
+    if os.environ.get("SAILWRIGHT_BENCH_DEBUG"):
+        traceback.print_exc()
+    print(f"{OVERVIEW_ERROR}unexpected {type(exc).__name__}", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":
