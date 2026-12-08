@@ -369,16 +369,28 @@ if [ "${SW_INSTALL_SOURCE:-installer}" = cloudimg ]; then
 		fi
 		sudo -A rm -rf "$nm_root"
 
-		networkd_enabled=
-		for unit in systemd-networkd.service systemd-networkd-wait-online.service; do
-			if [ "$(systemctl is-enabled "$unit" 2>/dev/null || true)" = enabled ]; then
-				networkd_enabled="$networkd_enabled $unit"
-			fi
+		online_issues=
+		for unit in systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service; do
+			unit_state=$(systemctl is-enabled "$unit" 2>/dev/null || true)
+			case "$unit_state" in
+			disabled | masked) ;;
+			*) online_issues="$online_issues $unit=${unit_state:-unknown}" ;;
+			esac
 		done
-		if [ -z "$networkd_enabled" ]; then
-			check_result networkd_disabled pass "systemd-networkd and its wait-online unit are not enabled"
+		# Inspect the effective dependencies too, including generator output.
+		online_wants=$(systemctl show -p Wants --value network-online.target 2>/dev/null || true)
+		nm_wait_state=$(systemctl is-enabled NetworkManager-wait-online.service 2>/dev/null || true)
+		case " $online_wants " in
+		*" systemd-networkd-wait-online.service "*) online_issues="$online_issues network-online.target wants systemd-networkd-wait-online.service" ;;
+		esac
+		case "$nm_wait_state: $online_wants " in
+		enabled:*" NetworkManager-wait-online.service "*) ;;
+		*) online_issues="$online_issues expected enabled NetworkManager-wait-online.service in network-online.target wants (state=${nm_wait_state:-unknown})" ;;
+		esac
+		if [ -z "$online_issues" ]; then
+			check_result networkd_disabled pass "systemd-networkd disabled, network-online.target wants NetworkManager-wait-online.service"
 		else
-			check_result networkd_disabled fail "enabled:$networkd_enabled"
+			check_result networkd_disabled fail "${online_issues# }"
 			network_diagnostics
 		fi
 

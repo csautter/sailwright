@@ -643,13 +643,6 @@ func TestUbuntuCloudImageFinalizeNetworkHandover(t *testing.T) {
 		t.Skip("finalize.sh needs a Unix shell")
 	}
 
-	desktop := renderCloudImageTemplate(t, cloudImageTemplateVars("linux", "amd64", "amd64", map[string]string{
-		"ubuntu_type":          "desktop",
-		"build_output_dir":     "",
-		"artifact_output_path": "/cache/ubuntu/qemu-ubuntu-desktop-packer-amd64.qcow2",
-	})).Environment
-	server := renderCloudImageTemplate(t, cloudImageTemplateVars("linux", "amd64", "amd64", nil)).Environment
-
 	// sudo runs only commands on the test root and the network tools and
 	// records the rest. netplan models its backends: an NM profile per
 	// NetworkManager file, a networkd file otherwise. networkctl, nmcli and
@@ -664,8 +657,23 @@ case "${0##*/}" in
     sudo)
         shift
         case "$1" in nmcli|networkctl) exec "$@" ;; esac
+        case "$1 $2" in "journalctl -b"|"systemctl stop"|"systemctl reset-failed") exec "$@" ;; esac
         case "$*" in *"$TEST_ROOT"*) exec "$@" ;; esac
         cat >/dev/null ;;
+    systemctl)
+        case "$*" in
+            "stop systemd-networkd-wait-online.service") : > "$state/wait-stopped" ;;
+            "is-failed --quiet systemd-networkd-wait-online.service") [ -n "$TEST_WAIT_ONLINE_FAILED" ] ;;
+            "reset-failed systemd-networkd-wait-online.service") [ -e "$state/wait-stopped" ] ;;
+            "--failed --no-pager --plain --no-legend") echo 'systemd-networkd-wait-online.service loaded failed failed' ;;
+            *) exit 99 ;;
+        esac ;;
+    journalctl)
+        case "$*" in
+            "-b -u systemd-networkd-wait-online.service --no-pager -n 10 -o short-monotonic") echo 'wait-online journal' ;;
+            "-b -u NetworkManager.service --no-pager -o cat") ;;
+            *) exit 99 ;;
+        esac ;;
     netplan)
         [ "$1 $2" = "generate --root-dir" ] || exit 0
         [ -z "$TEST_NETPLAN_FAIL" ] || exit 1
@@ -714,42 +722,46 @@ case "${0##*/}" in
 esac
 `
 	const handover = "sudo -A systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service"
+	const stopWaitOnline = "sudo -A systemctl stop systemd-networkd-wait-online.service"
+	const resetWaitOnline = "sudo -A systemctl reset-failed systemd-networkd-wait-online.service"
 	const activate = "nmcli --wait 60 connection up netplan-default ifname ens3"
 	for _, tc := range []struct {
 		name        string
-		environment []string
+		ubuntuType  string
 		config      map[string]string
 		extra       bool
 		netplanFail bool
 		wantFail    string
 		wantUps     int
 	}{
-		{name: "desktop", environment: desktop, wantUps: 1},
-		{name: "desktop DNS after the second activation", environment: desktop,
+		{name: "desktop", ubuntuType: "desktop", wantUps: 1},
+		{name: "desktop with failed networkd wait-online", ubuntuType: "desktop",
+			config: map[string]string{"TEST_WAIT_ONLINE_FAILED": "true"}, wantUps: 1},
+		{name: "desktop DNS after the second activation", ubuntuType: "desktop",
 			config: map[string]string{"TEST_DNS_AFTER_UPS": "2"}, wantUps: 2},
-		{name: "desktop without DNS in resolved", environment: desktop,
+		{name: "desktop without DNS in resolved", ubuntuType: "desktop",
 			config:   map[string]string{"TEST_DNS_AFTER_UPS": "9"},
 			wantFail: "SW_NETWORK_HANDOVER_FAILED systemd-resolved has no DNS server for ens3", wantUps: 2},
-		{name: "desktop link kept by networkd", environment: desktop,
+		{name: "desktop link kept by networkd", ubuntuType: "desktop",
 			config:   map[string]string{"TEST_NETWORKD_KEEP": "true"},
 			wantFail: "SW_NETWORK_HANDOVER_FAILED systemd-networkd still manages ens3"},
-		{name: "desktop activation fails", environment: desktop,
+		{name: "desktop activation fails", ubuntuType: "desktop",
 			config:   map[string]string{"TEST_NM_UP_RC": "4"},
 			wantFail: "SW_NETWORK_HANDOVER_FAILED NetworkManager could not activate netplan-default on ens3", wantUps: 1},
-		{name: "desktop NetworkManager offline", environment: desktop,
+		{name: "desktop NetworkManager offline", ubuntuType: "desktop",
 			config:   map[string]string{"TEST_NM_ONLINE_RC": "1"},
 			wantFail: "SW_NETWORK_HANDOVER_FAILED NetworkManager is not online", wantUps: 1},
-		{name: "desktop link on another profile", environment: desktop,
+		{name: "desktop link on another profile", ubuntuType: "desktop",
 			config:   map[string]string{"TEST_NM_PROFILE": "Wired connection 1"},
 			wantFail: "SW_NETWORK_HANDOVER_FAILED ens3 is on Wired connection 1", wantUps: 1},
-		{name: "desktop without default route", environment: desktop,
+		{name: "desktop without default route", ubuntuType: "desktop",
 			config:   map[string]string{"TEST_NO_ROUTE": "true"},
 			wantFail: "SW_NETWORK_HANDOVER_FAILED no IPv4 default route"},
-		{name: "desktop netplan still renders networkd", environment: desktop, extra: true,
+		{name: "desktop netplan still renders networkd", ubuntuType: "desktop", extra: true,
 			wantFail: "SW_NETWORK_HANDOVER_FAILED rendered NetworkManager profiles for e*: 1, networkd files: 1"},
-		{name: "desktop netplan render fails", environment: desktop, netplanFail: true,
+		{name: "desktop netplan render fails", ubuntuType: "desktop", netplanFail: true,
 			wantFail: "SW_NETWORK_HANDOVER_FAILED netplan could not render the persisted configuration"},
-		{name: "server", environment: server},
+		{name: "server", ubuntuType: "server"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -764,22 +776,18 @@ esac
 			if tc.extra {
 				writeQemuTestFile(t, dir, "etc/netplan/60-extra.yaml", "network: {}\n", 0o600)
 			}
-			for _, command := range []string{"sudo", "netplan", "ip", "networkctl", "nmcli", "resolvectl", "nm-online", "sleep"} {
+			for _, command := range []string{"sudo", "systemctl", "journalctl", "netplan", "ip", "networkctl", "nmcli", "resolvectl", "nm-online", "sleep"} {
 				writeQemuTestFile(t, dir, "bin/"+command, shim, 0o700)
 			}
 			calls := filepath.Join(dir, "calls")
 			cmd := exec.Command("sh", filepath.Join(dir, "finalize.sh"))
-			for _, entry := range tc.environment {
-				if !strings.HasPrefix(entry, "SW_MASK_APT_TIMERS=") {
-					cmd.Env = append(cmd.Env, entry)
-				}
+			cmd.Env = []string{
+				"SW_UBUNTU_TYPE=" + tc.ubuntuType,
+				"SW_DISK_SIZE_BYTES=21474836480",
+				"PATH=" + filepath.Join(dir, "bin") + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"TEST_CALLS=" + calls,
+				"TEST_ROOT=" + dir,
 			}
-			cmd.Env = append(cmd.Env,
-				"SW_MASK_APT_TIMERS=false",
-				"PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"TEST_CALLS="+calls,
-				"TEST_ROOT="+dir,
-			)
 			if tc.netplanFail {
 				cmd.Env = append(cmd.Env, "TEST_NETPLAN_FAIL=true")
 			}
@@ -803,6 +811,16 @@ esac
 			}
 			disabled := strings.Contains(string(raw), handover+"\n")
 			ups := strings.Count(string(raw), "\n"+activate+"\n")
+			stoppedAt := slices.Index(callLines, stopWaitOnline)
+			resetAt := slices.Index(callLines, resetWaitOnline)
+			wantStop := tc.ubuntuType == "desktop" && tc.wantFail == ""
+			wantReset := tc.config["TEST_WAIT_ONLINE_FAILED"] != ""
+			if (stoppedAt >= 0) != wantStop || (resetAt >= 0) != wantReset ||
+				(wantStop && stoppedAt <= slices.Index(callLines, handover)) ||
+				(wantReset && resetAt <= stoppedAt) ||
+				strings.Count(string(raw), "sudo -A systemctl reset-failed") != strings.Count(string(raw), resetWaitOnline) {
+				t.Errorf("wait-online stop/reset order or scope is wrong\n%s", raw)
+			}
 
 			if tc.name == "server" {
 				if !slices.Equal(netplanCalls, []string{"sudo -A netplan generate"}) || disabled || ups != 0 ||
@@ -855,9 +873,17 @@ esac
 				t.Errorf("handover units changed %t with failure %q\n%s", disabled, tc.wantFail, raw)
 			}
 			diagnostics := strings.Count(string(output), "SW_NETWORK_DIAG ")
-			live := tc.wantFail != "" && !strings.Contains(tc.wantFail, "render")
-			if (diagnostics > 0) != live || diagnostics > 80 {
+			wantDiagnostics := tc.wantFail != "" || wantReset
+			if (diagnostics > 0) != wantDiagnostics || diagnostics > 80 {
 				t.Errorf("%d network diagnostic lines with failure %q\n%s", diagnostics, tc.wantFail, output)
+			}
+			for _, line := range []string{
+				"SW_NETWORK_DIAG systemd-networkd-wait-online.service loaded failed failed",
+				"SW_NETWORK_DIAG wait-online journal",
+			} {
+				if strings.Contains(string(output), line) != wantDiagnostics {
+					t.Errorf("expected diagnostic %q present = %t\n%s", line, wantDiagnostics, output)
+				}
 			}
 			if tc.wantFail == "" && !strings.Contains(string(output), "SW_NETWORK_HANDOVER ens3 NetworkManager=netplan-default dns=10.0.2.2\n") {
 				t.Errorf("handover summary missing\n%s", output)
@@ -1858,6 +1884,15 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 			"etc/netplan/60-extra.yaml":              "network: {}\n",
 			"lib/systemd/system/gdm3.service":        "",
 		}, failed: []string{"nm_connection"}},
+		{name: "desktop with networkd socket enabled", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_NETWORKD_SOCKET": "enabled"}, failed: []string{"networkd_disabled"}},
+		{name: "desktop with a generated networkd wait-online dependency", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_ONLINE_WANTS": "NetworkManager-wait-online.service systemd-networkd-wait-online.service"},
+			failed: []string{"networkd_disabled"}},
+		{name: "desktop without a NetworkManager wait-online dependency", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_ONLINE_WANTS": ""}, failed: []string{"networkd_disabled"}},
+		{name: "desktop with NetworkManager wait-online masked", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_NM_WAIT_STATE": "masked"}, failed: []string{"networkd_disabled"}},
 		{name: "desktop profile without the NIC match", desktop: true, files: desktopFiles,
 			config: map[string]string{"TEST_NM_MATCH": "lo"}, failed: []string{"nm_connection"}},
 		{name: "desktop netplan render fails", desktop: true, files: desktopFiles,
@@ -1934,8 +1969,11 @@ case "${0##*/}" in
             "show -p After --value ssh.service") echo "$TEST_HOST_KEY_AFTER" ;;
             get-default) echo "$TEST_DEFAULT_TARGET" ;;
             "is-enabled NetworkManager.service") echo "$TEST_NM_STATE" ;;
+            "is-enabled NetworkManager-wait-online.service") echo "$TEST_NM_WAIT_STATE" ;;
             "is-enabled systemd-networkd.service") echo "$TEST_NETWORKD_STATE" ;;
+            "is-enabled systemd-networkd.socket") echo "$TEST_NETWORKD_SOCKET" ;;
             "is-enabled systemd-networkd-wait-online.service") echo "$TEST_WAIT_ONLINE_STATE" ;;
+            "show -p Wants --value network-online.target") echo "$TEST_ONLINE_WANTS" ;;
             *) exit 99 ;;
         esac ;;
     ssh-keygen) : > "$7"; : > "$7.pub" ;;
@@ -1979,8 +2017,11 @@ esac
 				"TEST_PASSWORD_AUTH":     "yes",
 				"TEST_DEFAULT_TARGET":    "graphical.target",
 				"TEST_NM_STATE":          "enabled",
+				"TEST_NM_WAIT_STATE":     "enabled",
 				"TEST_NETWORKD_STATE":    "disabled",
+				"TEST_NETWORKD_SOCKET":   "disabled",
 				"TEST_WAIT_ONLINE_STATE": "disabled",
+				"TEST_ONLINE_WANTS":      "NetworkManager-wait-online.service",
 				"TEST_NETPLAN_LOG":       filepath.Join(dir, "netplan.log"),
 				"TEST_NM_LIVE":           "netplan-default",
 				"TEST_NETWORKD_SETUP":    "unmanaged",

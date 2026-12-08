@@ -71,51 +71,17 @@ sudo -A install -m 600 /tmp/90-sailwright-network.yaml /etc/netplan/90-sailwrigh
 rm -f /tmp/90-sailwright-network.yaml
 sudo -A rm -f /etc/netplan/50-cloud-init.yaml
 if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
-	# Prove the persisted configuration first, as netplan's generator renders
-	# it on every boot: rendered into an empty root, the netplan files must
-	# give NetworkManager a profile for the e* match and networkd nothing.
-	render_root=$(mktemp -d /tmp/sailwright-netplan.XXXXXX)
-	# shellcheck disable=SC2016
-	if ! sudo -A sh -c 'set -e; cd "$1"; mkdir -p etc lib; cp -a "$2" etc/netplan; if [ -d "$3" ]; then cp -a "$3" lib/netplan; fi; netplan generate --root-dir "$1"' \
-		sh "$render_root" /etc/netplan /usr/lib/netplan; then
-		echo 'SW_NETWORK_HANDOVER_FAILED netplan could not render the persisted configuration' >&2
-		sudo -A rm -rf "$render_root"
-		exit 1
-	fi
-	# shellcheck disable=SC2016
-	nm_profiles=$(sudo -A sh -c 'grep -lE "^interface-name=e\*;?\$" "$1"/run/NetworkManager/system-connections/netplan-*.nmconnection 2>/dev/null || true' sh "$render_root" | wc -l | tr -d ' ')
-	networkd_files=$(sudo -A find "$render_root/run/systemd/network" -type f 2>/dev/null | wc -l | tr -d ' ')
-	if [ "$nm_profiles" -eq 0 ] || [ "$networkd_files" -ne 0 ]; then
-		echo "SW_NETWORK_HANDOVER_FAILED rendered NetworkManager profiles for e*: $nm_profiles, networkd files: $networkd_files" >&2
-		sudo -A find "$render_root/run" -type f >&2 || true
-		sudo -A rm -rf "$render_root"
-		exit 1
-	fi
-	sudo -A rm -rf "$render_root"
-fi
+	wait_online_diagnostics() {
+		echo '$ systemctl --failed'
+		timeout 10 systemctl --failed --no-pager --plain --no-legend 2>&1 | head -n 10
+		echo '$ journalctl -u systemd-networkd-wait-online.service'
+		timeout 10 sudo -A journalctl -b -u systemd-networkd-wait-online.service --no-pager -n 10 -o short-monotonic || true
+	}
 
-# Writes the backend configuration under /run. A server applies nothing: the
-# live SSH session keeps its systemd-networkd link until shutdown. Every
-# systemctl daemon-reload reruns netplan's generator anyway, so a desktop
-# hands the live link to NetworkManager explicitly below.
-sudo -A netplan generate
-
-if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
-	# systemd-resolved accepts NetworkManager's per-link DNS only while
-	# systemd-networkd does not manage the link ("Link ... is managed"), and
-	# flushes the link's DNS once networkd lets the link go. NetworkManager
-	# does not resend rejected updates, so a takeover in the wrong order
-	# leaves the link without DNS. Hand over in order: networkd releases the
-	# link (it has no .network file for it any more), then NetworkManager
-	# activates the netplan profile and pushes its DHCP DNS to resolved. The
-	# sealed image boots the same way, with networkd disabled. The address
-	# returns from the same DHCP server, so the SSH session only pauses.
-	network_link=$(ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
-	nm_profile=netplan-default
-
-	# Bounded, on failure only: the state that decides name resolution.
+	# Bounded, on failure only.
 	network_diagnostics() {
 		{
+			wait_online_diagnostics
 			echo '$ ip -4 -o addr; ip -4 route'
 			ip -4 -o addr 2>&1
 			ip -4 route 2>&1
@@ -141,6 +107,42 @@ if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
 		network_diagnostics
 		exit 1
 	}
+
+	# Prove the persisted configuration first, as netplan's generator renders
+	# it on every boot: rendered into an empty root, the netplan files must
+	# give NetworkManager a profile for the e* match and networkd nothing.
+	render_root=$(mktemp -d /tmp/sailwright-netplan.XXXXXX)
+	# shellcheck disable=SC2016
+	if ! sudo -A sh -c 'set -e; cd "$1"; mkdir -p etc lib; cp -a "$2" etc/netplan; if [ -d "$3" ]; then cp -a "$3" lib/netplan; fi; netplan generate --root-dir "$1"' \
+		sh "$render_root" /etc/netplan /usr/lib/netplan; then
+		sudo -A rm -rf "$render_root"
+		handover_failed 'netplan could not render the persisted configuration'
+	fi
+	# shellcheck disable=SC2016
+	nm_profiles=$(sudo -A sh -c 'grep -lE "^interface-name=e\*;?\$" "$1"/run/NetworkManager/system-connections/netplan-*.nmconnection 2>/dev/null || true' sh "$render_root" | wc -l | tr -d ' ')
+	networkd_files=$(sudo -A find "$render_root/run/systemd/network" -type f 2>/dev/null | wc -l | tr -d ' ')
+	if [ "$nm_profiles" -eq 0 ] || [ "$networkd_files" -ne 0 ]; then
+		sudo -A find "$render_root/run" -type f >&2 || true
+		sudo -A rm -rf "$render_root"
+		handover_failed "rendered NetworkManager profiles for e*: $nm_profiles, networkd files: $networkd_files"
+	fi
+	sudo -A rm -rf "$render_root"
+
+	# Daemon reloads rerun netplan's generator, so hand over explicitly.
+	sudo -A netplan generate || handover_failed 'netplan could not generate the live configuration'
+
+	# systemd-resolved accepts NetworkManager's per-link DNS only while
+	# systemd-networkd does not manage the link ("Link ... is managed"), and
+	# flushes the link's DNS once networkd lets the link go. NetworkManager
+	# does not resend rejected updates, so a takeover in the wrong order
+	# leaves the link without DNS. Hand over in order: networkd releases the
+	# link (it has no .network file for it any more), then NetworkManager
+	# activates the netplan profile and pushes its DHCP DNS to resolved. The
+	# sealed image boots the same way, with networkd disabled. The address
+	# returns from the same DHCP server, so the SSH session only pauses.
+	network_link=$(ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+	nm_profile=netplan-default
+
 	# Waits up to $1 seconds for the remaining command to succeed.
 	wait_for() {
 		wait_limit=$1
@@ -165,15 +167,15 @@ if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
 	link_with_dns() { [ -n "$(link_dns)" ]; }
 
 	[ -n "$network_link" ] || handover_failed 'no IPv4 default route'
-	sudo -A systemctl start NetworkManager.service
-	sudo -A networkctl reload
+	sudo -A systemctl start NetworkManager.service || handover_failed 'could not start NetworkManager'
+	sudo -A networkctl reload || handover_failed 'could not reload systemd-networkd'
 	wait_for 30 networkd_released || handover_failed "systemd-networkd still manages $network_link"
 	# resolved flushes the link once it sees networkd let go; an empty DNS list
 	# shows it has. Not fatal: the link may have had no DNS to flush.
 	wait_for 10 link_without_dns || true
-	sudo -A nmcli general reload conf
-	sudo -A nmcli connection reload
-	sudo -A nmcli device set "$network_link" managed yes
+	sudo -A nmcli general reload conf || handover_failed 'could not reload NetworkManager configuration'
+	sudo -A nmcli connection reload || handover_failed 'could not reload NetworkManager profiles'
+	sudo -A nmcli device set "$network_link" managed yes || handover_failed "NetworkManager could not manage $network_link"
 	# Activating again resends the DNS, should resolved have rejected the
 	# first update while it still saw networkd's link.
 	for attempt in 1 2; do
@@ -189,15 +191,26 @@ if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
 	[ "$active_profile" = "$nm_profile" ] || handover_failed "$network_link is on ${active_profile:-no NetworkManager profile}"
 	networkd_released || handover_failed "systemd-networkd manages $network_link again"
 	echo "SW_NETWORK_HANDOVER $network_link NetworkManager=$nm_profile dns=$(link_dns | tr ' ' ',')"
+else
+	# The live SSH session keeps its systemd-networkd link until shutdown.
+	sudo -A netplan generate
 fi
 printf '%s\n' 'network: {config: disabled}' | sudo -A tee /etc/cloud/cloud.cfg.d/99-sailwright-disable-network-config.cfg >/dev/null
 
 if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
-	# Without --now: networkd keeps serving the live SSH session until shutdown.
-	# Disabling it also drops systemd-networkd-wait-online from
-	# network-online.target, so boot does not wait for an idle networkd.
+	# Leave the daemon and socket running until shutdown. The NetworkManager
+	# unit also enables its wait-online service for network-online.target.
 	sudo -A systemctl enable NetworkManager.service
 	sudo -A systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service
+	# A networkd restart can re-run its bound wait-online unit during the
+	# package install. The link now belongs to NetworkManager and there is
+	# nothing left for networkd to wait for. Stop the retired unit and clear
+	# only its failure after logging it.
+	sudo -A systemctl stop systemd-networkd-wait-online.service
+	if systemctl is-failed --quiet systemd-networkd-wait-online.service; then
+		wait_online_diagnostics 2>&1 | sed 's/^/SW_NETWORK_DIAG /' >&2
+		sudo -A systemctl reset-failed systemd-networkd-wait-online.service
+	fi
 	sudo -A systemctl set-default graphical.target
 fi
 

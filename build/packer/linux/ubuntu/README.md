@@ -466,15 +466,17 @@ installer. See
   `apt_base`.
 - [finalize.sh](cloud-init/qemu-cloudimg/finalize.sh) hands the network to
   NetworkManager: netplan with `renderer: NetworkManager`, NetworkManager
-  enabled, `systemd-networkd`, its socket and `systemd-networkd-wait-online`
-  disabled and `graphical.target` as the default. It renders the persisted
+  and its wait-online service enabled, `systemd-networkd`, its socket and
+  `systemd-networkd-wait-online` disabled, and `graphical.target` as the
+  default. It renders the persisted
   netplan files offline with `netplan generate --root-dir` and fails if that
   yields no NetworkManager profile for the `e*` match or any networkd file.
   It then hands the live link over in order (networkd releases it, then
   NetworkManager activates `netplan-default`) and fails with
   `SW_NETWORK_HANDOVER_FAILED` unless NetworkManager is online on that
   profile and `systemd-resolved` lists a DNS server for the link within a
-  bounded wait. See
+  bounded wait. It then stops networkd's wait-online unit and logs and
+  clears its failed state if present. See
   [ADR 0011](../../../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md#network-handover-to-networkmanager)
   for why the order matters.
 - The image is `qemu-ubuntu-desktop-packer-<arch>.qcow2`, built in
@@ -485,7 +487,9 @@ installer. See
   and `cloud_init_netplan` to the desktop checks `gdm3` and `renderer`;
   `nm_connection` repeats the offline netplan rendering and requires the live
   link on a NetworkManager `netplan-*` profile that networkd does not manage,
-  so `dns` resolves through NetworkManager. A failed network, DNS or desktop
+  so `dns` resolves through NetworkManager. `networkd_disabled` also verifies
+  that `network-online.target` depends on NetworkManager's wait-online unit.
+  A failed network, DNS or desktop
   network check prints a bounded `SW_NETWORK_DIAG` state dump, including the
   `/etc/resolv.conf` link and NetworkManager's DNS settings.
 

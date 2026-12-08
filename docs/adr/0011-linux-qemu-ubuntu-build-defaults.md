@@ -226,9 +226,10 @@ provides name resolution before it seals the image.
   server, activating once more if resolved still has none, and requires the
   link to be on `netplan-default` and not managed by networkd. Any failure
   stops the build with `SW_NETWORK_HANDOVER_FAILED` and a bounded
-  `SW_NETWORK_DIAG` dump; success prints `SW_NETWORK_HANDOVER` with the
-  link's DNS servers. The DHCP server hands the same address back, so the
-  SSH session only pauses.
+  `SW_NETWORK_DIAG` dump, including failed systemd units and the last ten
+  journal lines for networkd's wait-online unit. Success prints
+  `SW_NETWORK_HANDOVER` with the link's DNS servers. The DHCP server hands
+  the same address back, so the SSH session only pauses.
 - The sealed image boots into the same state without a race: networkd is
   disabled, so resolved never sees it manage the link and accepts
   NetworkManager's DNS. The `dns` guest check now resolves through
@@ -243,10 +244,14 @@ provides name resolution before it seals the image.
   under `/run`.
 - It enables `NetworkManager.service`, sets `graphical.target` as the
   default and disables `systemd-networkd.service`, its socket and
-  `systemd-networkd-wait-online.service` without `--now`. With networkd
-  disabled, `network-online.target` no longer pulls in its wait-online unit,
-  so boot does not wait on an idle networkd. cloud-init network
-  configuration stays disabled.
+  `systemd-networkd-wait-online.service`. A package-triggered networkd
+  restart can rerun its bound wait-online unit. After the live handover,
+  finalize stops that unit and logs and clears its failed state if present.
+  Enabling NetworkManager also enables its wait-online unit for
+  `network-online.target`, and netplan's NetworkManager renderer creates no
+  networkd wait-online dependency. The `networkd_disabled` check verifies
+  the installed unit states and the target's effective dependencies.
+  Cloud-init network configuration stays disabled.
 - With validation on, the desktop adds the checks `gdm3`, `renderer`,
   `display_manager`, `default_target`, `network_manager`, `nm_connection`,
   `networkd_disabled` and `cloud_init_netplan`. The benchmark adapter requires
