@@ -191,26 +191,56 @@ build the desktop from the installer only.
 
 The cloud image brings up its NIC with systemd-networkd, and the Packer SSH
 session runs over that link. The sealed desktop must use NetworkManager, as
-the installer desktop does, without restarting the network under SSH.
+the installer desktop does, and the build must show that NetworkManager
+provides name resolution before it seals the image.
 
 - `finalize.sh` writes the persistent netplan file with
   `renderer: NetworkManager`, the same `e*` match and the DHCPv4/DHCPv6
-  settings as the server and removes the cloud-init netplan file. It does
-  not run `netplan generate` on the live system: that would replace the
-  build link's systemd-networkd configuration under `/run`, run
-  `systemctl daemon-reload` and reload udev while networkd and the freshly
-  installed NetworkManager both run, and an early build lost name
-  resolution in the live session that way. `/run` keeps the build's
-  configuration; netplan's systemd generator renders the new one on the
-  next boot.
-- To prove the handover before sealing, `finalize.sh` copies `/etc/netplan`
-  (and `/usr/lib/netplan`, if present) into an empty directory and runs
-  `netplan generate --root-dir` there. The build fails unless that yields a
-  NetworkManager profile matching `e*` and no systemd-networkd file. The
-  `nm_connection` guest check repeats the same offline rendering.
+  settings as the server and removes the cloud-init netplan file. It first
+  proves the persisted files offline: it copies `/etc/netplan` (and
+  `/usr/lib/netplan`, if present) into an empty directory, runs
+  `netplan generate --root-dir` there and fails unless that yields a
+  NetworkManager profile matching `e*` and no systemd-networkd file. netplan's
+  generator renders exactly that on every boot.
+- The takeover cannot be deferred to the next boot: netplan is also a systemd
+  generator, so every `systemctl daemon-reload`, including the implicit one
+  of `systemctl enable`, re-renders `/etc/netplan` into `/run` and
+  NetworkManager takes the link in the live session. Two early builds lost
+  name resolution that way, with NetworkManager owning the link and
+  systemd-resolved holding no DNS server for it. systemd-resolved refuses
+  per-link DNS over D-Bus while systemd-networkd manages the link (`Link ...
+  is managed`, `verify_unmanaged_link()` in `resolved-link-bus.c`) and
+  flushes the link's settings once networkd lets it go (`link_enter_unmanaged()`
+  in `resolved-link.c`). NetworkManager's resolved backend logs a rejected
+  update (`send-updates ... failed`) and does not resend it, so a takeover in
+  which NetworkManager pushes its DNS before networkd releases the link
+  leaves the link without DNS. NetworkManager uses systemd-resolved because
+  `/etc/resolv.conf` links to the resolved stub, as on the installer desktop.
+- So `finalize.sh` hands the live link over explicitly and in order: `netplan
+  generate`, start NetworkManager, `networkctl reload` (networkd has no
+  `.network` file for the link any more and marks it unmanaged), wait up to
+  30 s for that and up to 10 s for resolved to flush the link, reload
+  NetworkManager's configuration and profiles, mark the link managed and
+  activate `netplan-default` on it with `nmcli connection up`. It then waits
+  for `nm-online` and up to 30 s for `resolvectl dns <link>` to list a
+  server, activating once more if resolved still has none, and requires the
+  link to be on `netplan-default` and not managed by networkd. Any failure
+  stops the build with `SW_NETWORK_HANDOVER_FAILED` and a bounded
+  `SW_NETWORK_DIAG` dump; success prints `SW_NETWORK_HANDOVER` with the
+  link's DNS servers. The DHCP server hands the same address back, so the
+  SSH session only pauses.
+- The sealed image boots into the same state without a race: networkd is
+  disabled, so resolved never sees it manage the link and accepts
+  NetworkManager's DNS. The `dns` guest check now resolves through
+  NetworkManager, and `nm_connection` requires both the offline rendering and
+  the live link on a NetworkManager `netplan-*` profile that networkd does not
+  manage.
 - A failed `network`, `dns` or desktop network check prints a bounded
-  `SW_NETWORK_DIAG` dump of `resolvectl`, `networkctl`, `nmcli` and the
-  backend directories under `/run`, so the build log shows the cause.
+  `SW_NETWORK_DIAG` dump: the `/etc/resolv.conf` link, `resolvectl`,
+  `networkctl`, `nmcli` with the link's `IP4.DNS`, the `dns`, `rc-manager`
+  and `plugins` lines of `NetworkManager --print-config`, the last DNS, DHCP
+  and state lines of NetworkManager's journal and the backend directories
+  under `/run`.
 - It enables `NetworkManager.service`, sets `graphical.target` as the
   default and disables `systemd-networkd.service`, its socket and
   `systemd-networkd-wait-online.service` without `--now`. With networkd
@@ -243,9 +273,10 @@ package inventories differ like those of the two server images.
   `batch` mode, so its package versions follow the archive like the cloud
   image server.
 - Disabling networkd removes a fallback: a sealed desktop whose
-  NetworkManager does not start has no network. The build checks the
-  rendered configuration and the validator checks the enabled units, but
-  neither boots the sealed image.
+  NetworkManager does not start has no network. The build proves
+  NetworkManager's DNS on the live link and the validator checks the
+  rendered configuration and the enabled units, but neither boots the sealed
+  image.
 - The macOS wrapper keeps rejecting the cloud image desktop; UTM builds of
   the desktop stay on the installer.
 
