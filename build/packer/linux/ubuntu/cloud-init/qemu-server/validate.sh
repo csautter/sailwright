@@ -336,8 +336,8 @@ if [ "${SW_INSTALL_SOURCE:-installer}" = cloudimg ]; then
 		# finalize.sh hands the live link to NetworkManager before this runs.
 		# Require both halves: the persisted netplan files, rendered into an
 		# empty root as netplan's generator does on every boot, give
-		# NetworkManager a profile for the e* match and networkd nothing; and the
-		# live default-route link is on a NetworkManager netplan profile, is
+		# NetworkManager the netplan-default profile for the e* match and
+		# networkd nothing. The live link is on that profile, is
 		# unmanaged by networkd, and still has DNS servers in resolved.
 		nm_link=$(default_route_link)
 		nm_live=
@@ -351,18 +351,13 @@ if [ "${SW_INSTALL_SOURCE:-installer}" = cloudimg ]; then
 					END { if (NR != 1 || setup == "") exit 1; print setup }') || nm_networkd=unverified
 			fi
 			if nm_status=$(timeout --signal=KILL 10 resolvectl dns "$nm_link" 2>/dev/null) &&
-				printf '%s\n' "$nm_status" | awk -v link="$nm_link" '
-					NR == 1 && $1 == "Link" && $2 ~ /^[1-9][0-9]*$/ && $3 == "(" link "):" {
-						header = 1; servers = NF - 3; next
-					}
-					NR > 1 && /^[[:blank:]]/ { servers += NF; next }
-					{ exit 1 }
-					END { if (!header || !servers) exit 1 }'; then
+				nm_servers=$(printf '%s\n' "$nm_status" | python3 /tmp/sailwright-parse-link-dns.py "$nm_link") &&
+				[ -n "$nm_servers" ]; then
 				nm_dns=present
 			fi
 		fi
 		case "$nm_live:$nm_networkd:$nm_dns" in
-		netplan-*:unmanaged:present) nm_live_ok=true ;;
+		netplan-default:unmanaged:present) nm_live_ok=true ;;
 		*) nm_live_ok=false ;;
 		esac
 		nm_live_detail="live ${nm_link:-no default route}: ${nm_live:-no NetworkManager profile}, networkd $nm_networkd, resolved DNS $nm_dns"
@@ -370,11 +365,17 @@ if [ "${SW_INSTALL_SOURCE:-installer}" = cloudimg ]; then
 		# shellcheck disable=SC2016
 		if sudo -A sh -c 'set -e; cd "$1"; mkdir -p etc lib; cp -a "$2" etc/netplan; if [ -d "$3" ]; then cp -a "$3" lib/netplan; fi; netplan generate --root-dir "$1"' \
 			sh "$nm_root" /etc/netplan /usr/lib/netplan >/dev/null 2>&1; then
-			# shellcheck disable=SC2016
-			nm_connections=$(sudo -A sh -c 'grep -lE "^interface-name=e\*;?\$" "$1"/run/NetworkManager/system-connections/netplan-*.nmconnection 2>/dev/null || true' sh "$nm_root" | wc -l | tr -d ' ')
+			nm_match=missing
+			if sudo -A awk '
+				/^\[/ { section = $0 }
+				section == "[connection]" && $0 == "id=netplan-default" { profile = 1 }
+				section == "[match]" && /^interface-name=e\*;?$/ { match_name = 1 }
+				END { exit !(profile && match_name) }' "$nm_root/run/NetworkManager/system-connections/netplan-default.nmconnection" 2>/dev/null; then
+				nm_match=present
+			fi
 			networkd_files=$(sudo -A find "$nm_root/run/systemd/network" -type f 2>/dev/null | wc -l | tr -d ' ')
-			nm_detail="rendered NetworkManager profiles for e*: $nm_connections, networkd files: $networkd_files; $nm_live_detail"
-			if [ "$nm_connections" -gt 0 ] && [ "$networkd_files" = 0 ] && [ "$nm_live_ok" = true ]; then
+			nm_detail="rendered netplan-default profile for e*: $nm_match, networkd files: $networkd_files; $nm_live_detail"
+			if [ "$nm_match" = present ] && [ "$networkd_files" = 0 ] && [ "$nm_live_ok" = true ]; then
 				check_result nm_connection pass "$nm_detail"
 			else
 				check_result nm_connection fail "$nm_detail"

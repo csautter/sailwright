@@ -14,17 +14,7 @@ networkd_released() {
 
 link_dns() {
 	status=$(resolvectl dns "$1") || return 1
-	dns=$(printf '%s\n' "$status" | awk -v link="$1" '
-		NR == 1 {
-			if ($1 != "Link" || $2 !~ /^[1-9][0-9]*$/ || $3 != "(" link "):") exit 1
-			start = 4
-		}
-		NR > 1 {
-			if ($0 !~ /^[[:blank:]]/) exit 1
-			start = 1
-		}
-		{ for (i = start; i <= NF; i++) dns = dns (dns == "" ? "" : " ") $i }
-		END { print dns }') || return 1
+	dns=$(printf '%s\n' "$status" | python3 /tmp/sailwright-parse-link-dns.py "$1") || return 1
 	if [ "$2" = empty ]; then
 		[ -z "$dns" ]
 	else
@@ -151,7 +141,9 @@ if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
 
 	# Prove the persisted configuration first, as netplan's generator renders
 	# it on every boot: rendered into an empty root, the netplan files must
-	# give NetworkManager a profile for the e* match and networkd nothing.
+	# give NetworkManager the netplan-default profile for the e* match and
+	# networkd nothing.
+	nm_profile=netplan-default
 	render_root=$(mktemp -d /tmp/sailwright-netplan.XXXXXX)
 	# shellcheck disable=SC2016
 	if ! sudo -A sh -c 'set -e; cd "$1"; mkdir -p etc lib; cp -a "$2" etc/netplan; if [ -d "$3" ]; then cp -a "$3" lib/netplan; fi; netplan generate --root-dir "$1"' \
@@ -159,13 +151,16 @@ if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
 		sudo -A rm -rf "$render_root"
 		handover_failed 'netplan could not render the persisted configuration'
 	fi
-	# shellcheck disable=SC2016
-	nm_profiles=$(sudo -A sh -c 'grep -lE "^interface-name=e\*;?\$" "$1"/run/NetworkManager/system-connections/netplan-*.nmconnection 2>/dev/null || true' sh "$render_root" | wc -l | tr -d ' ')
 	networkd_files=$(sudo -A find "$render_root/run/systemd/network" -type f 2>/dev/null | wc -l | tr -d ' ')
-	if [ "$nm_profiles" -eq 0 ] || [ "$networkd_files" -ne 0 ]; then
+	if ! sudo -A awk '
+		/^\[/ { section = $0 }
+		section == "[connection]" && $0 == "id=netplan-default" { profile = 1 }
+		section == "[match]" && /^interface-name=e\*;?$/ { match_name = 1 }
+		END { exit !(profile && match_name) }' "$render_root/run/NetworkManager/system-connections/$nm_profile.nmconnection" ||
+		[ "$networkd_files" -ne 0 ]; then
 		sudo -A find "$render_root/run" -type f >&2 || true
 		sudo -A rm -rf "$render_root"
-		handover_failed "rendered NetworkManager profiles for e*: $nm_profiles, networkd files: $networkd_files"
+		handover_failed "expected rendered $nm_profile profile for e* and no networkd files; networkd files: $networkd_files"
 	fi
 	sudo -A rm -rf "$render_root"
 
@@ -182,7 +177,6 @@ if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
 	# sealed image boots the same way, with networkd disabled. The address
 	# returns from the same DHCP server, so the SSH session only pauses.
 	network_link=$(ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
-	nm_profile=netplan-default
 
 	[ -n "$network_link" ] || handover_failed 'no IPv4 default route'
 	sudo -A systemctl start NetworkManager.service || handover_failed 'could not start NetworkManager'

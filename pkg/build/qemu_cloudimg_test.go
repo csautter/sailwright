@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -684,7 +685,11 @@ case "${0##*/}" in
             name=$(basename "$file" .yaml)
             if grep -q 'renderer: NetworkManager' "$file"; then
                 mkdir -p "$3/run/NetworkManager/system-connections"
-                printf '[match]\ninterface-name=e*\n' > "$3/run/NetworkManager/system-connections/netplan-$name.nmconnection"
+                profiles=$3/run/NetworkManager/system-connections
+                printf '[connection]\nid=netplan-default\n[match]\ninterface-name=%s\n' "${TEST_NM_MATCH:-e*}" > "$profiles/netplan-default.nmconnection"
+                if [ -n "$TEST_NM_MATCH" ]; then
+                    printf '[connection]\nid=netplan-unrelated\n[match]\ninterface-name=e*;\n' > "$profiles/netplan-unrelated.nmconnection"
+                fi
             else
                 mkdir -p "$3/run/systemd/network"
                 printf '[Match]\nName=e*\n' > "$3/run/systemd/network/10-netplan-$name.network"
@@ -726,7 +731,7 @@ case "${0##*/}" in
                 : > "$state/dns-queried"
                 echo 'Link 2 (ens3):'
             else
-                echo 'Link 2 (ens3): 10.0.2.2'
+                printf 'Link 2 (ens3): %s\n' "${TEST_POST_DNS-10.0.2.2}"
             fi
             exit "${TEST_POST_DNS_RC:-0}"
         else
@@ -759,12 +764,20 @@ esac
 		wantUps     int
 	}{
 		{name: "desktop", ubuntuType: "desktop", wantUps: 1},
+		{name: "desktop with IPv4 and wrapped IPv6 DNS", ubuntuType: "desktop",
+			config: map[string]string{"TEST_POST_DNS": "10.0.2.2\n        " + netip.IPv6Loopback().String()}, wantUps: 1},
 		{name: "desktop with failed networkd wait-online", ubuntuType: "desktop",
 			config: map[string]string{"TEST_WAIT_ONLINE_FAILED": "true"}, wantUps: 1},
 		{name: "desktop DNS arrives on the next poll", ubuntuType: "desktop",
 			config: map[string]string{"TEST_DNS_DELAYED": "true"}, wantUps: 1},
 		{name: "desktop without DNS in resolved", ubuntuType: "desktop",
 			config:   map[string]string{"TEST_DNS_MISSING": "true"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED could not confirm systemd-resolved has DNS for ens3", wantUps: 1},
+		{name: "desktop with malformed DNS", ubuntuType: "desktop",
+			config:   map[string]string{"TEST_POST_DNS": "not-a-dns-address"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED could not confirm systemd-resolved has DNS for ens3", wantUps: 1},
+		{name: "desktop with valid and malformed DNS", ubuntuType: "desktop",
+			config:   map[string]string{"TEST_POST_DNS": "10.0.2.2\n        not-a-dns-address"},
 			wantFail: "SW_NETWORK_HANDOVER_FAILED could not confirm systemd-resolved has DNS for ens3", wantUps: 1},
 		{name: "desktop link kept by networkd", ubuntuType: "desktop",
 			config:   map[string]string{"TEST_NETWORKD_KEEP": "true"},
@@ -803,13 +816,16 @@ esac
 			config:   map[string]string{"TEST_NM_ONLINE_RC": "1"},
 			wantFail: "SW_NETWORK_HANDOVER_FAILED NetworkManager is not online", wantUps: 1},
 		{name: "desktop link on another profile", ubuntuType: "desktop",
-			config:   map[string]string{"TEST_NM_PROFILE": "Wired connection 1"},
-			wantFail: "SW_NETWORK_HANDOVER_FAILED ens3 is on Wired connection 1", wantUps: 1},
+			config:   map[string]string{"TEST_NM_PROFILE": "netplan-unrelated"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED ens3 is on netplan-unrelated", wantUps: 1},
 		{name: "desktop without default route", ubuntuType: "desktop",
 			config:   map[string]string{"TEST_NO_ROUTE": "true"},
 			wantFail: "SW_NETWORK_HANDOVER_FAILED no IPv4 default route"},
+		{name: "desktop e* match belongs to another rendered profile", ubuntuType: "desktop",
+			config:   map[string]string{"TEST_NM_MATCH": "lo"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED expected rendered netplan-default profile for e* and no networkd files; networkd files: 0"},
 		{name: "desktop netplan still renders networkd", ubuntuType: "desktop", extra: true,
-			wantFail: "SW_NETWORK_HANDOVER_FAILED rendered NetworkManager profiles for e*: 1, networkd files: 1"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED expected rendered netplan-default profile for e* and no networkd files; networkd files: 1"},
 		{name: "desktop netplan render fails", ubuntuType: "desktop", netplanFail: true,
 			wantFail: "SW_NETWORK_HANDOVER_FAILED netplan could not render the persisted configuration"},
 		{name: "desktop seal assertion detects persistent state", ubuntuType: "desktop",
@@ -828,6 +844,7 @@ esac
 			}
 			writeQemuTestFile(t, dir, "finalize.sh", finalize, 0o600)
 			writeQemuTestFile(t, dir, "tmp/sailwright-check-root-size.sh", "exit 0\n", 0o600)
+			writeQemuTestFile(t, dir, "tmp/sailwright-parse-link-dns.py", readRepoFile(t, ubuntuCloudImageSeedDir+"/parse-link-dns.py"), 0o600)
 			writeQemuTestFile(t, dir, "etc/netplan/50-cloud-init.yaml", "network: {}\n", 0o600)
 			if tc.extra {
 				writeQemuTestFile(t, dir, "etc/netplan/60-extra.yaml", "network: {}\n", 0o600)
@@ -862,6 +879,10 @@ esac
 				"TEST_CALLS=" + calls,
 				"TEST_ROOT=" + dir,
 				"TEST_FIND=" + find,
+			}
+			dns := "10.0.2.2"
+			if override, ok := tc.config["TEST_POST_DNS"]; ok {
+				dns = override
 			}
 			if tc.netplanFail {
 				cmd.Env = append(cmd.Env, "TEST_NETPLAN_FAIL=true")
@@ -967,8 +988,9 @@ esac
 					t.Errorf("expected diagnostic %q present = %t\n%s", line, wantDiagnostics, output)
 				}
 			}
-			if completedHandover && !strings.Contains(string(output), "SW_NETWORK_HANDOVER ens3 NetworkManager=netplan-default dns=10.0.2.2\n") {
-				t.Errorf("handover summary missing\n%s", output)
+			wantSummary := "SW_NETWORK_HANDOVER ens3 NetworkManager=netplan-default dns=" + strings.Join(strings.Fields(dns), ",") + "\n"
+			if strings.Contains(string(output), wantSummary) != completedHandover {
+				t.Errorf("handover summary %q, want present %t\n%s", wantSummary, completedHandover, output)
 			}
 			wantSealed := tc.wantFail == ""
 			if strings.Contains(string(output), "SW_BENCH_CHECK nm_build_state pass") != wantSealed {
@@ -1397,7 +1419,7 @@ func cloudImageWrapperFixture(t *testing.T, script string) string {
 	root := t.TempDir()
 	writeTemplateInto(t, root, readRepoFile(t, ubuntuQemuTemplatePath))
 	writeQemuTestFile(t, root, ubuntuCloudImageTemplatePath, readRepoFile(t, ubuntuCloudImageTemplatePath), 0o600)
-	for _, file := range []string{"user-data.pkrtpl", "meta-data.pkrtpl", "network-config.pkrtpl", "finalize.sh", "check-root-size.sh"} {
+	for _, file := range []string{"user-data.pkrtpl", "meta-data.pkrtpl", "network-config.pkrtpl", "finalize.sh", "check-root-size.sh", "parse-link-dns.py"} {
 		path := ubuntuCloudImageSeedDir + "/" + file
 		writeQemuTestFile(t, root, path, readRepoFile(t, path), 0o600)
 	}
@@ -1964,6 +1986,8 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 	}{
 		{name: "sealed image with upstream boot partitions"},
 		{name: "desktop handed over to NetworkManager", desktop: true, files: desktopFiles},
+		{name: "desktop with IPv4 and wrapped IPv6 DNS", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_DNS": "10.0.2.2\n        " + netip.IPv6Loopback().String()}},
 		// finalize.sh hands the live link over; the persisted files alone do
 		// not prove that the dns check resolved through NetworkManager.
 		{name: "desktop build link still on networkd", desktop: true, files: desktopFiles,
@@ -1978,8 +2002,14 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 			config: map[string]string{"TEST_DNS_RC": "1"}, failed: []string{"nm_connection"}},
 		{name: "desktop resolved query has no current DNS", desktop: true, files: desktopFiles,
 			config: map[string]string{"TEST_DNS": ""}, failed: []string{"nm_connection"}},
+		{name: "desktop resolved query has malformed DNS", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_DNS": "not-a-dns-address"}, failed: []string{"nm_connection"}},
+		{name: "desktop resolved query has valid and malformed DNS", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_DNS": "10.0.2.2\n        not-a-dns-address"}, failed: []string{"nm_connection"}},
 		{name: "desktop build link on another NetworkManager profile", desktop: true, files: desktopFiles,
 			config: map[string]string{"TEST_NM_LIVE": "Wired connection 1"}, failed: []string{"nm_connection"}},
+		{name: "desktop build link on another netplan profile", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_NM_LIVE": "netplan-unrelated"}, failed: []string{"nm_connection"}},
 		{name: "desktop left on systemd-networkd", desktop: true, files: map[string]string{
 			"etc/netplan/50-cloud-init.yaml": "network: {}\n",
 		}, config: map[string]string{
@@ -2001,7 +2031,7 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 			config: map[string]string{"TEST_ONLINE_WANTS": ""}, failed: []string{"networkd_disabled"}},
 		{name: "desktop with NetworkManager wait-online masked", desktop: true, files: desktopFiles,
 			config: map[string]string{"TEST_NM_WAIT_STATE": "masked"}, failed: []string{"networkd_disabled"}},
-		{name: "desktop profile without the NIC match", desktop: true, files: desktopFiles,
+		{name: "desktop e* match belongs to another rendered profile", desktop: true, files: desktopFiles,
 			config: map[string]string{"TEST_NM_MATCH": "lo"}, failed: []string{"nm_connection"}},
 		{name: "desktop netplan render fails", desktop: true, files: desktopFiles,
 			config: map[string]string{"TEST_NETPLAN_FAIL": "true"}, failed: []string{"nm_connection"}},
@@ -2027,6 +2057,7 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 				validator = strings.ReplaceAll(validator, path, dir+path)
 			}
 			writeQemuTestFile(t, dir, "tmp/sailwright-check-root-size.sh", readRepoFile(t, ubuntuCloudImageSeedDir+"/check-root-size.sh"), 0o600)
+			writeQemuTestFile(t, dir, "tmp/sailwright-parse-link-dns.py", readRepoFile(t, ubuntuCloudImageSeedDir+"/parse-link-dns.py"), 0o600)
 			// Only the cloud image checks matter here: stop the generic checks early.
 			start := strings.Index(validator, "# Cloud image builds")
 			if start < 0 {
@@ -2096,7 +2127,11 @@ case "${0##*/}" in
             name=$(basename "$file" .yaml)
             if grep -q 'renderer: NetworkManager' "$file"; then
                 mkdir -p "$3/run/NetworkManager/system-connections"
-                printf '[match]\ninterface-name=%s\n' "${TEST_NM_MATCH:-e*}" > "$3/run/NetworkManager/system-connections/netplan-$name.nmconnection"
+                profiles=$3/run/NetworkManager/system-connections
+                printf '[connection]\nid=netplan-default\n[match]\ninterface-name=%s;\n' "${TEST_NM_MATCH:-e*}" > "$profiles/netplan-default.nmconnection"
+                if [ -n "$TEST_NM_MATCH" ]; then
+                    printf '[connection]\nid=netplan-unrelated\n[match]\ninterface-name=e*;\n' > "$profiles/netplan-unrelated.nmconnection"
+                fi
             else
                 mkdir -p "$3/run/systemd/network"
                 printf '[Match]\nName=e*\n' > "$3/run/systemd/network/10-netplan-$name.network"
