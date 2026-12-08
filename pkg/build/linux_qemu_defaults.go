@@ -140,3 +140,44 @@ func linuxQemuUbuntuDefaultEnv(config VirtualMachineConfig) []string {
 	}
 	return env
 }
+
+// cloudimgUpgradeEnvVar selects the cloud image upgrade mode of the wrapper.
+const cloudimgUpgradeEnvVar = "PKR_VAR_perf_cloudimg_upgrade"
+
+// defaultCloudimgUpgrade is the cloud image template and wrapper default.
+const defaultCloudimgUpgrade = "batch"
+
+// requestedCloudimgUpgrade returns the effective perf_cloudimg_upgrade mode of a
+// cloud image build with QEMU on a Linux host: the exported value, else the
+// Linux QEMU Ubuntu default, else the template default. tracked is false for
+// every other build (the installer, other hosts and engines); their markers
+// record no mode and artifact reuse ignores it.
+func requestedCloudimgUpgrade(config VirtualMachineConfig, lookupEnv func(string) (string, bool)) (mode string, tracked bool) {
+	if config.HostOs != HostOsLinux || config.VirtualizationEngine != VirtualizationEngineQemu || config.OS != "ubuntu" ||
+		NormalizedInstallSource(config.InstallSource) != InstallSourceCloudImage {
+		return "", false
+	}
+	if value, ok := lookupEnv(cloudimgUpgradeEnvVar); ok {
+		return value, true
+	}
+	_, env := linuxQemuUbuntuDefaults(config, true, lookupEnv)
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, cloudimgUpgradeEnvVar+"="); ok {
+			return value, true
+		}
+	}
+	return defaultCloudimgUpgrade, true
+}
+
+// buildEnvLookup looks a variable up in extraEnv, the environment a build adds,
+// and then in the process environment, as the build script sees them.
+func buildEnvLookup(extraEnv []string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		for i := len(extraEnv) - 1; i >= 0; i-- {
+			if value, ok := strings.CutPrefix(extraEnv[i], name+"="); ok {
+				return value, true
+			}
+		}
+		return os.LookupEnv(name)
+	}
+}

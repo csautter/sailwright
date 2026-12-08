@@ -66,6 +66,9 @@ type artifactCompletionMarker struct {
 	// InstallSource records the install source of a QEMU Ubuntu build. It is written
 	// only for the cloud image; an empty value or no marker means the installer.
 	InstallSource string `json:"install_source,omitempty"`
+	// CloudimgUpgrade records the effective perf_cloudimg_upgrade mode of a cloud
+	// image build with QEMU on a Linux host. Other builds leave it empty.
+	CloudimgUpgrade string `json:"cloudimg_upgrade,omitempty"`
 }
 
 func artifactCompletionMarkerPath(artifact string) string {
@@ -174,19 +177,28 @@ func markBuildArtifactsComplete(artifacts []string, linuxCloneIdentity bool) err
 // markBuildArtifactsCompleteWithInstallSource records installSource in the markers.
 // The installer is stored as an empty value, so installer markers keep their content.
 func markBuildArtifactsCompleteWithInstallSource(artifacts []string, linuxCloneIdentity bool, installSource string) error {
+	return markBuildArtifactsCompleteWithBuildInputs(artifacts, linuxCloneIdentity, installSource, "")
+}
+
+// markBuildArtifactsCompleteWithBuildInputs records installSource and, for a cloud
+// image build, the effective cloud image upgrade mode in the markers. The installer
+// is stored as an empty value and never records an upgrade mode, so installer
+// markers keep their content.
+func markBuildArtifactsCompleteWithBuildInputs(artifacts []string, linuxCloneIdentity bool, installSource, cloudimgUpgrade string) error {
 	if NormalizedInstallSource(installSource) == InstallSourceInstaller {
 		installSource = ""
+		cloudimgUpgrade = ""
 	}
 	var errs []error
 	for _, artifact := range artifacts {
-		if err := writeArtifactCompletionMarker(artifact, linuxCloneIdentity, installSource); err != nil {
+		if err := writeArtifactCompletionMarker(artifact, linuxCloneIdentity, installSource, cloudimgUpgrade); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func writeArtifactCompletionMarker(artifact string, linuxCloneIdentity bool, installSource string) error {
+func writeArtifactCompletionMarker(artifact string, linuxCloneIdentity bool, installSource, cloudimgUpgrade string) error {
 	info, err := os.Stat(artifact)
 	if err != nil {
 		return fmt.Errorf("inspect completed build artifact %s: %w", artifact, err)
@@ -202,6 +214,7 @@ func writeArtifactCompletionMarker(artifact string, linuxCloneIdentity bool, ins
 		Size:               size,
 		LinuxCloneIdentity: linuxCloneIdentity,
 		InstallSource:      installSource,
+		CloudimgUpgrade:    cloudimgUpgrade,
 	})
 }
 
@@ -222,6 +235,19 @@ func installSourceMismatch(artifacts []string, config VirtualMachineConfig) (art
 	for _, artifact := range artifacts {
 		if recorded := artifactInstallSource(artifact); recorded != requested {
 			return artifact, recorded, true
+		}
+	}
+	return "", "", false
+}
+
+// cloudimgUpgradeMismatch returns the first artifact whose recorded cloud image
+// upgrade mode differs from requested; an artifact without a recorded mode, e.g.
+// from an older sailwright version, counts as a mismatch. recorded is empty then.
+func cloudimgUpgradeMismatch(artifacts []string, requested string) (artifact, recorded string, mismatch bool) {
+	for _, artifact := range artifacts {
+		marker, err := readArtifactCompletionMarker(artifact)
+		if err != nil || marker.CloudimgUpgrade != requested {
+			return artifact, marker.CloudimgUpgrade, true
 		}
 	}
 	return "", "", false

@@ -845,11 +845,13 @@ func TestBuildReusesArtifactOnlyFromRequestedInstallSource(t *testing.T) {
 			config, artifact := newConfig(t, tc.requested)
 			writeTestFile(t, artifact, "image")
 			if !tc.unmarked {
-				if err := markBuildArtifactsCompleteWithInstallSource([]string{artifact}, false, tc.recorded); err != nil {
+				// A cloud image marker of this version records the upgrade mode
+				// (see TestBuildReusesCloudImageOnlyWithRequestedUpgradeMode).
+				if err := markBuildArtifactsCompleteWithBuildInputs([]string{artifact}, false, tc.recorded, "batch"); err != nil {
 					t.Fatal(err)
 				}
 			}
-			reuse, err := checkIfBuildArtifactsExist(config)
+			reuse, err := checkIfBuildArtifactsExistWithEnv(config, noEnv)
 			if err != nil {
 				t.Fatal(err)
 			}

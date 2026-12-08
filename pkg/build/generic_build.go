@@ -459,7 +459,11 @@ func getFreeVncPort(config *VirtualMachineConfig) int {
 	return port
 }
 
-func checkIfBuildArtifactsExist(config VirtualMachineConfig) (bool, error) {
+func checkIfBuildArtifactsExist(config VirtualMachineConfig, extraEnv ...string) (bool, error) {
+	return checkIfBuildArtifactsExistWithEnv(config, buildEnvLookup(extraEnv))
+}
+
+func checkIfBuildArtifactsExistWithEnv(config VirtualMachineConfig, lookupEnv func(string) (string, bool)) (bool, error) {
 	exists, err := BuildArtifactsExist(config)
 	if err != nil || !exists {
 		return exists, err
@@ -473,6 +477,18 @@ func checkIfBuildArtifactsExist(config VirtualMachineConfig) (bool, error) {
 	if artifact, recorded, mismatch := installSourceMismatch(artifacts, config); mismatch {
 		log.Printf("Build artifact %s was built from install source %s, but %s is requested; rebuilding.", artifact, recorded, NormalizedInstallSource(config.InstallSource))
 		return false, nil
+	}
+	// A Linux QEMU cloud image build also reuses an artifact only if it was built
+	// with the requested upgrade mode. Other same-source changes need --no-cache.
+	if requested, tracked := requestedCloudimgUpgrade(config, lookupEnv); tracked {
+		if artifact, recorded, mismatch := cloudimgUpgradeMismatch(artifacts, requested); mismatch {
+			if recorded == "" {
+				log.Printf("Build artifact %s has no recorded cloud image upgrade mode, but %s is requested; rebuilding.", artifact, requested)
+			} else {
+				log.Printf("Build artifact %s was built with cloud image upgrade mode %s, but %s is requested; rebuilding.", artifact, recorded, requested)
+			}
+			return false, nil
+		}
 	}
 	return true, nil
 }
@@ -503,7 +519,7 @@ func prepareBuildArtifactsForBuild(config VirtualMachineConfig, extraEnv ...stri
 	}
 
 	if !config.NoCache {
-		buildArtifactExists, err := checkIfBuildArtifactsExist(config)
+		buildArtifactExists, err := checkIfBuildArtifactsExist(config, extraEnv...)
 		if err != nil {
 			return false, nil, err
 		}
@@ -528,13 +544,14 @@ func prepareBuildArtifactsForBuild(config VirtualMachineConfig, extraEnv ...stri
 	if err := removeBuildArtifacts(stagedArtifacts); err != nil {
 		return false, nil, err
 	}
+	cloudimgUpgrade, _ := requestedCloudimgUpgrade(config, buildEnvLookup(extraEnv))
 	cleanup := func(success bool) error {
 		if success {
 			log.Printf("Promoting staged build artifact(s) after successful build: %v -> %v", stagedArtifacts, artifacts)
 			if err := promoteStagedBuildArtifacts(artifacts, stagedArtifacts); err != nil {
 				return err
 			}
-			return markBuildArtifactsCompleteWithInstallSource(artifacts, config.OS == "ubuntu" && config.VirtualizationEngine == VirtualizationEngineHyperv, config.InstallSource)
+			return markBuildArtifactsCompleteWithBuildInputs(artifacts, config.OS == "ubuntu" && config.VirtualizationEngine == VirtualizationEngineHyperv, config.InstallSource, cloudimgUpgrade)
 		}
 		log.Printf("Removing staged build artifact(s) after failed or interrupted build: %v", stagedArtifacts)
 		return removeBuildArtifacts(stagedArtifacts)
