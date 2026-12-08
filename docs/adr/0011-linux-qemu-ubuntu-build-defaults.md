@@ -195,12 +195,22 @@ the installer desktop does, without restarting the network under SSH.
 
 - `finalize.sh` writes the persistent netplan file with
   `renderer: NetworkManager`, the same `e*` match and the DHCPv4/DHCPv6
-  settings as the server, removes the cloud-init netplan file and runs
-  `netplan generate`. That only writes the backend configuration under
-  `/run`; nothing is applied, so the build's link stays up until shutdown.
-- The build fails unless netplan rendered a connection under
-  `/run/NetworkManager/system-connections/` and left no file under
-  `/run/systemd/network/`.
+  settings as the server and removes the cloud-init netplan file. It does
+  not run `netplan generate` on the live system: that would replace the
+  build link's systemd-networkd configuration under `/run`, run
+  `systemctl daemon-reload` and reload udev while networkd and the freshly
+  installed NetworkManager both run, and an early build lost name
+  resolution in the live session that way. `/run` keeps the build's
+  configuration; netplan's systemd generator renders the new one on the
+  next boot.
+- To prove the handover before sealing, `finalize.sh` copies `/etc/netplan`
+  (and `/usr/lib/netplan`, if present) into an empty directory and runs
+  `netplan generate --root-dir` there. The build fails unless that yields a
+  NetworkManager profile matching `e*` and no systemd-networkd file. The
+  `nm_connection` guest check repeats the same offline rendering.
+- A failed `network`, `dns` or desktop network check prints a bounded
+  `SW_NETWORK_DIAG` dump of `resolvectl`, `networkctl`, `nmcli` and the
+  backend directories under `/run`, so the build log shows the cause.
 - It enables `NetworkManager.service`, sets `graphical.target` as the
   default and disables `systemd-networkd.service`, its socket and
   `systemd-networkd-wait-online.service` without `--now`. With networkd

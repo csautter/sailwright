@@ -465,17 +465,21 @@ installer. See
   packages install in one transaction in `apt_desktop`, after the upgrade in
   `apt_base`.
 - [finalize.sh](cloud-init/qemu-cloudimg/finalize.sh) hands the network to
-  NetworkManager: netplan with `renderer: NetworkManager`, `netplan generate`
-  only (no network restart over SSH), NetworkManager enabled,
-  `systemd-networkd`, its socket and `systemd-networkd-wait-online` disabled
-  and `graphical.target` as the default. The build fails if netplan renders
-  no NetworkManager connection or still renders a networkd file.
+  NetworkManager on the next boot: netplan with `renderer: NetworkManager`,
+  NetworkManager enabled, `systemd-networkd`, its socket and
+  `systemd-networkd-wait-online` disabled and `graphical.target` as the
+  default. It leaves the build's live network and `/run` alone and renders
+  the persisted netplan files offline with `netplan generate --root-dir`;
+  the build fails if that yields no NetworkManager profile for the `e*`
+  match or any networkd file.
 - The image is `qemu-ubuntu-desktop-packer-<arch>.qcow2`, built in
   `qemu-out-ubuntu-desktop-cloudimg-<arch>`, and its artifact state records
   `install_source` like the server.
 - With `perf_validate=true` the desktop adds the checks `display_manager`,
   `default_target`, `network_manager`, `nm_connection`, `networkd_disabled`
-  and `cloud_init_netplan` to the desktop checks `gdm3` and `renderer`.
+  and `cloud_init_netplan` to the desktop checks `gdm3` and `renderer`;
+  `nm_connection` repeats the offline netplan rendering. A failed network,
+  DNS or desktop network check prints a bounded `SW_NETWORK_DIAG` state dump.
 
 #### Cloud image package upgrades
 
