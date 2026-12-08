@@ -620,33 +620,41 @@ locals {
   apt_base_commands = concat([
     "echo 'SW_BENCH_PHASE apt_base start'",
     # A retry after an interrupted run starts with dpkg half-configured, which
-    # makes apt-get fail; this is a no-op on a clean system. The apt timers may
-    # hold the dpkg lock at this point: retry only while the lock is held, for
-    # up to 600 seconds like DPkg::Lock::Timeout, and fail at once on any other
-    # dpkg error. Log when waiting starts and then at most every 30 seconds.
+    # makes apt-get fail. Repair only when dpkg left unfinished work in its
+    # updates directory. The apt timers may hold the dpkg lock at this point:
+    # retry only on dpkg's lock error (status 2 and its lock diagnostic), for
+    # up to 600 seconds like DPkg::Lock::Timeout, and fail at once with dpkg's
+    # status and output on any other error. Log when waiting starts and then
+    # at most every 30 seconds.
     trimspace(<<-DPKG
-    dpkg_start=$(date +%s)
-    dpkg_logged=0
-    while :; do
-      dpkg_rc=0
-      dpkg_out=$(sudo -A env DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold 2>&1) || dpkg_rc=$?
-      case $dpkg_rc:$dpkg_out in
-        0:*) [ -z "$dpkg_out" ] || printf '%s\n' "$dpkg_out"; break ;;
-        *'locked by another process'*) ;;
-        *) printf '%s\n' "$dpkg_out" >&2; exit "$dpkg_rc" ;;
-      esac
-      dpkg_now=$(date +%s)
-      if [ $((dpkg_now - dpkg_start)) -ge 600 ]; then
-        printf '%s\n' "$dpkg_out" >&2
-        echo "The dpkg lock is still held after 600 seconds." >&2
-        exit 1
-      fi
-      if [ $((dpkg_now - dpkg_logged)) -ge 30 ]; then
-        echo "Waiting for another process to release the dpkg lock..."
-        dpkg_logged=$dpkg_now
-      fi
-      sleep 2
-    done
+    dpkg_updates=/var/lib/dpkg/updates
+    if [ -n "$(ls -A "$dpkg_updates" 2>/dev/null)" ]; then
+      dpkg_start=$(date +%s)
+      dpkg_logged=0
+      while :; do
+        dpkg_rc=0
+        dpkg_out=$(sudo -A env DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold 2>&1) || dpkg_rc=$?
+        if [ "$dpkg_rc" -eq 0 ]; then
+          [ -z "$dpkg_out" ] || printf '%s\n' "$dpkg_out"
+          break
+        fi
+        if [ "$dpkg_rc" -ne 2 ] || ! printf '%s\n' "$dpkg_out" | grep -Eq '^dpkg: error: dpkg (frontend )?lock was locked by another process'; then
+          printf '%s\n' "$dpkg_out" >&2
+          exit "$dpkg_rc"
+        fi
+        dpkg_now=$(date +%s)
+        if [ $((dpkg_now - dpkg_start)) -ge 600 ]; then
+          printf '%s\n' "$dpkg_out" >&2
+          echo "The dpkg lock is still held after 600 seconds." >&2
+          exit 1
+        fi
+        if [ $((dpkg_now - dpkg_logged)) -ge 30 ]; then
+          echo "Waiting for another process to release the dpkg lock..."
+          dpkg_logged=$dpkg_now
+        fi
+        sleep 2
+      done
+    fi
     DPKG
     ),
     "echo 'Updating package lists...'",
