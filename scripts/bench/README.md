@@ -15,7 +15,7 @@ python3 -m scripts.bench.bench run --matrix matrix.json --reps 5 [--adapter NAME
 python3 -m scripts.bench.bench reparse --session SESSION [--adapter NAME]
 .venv-bench/bin/python -m scripts.bench.bench plot --session SESSION [--out DIR] [--baseline NAME] [--waterfall-order A,B]
 python3 -m scripts.bench.bench plot --session SESSION --summary-only
-.venv-bench/bin/python -m scripts.bench.bench overview [--results DIR] [--out FILE] [--markdown-only]
+.venv-bench/bin/python -m scripts.bench.bench overview [--markdown-only]
 make test-bench   # unit tests (graph tests skip without matplotlib)
 ```
 
@@ -214,15 +214,18 @@ render on GitHub.
 
 ### `overview`
 
-Reads `results.jsonl` of every session folder under `--results` (default:
-`docs/benchmarks/qemu-linux-build/results`) and writes one page, `--out`
-(default: `overview.md` next to that folder; any other name must end in
-`.md`, checked before anything is written), plus two SVGs per platform
-(median time, median allocated artifact size) in the folder named after the
-page (`overview/`). The page links the results folder only when it lies
-inside the page's folder; otherwise it calls it "the results folder" and
-never prints its name. It reuses `plot`'s aggregation per session: valid runs
-only, the same headline time and baseline. Each row is one variant of one
+Reads `results.jsonl` of every session folder in
+`docs/benchmarks/qemu-linux-build/results` and writes the published page
+`overview.md` next to it, plus two SVGs per platform (median time, median
+allocated artifact size) in `overview/`. Both locations are fixed; the
+command has no path options. Only folders named like a published session
+(`<YYYYMMDD>T<HHMMSS>Z-<slug>`, slug of lowercase letters, digits and
+hyphens) are read, and the session label comes from that name; any other
+folder is skipped with a warning that gives the count, never the name. It
+reuses `plot`'s aggregation per session: valid runs only, the same headline
+time and baseline. n counts every valid run; a valid run without a headline
+time shows "–" as its time, appears in the artifact chart and is left out of
+the time chart. Each row is one variant of one
 session, so same-named variants of different sessions stay apart. Platforms
 (architecture and accelerator) are separate sections; each OS, edition,
 host and environment gets its own table, which marks the baseline and the

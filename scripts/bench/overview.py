@@ -1,8 +1,13 @@
 """Cross-session overview (``bench.py overview``).
 
-Reads the ``results.jsonl`` of every session folder under a results
-directory and writes one Markdown page plus, per platform, two SVG charts
-(median time and median allocated artifact size). The Markdown needs only
+Reads the ``results.jsonl`` of every session folder in the published
+results folder (``docs/benchmarks/qemu-linux-build/results``) and writes the
+published page ``overview.md`` next to it plus, per platform, two SVG charts
+in ``overview/`` (median time and median allocated artifact size). The
+locations are fixed: the command has no path options, and the page's links
+are fixed names, never derived from local paths. Only folders named like a
+published session (``20261206T151726Z-cp2-amd64-kvm``) are read; any other
+folder is skipped with a warning that does not print its name. The Markdown needs only
 the standard library; the charts need matplotlib, imported lazily through
 ``plot._pyplot``.
 
@@ -14,7 +19,7 @@ the accelerator; inside a platform, every host, environment, OS and edition
 gets its own table, so editions and hosts are never merged.
 
 Fields a session did not record (install source, upgrade mode, APT proxy,
-disk metrics) are shown as "–", never filled with a default.
+disk metrics, a run's time) are shown as "–", never filled with a default.
 
 Output is deterministic: stable ordering, fixed number formats, no dates,
 and ``plot``'s fixed SVG settings.
@@ -22,8 +27,8 @@ and ``plot``'s fixed SVG settings.
 
 from __future__ import annotations
 
-import os
 import re
+import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,9 +39,10 @@ from .adapter import APT_PROXY_MODES, CLOUDIMG_UPGRADE_MODES, INSTALL_SOURCES
 from .core import ARTIFACT_METRIC, REPO_ROOT, RESULTS_FILE, _is_upgrade_mode_detail, load_results
 
 STUDY_DIR = REPO_ROOT / "docs" / "benchmarks" / "qemu-linux-build"
-DEFAULT_RESULTS_DIR = STUDY_DIR / "results"
-DEFAULT_OUT = STUDY_DIR / "overview.md"
-SESSION_DIR_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})T\d{6}Z-(.+)$")
+RESULTS_NAME = "results"
+PAGE_NAME = "overview.md"
+CHART_DIR_NAME = "overview"
+SESSION_DIR_RE = re.compile(r"(\d{4})(\d{2})(\d{2})T\d{6}Z-([a-z0-9][a-z0-9-]*)")
 UPGRADE_DETAIL_RE = re.compile(r"mode=([a-z]+)")
 UNDETECTED_ACCELERATOR = "unknown"
 ACCELERATOR_LABELS = {"kvm": "KVM", "tcg": "TCG", "hvf": "HVF", "whpx": "WHPX"}
@@ -48,13 +54,23 @@ DASH = "–"
 
 @dataclass(frozen=True, order=True)
 class Session:
+    """A session folder named like a published session; any other name raises ValueError."""
+
     folder: str
+
+    def __post_init__(self) -> None:
+        if not is_session_folder(self.folder):
+            raise ValueError("not a session folder name")
 
     @property
     def label(self) -> str:
-        """``2026-12-06 cp2-amd64-kvm`` from ``20261206T151726Z-cp2-amd64-kvm``; other names as they are."""
-        m = SESSION_DIR_RE.match(self.folder)
-        return f"{m[1]}-{m[2]}-{m[3]} {m[4]}" if m else self.folder
+        """``2026-12-06 cp2-amd64-kvm`` from ``20261206T151726Z-cp2-amd64-kvm``."""
+        m = SESSION_DIR_RE.fullmatch(self.folder)
+        return f"{m[1]}-{m[2]}-{m[3]} {m[4]}"
+
+
+def is_session_folder(name: str) -> bool:
+    return SESSION_DIR_RE.fullmatch(name) is not None
 
 
 @dataclass(frozen=True, order=True)
@@ -111,7 +127,8 @@ class Row:
 
     @property
     def n_valid(self) -> int:
-        return len(self.cell.headline)
+        """Valid runs, with or without a headline time."""
+        return self.cell.runs - len(self.cell.invalid)
 
     @property
     def n_invalid(self) -> int:
@@ -135,19 +152,36 @@ class Overview:
     def table(self, platform: Platform, subject: Subject) -> list[Row]:
         return sorted((r for r in self.rows if r.platform == platform and r.subject == subject), key=Row.sort_key)
 
-    def chart_rows(self, platform: Platform) -> list[Row]:
-        return [r for s in self.subjects(platform) for r in self.table(platform, s) if r.stats is not None]
+    def valid_rows(self, platform: Platform) -> list[Row]:
+        """Rows with at least one valid run, in table order: the rows of the artifact chart."""
+        return [r for s in self.subjects(platform) for r in self.table(platform, s) if r.n_valid]
+
+    def timed_rows(self, platform: Platform) -> list[Row]:
+        """Rows with a headline time, in table order: the rows of the time chart."""
+        return [r for r in self.valid_rows(platform) if r.stats is not None]
 
 
 # ----------------------------------------------------------------- parsing
 
 
 def discover_sessions(results_dir: Path) -> list[tuple[Session, list[dict[str, Any]]]]:
-    """Every session folder holding ``results.jsonl``, sorted by folder name, with its validated lines."""
+    """Every session folder holding ``results.jsonl``, sorted by folder name, with its validated lines.
+
+    Folders not named like a session are skipped with a warning on stderr that never names them:
+    a local folder name may hold a login or an address.
+    """
     sessions = []
+    skipped = 0
     for path in sorted(Path(results_dir).iterdir()):
-        if path.is_dir() and (path / RESULTS_FILE).is_file():
+        if not path.is_dir():
+            continue
+        if not is_session_folder(path.name):
+            skipped += 1
+        elif (path / RESULTS_FILE).is_file():
             sessions.append((Session(path.name), load_results(path / RESULTS_FILE)))
+    if skipped:
+        noun = "folder that does" if skipped == 1 else "folders that do"
+        print(f"bench: warning: skipped {skipped} {noun} not match the session naming pattern", file=sys.stderr)
     return sessions
 
 
@@ -238,33 +272,17 @@ def build_overview(sessions: Sequence[tuple[Session, Sequence[dict[str, Any]]]])
     return overview
 
 
-def load_overview(results_dir: Path) -> Overview:
-    return build_overview(discover_sessions(results_dir))
+def load_overview(study_dir: Path | None = None) -> Overview:
+    """The overview of the results folder of ``study_dir`` (default: the published study; tests pass a copy)."""
+    return build_overview(discover_sessions(Path(study_dir or STUDY_DIR) / RESULTS_NAME))
 
 
 # ----------------------------------------------------------------- overview.md
 
 
-def _rel(path: Path, start: Path) -> str | None:
-    """``path`` relative to ``start`` when it lies inside it, else None: a link never leaves the page's folder."""
-    rel = Path(os.path.relpath(Path(path).resolve(), Path(start).resolve()))
-    return None if rel.parts[:1] == ("..",) else rel.as_posix()
-
-
-def chart_dir(out: Path) -> Path:
-    """The chart folder of page ``out``: its name without ``.md`` (``overview.md`` -> ``overview/``).
-
-    Raises ValueError for a page name that does not end in ``.md``, whose chart folder could be the page itself.
-    """
-    out = Path(out)
-    if out.suffix != ".md" or not out.stem:
-        raise ValueError(f"--out must name a Markdown file ending in .md, got {out.name!r}")
-    return out.parent / out.stem
-
-
-def chart_paths(out: Path, platform: Platform) -> tuple[Path, Path]:
-    svg_dir = chart_dir(out)
-    return svg_dir / f"time-{platform.slug}.svg", svg_dir / f"artifact-size-{platform.slug}.svg"
+def chart_names(platform: Platform) -> tuple[str, str]:
+    """The time and artifact chart files of a platform, inside ``overview/``."""
+    return f"time-{platform.slug}.svg", f"artifact-size-{platform.slug}.svg"
 
 
 def _n(row: Row) -> str:
@@ -277,25 +295,24 @@ def _gib(value: float | None) -> str:
 
 def _marks(row: Row) -> str:
     marks = [m for m, on in (("**baseline**", row.baseline), ("**best**", row.best)) if on]
-    if row.stats is not None and row.stats.n == 1:
+    if row.n_valid == 1:
         marks.append("single measurement")
     return "; ".join([*marks, *row.notes])
 
 
-def render_overview(overview: Overview, out: Path, results_dir: Path, *, existing_charts_only: bool = False) -> str:
-    """The Markdown page; links are relative to ``out``'s folder.
+def render_overview(overview: Overview, study_dir: Path | None = None, *, existing_charts_only: bool = False) -> str:
+    """The Markdown page ``overview.md`` of ``study_dir`` (default: the published study).
 
-    With ``existing_charts_only`` (``--markdown-only``), a chart is embedded only when its file exists.
-    A results folder outside the page's folder is never named: its path may hold a login or an address.
+    Links are fixed relative names (``results/``, ``results/<session>/summary.md``, ``overview/<chart>``);
+    ``study_dir`` only decides which summaries and, with ``existing_charts_only`` (``--markdown-only``),
+    which charts exist.
     """
-    chart_dir(out)
-    base = out.parent
-    results_rel = _rel(results_dir, base)
-    source = f"[`{results_rel}`]({results_rel}/)" if results_rel else "the results folder"
+    study_dir = Path(study_dir or STUDY_DIR)
     lines = [
         "# QEMU Linux build: all sessions",
         "",
-        f"Generated by `bench.py overview` from the `results.jsonl` of every session in {source}; "
+        "Generated by `bench.py overview` from the `results.jsonl` of every session in "
+        f"[`{RESULTS_NAME}`]({RESULTS_NAME}/); "
         "do not edit by hand. "
         "Regenerate it from the repository root with "
         "`.venv-bench/bin/python -m scripts.bench.bench overview` "
@@ -321,9 +338,9 @@ def render_overview(overview: Overview, out: Path, results_dir: Path, *, existin
         "|---|---:|---:|---:|",
     ]
     for session, runs, invalid in overview.sessions:
-        summary = Path(results_dir) / session.folder / plot.SUMMARY_FILE
-        link = _rel(summary, base) if summary.is_file() else None
-        name = f"[{session.label}]({link})" if link else session.label
+        exists = (study_dir / RESULTS_NAME / session.folder / plot.SUMMARY_FILE).is_file()
+        link = f"{RESULTS_NAME}/{session.folder}/{plot.SUMMARY_FILE}"
+        name = f"[{session.label}]({link})" if exists else session.label
         lines.append(f"| {name} | {runs} | {runs - invalid} | {invalid} |")
     lines.append("")
     if not overview.rows:
@@ -331,10 +348,10 @@ def render_overview(overview: Overview, out: Path, results_dir: Path, *, existin
         return "\n".join(lines) + "\n"
     for platform in overview.platforms():
         lines += [f"## {platform.label}", ""]
-        time_svg, size_svg = chart_paths(out, platform)
+        time_svg, size_svg = chart_names(platform)
         for svg, alt in ((time_svg, "Median time per variant"), (size_svg, "Median allocated artifact size per variant")):
-            if not existing_charts_only or svg.is_file():
-                lines += [f"![{alt}, {platform.label}]({_rel(svg, base)})", ""]
+            if not existing_charts_only or (study_dir / CHART_DIR_NAME / svg).is_file():
+                lines += [f"![{alt}, {platform.label}]({CHART_DIR_NAME}/{svg})", ""]
         for subject in overview.subjects(platform):
             lines += [f"### {' · '.join(subject.fields())}", ""]
             lines.append(
@@ -353,10 +370,9 @@ def render_overview(overview: Overview, out: Path, results_dir: Path, *, existin
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def write_markdown(overview: Overview, out: Path, results_dir: Path, *, existing_charts_only: bool = False) -> Path:
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    text = render_overview(overview, out, results_dir, existing_charts_only=existing_charts_only)
+def write_markdown(overview: Overview, study_dir: Path | None = None, *, existing_charts_only: bool = False) -> Path:
+    out = Path(study_dir or STUDY_DIR) / PAGE_NAME
+    text = render_overview(overview, study_dir, existing_charts_only=existing_charts_only)
     out.write_text(text, encoding="utf-8")
     return out
 
@@ -404,35 +420,41 @@ def _bar_chart(plt, rows: Sequence[Row], labels: Sequence[str], values: Sequence
     return plot._save(plt, fig, path)
 
 
-def write_charts(overview: Overview, out: Path) -> list[Path]:
-    """Two SVGs per platform; never deletes a file. Raises ImportError without matplotlib."""
-    svg_dir = chart_dir(out)
+def write_charts(overview: Overview, study_dir: Path | None = None) -> list[Path]:
+    """Two SVGs per platform in ``overview/`` of ``study_dir``; never deletes a file.
+
+    Raises ImportError without matplotlib.
+    """
+    svg_dir = Path(study_dir or STUDY_DIR) / CHART_DIR_NAME
     plt = plot._pyplot()
     svg_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     for platform in overview.platforms():
-        time_svg, size_svg = chart_paths(out, platform)
-        rows = overview.chart_rows(platform)
-        if not rows:
-            written.append(plot._empty(plt, time_svg, f"Median time, {platform.label}", "no valid runs"))
-            written.append(plot._empty(plt, size_svg, f"Allocated artifact size, {platform.label}", "no valid runs"))
-            continue
+        time_svg, size_svg = (svg_dir / name for name in chart_names(platform))
         subjects = overview.subjects(platform)
         varying = [i for i in range(4) if len({s.fields()[i] for s in subjects}) > 1]
-        labels = [_chart_label(r, varying) for r in rows]
-        stats = [r.stats for r in rows]
-        written.append(
-            _bar_chart(
-                plt, rows, labels, [s.median for s in stats], "{:.0f}", time_svg,
-                f"Median time per session and variant, {platform.label}",
-                "median seconds (whiskers: min–max, n ≥ 2)",
-                whiskers=[(s.min, s.max) if s.n >= 2 else None for s in stats],
+        timed = overview.timed_rows(platform)
+        if timed:
+            stats = [r.stats for r in timed]
+            written.append(
+                _bar_chart(
+                    plt, timed, [_chart_label(r, varying) for r in timed], [s.median for s in stats], "{:.0f}",
+                    time_svg, f"Median time per session and variant, {platform.label}",
+                    "median seconds (whiskers: min–max, n ≥ 2)",
+                    whiskers=[(s.min, s.max) if s.n >= 2 else None for s in stats],
+                )
             )
-        )
-        sizes = [r.artifact / 2**30 if r.artifact is not None else None for r in rows]
+        valid = overview.valid_rows(platform)
+        if not timed:
+            message = "no timed runs" if valid else "no valid runs"
+            written.append(plot._empty(plt, time_svg, f"Median time, {platform.label}", message))
+        if not valid:
+            written.append(plot._empty(plt, size_svg, f"Allocated artifact size, {platform.label}", "no valid runs"))
+            continue
+        sizes = [r.artifact / 2**30 if r.artifact is not None else None for r in valid]
         written.append(
             _bar_chart(
-                plt, rows, labels, sizes, "{:.2f}", size_svg,
+                plt, valid, [_chart_label(r, varying) for r in valid], sizes, "{:.2f}", size_svg,
                 f"Median allocated artifact size, {platform.label}",
                 f"median allocated size (GiB; {DASH}: not recorded)",
             )

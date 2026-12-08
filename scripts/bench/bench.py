@@ -5,7 +5,7 @@ Usage (from the repository root):
     python3 -m scripts.bench.bench run --matrix matrix.json --reps 5 [--adapter NAME] [--seed S] [--dry-run]
     python3 -m scripts.bench.bench reparse --session SESSION [--adapter NAME]
     python3 -m scripts.bench.bench plot --session SESSION [--out DIR] [--summary-only]
-    python3 -m scripts.bench.bench overview [--results DIR] [--out FILE] [--markdown-only]
+    python3 -m scripts.bench.bench overview [--markdown-only]
 
 ``python3 scripts/bench/bench.py ...`` works as well.
 
@@ -75,9 +75,9 @@ def _parser() -> argparse.ArgumentParser:
     plot.add_argument("--waterfall-order", help="comma-separated variant order of the waterfall graphs")
     plot.add_argument("--summary-only", action="store_true", help="write summary.md only (no matplotlib needed)")
 
-    overview = sub.add_parser("overview", help="write one overview page and charts from every published session")
-    overview.add_argument("--results", type=Path, help="folder of session folders (default: the QEMU Linux build results)")
-    overview.add_argument("--out", type=Path, help="Markdown file ending in .md; charts go to the folder of its name (default: overview.md)")
+    overview = sub.add_parser(
+        "overview", help="write the published QEMU Linux build overview page and charts from every published session"
+    )
     overview.add_argument("--markdown-only", action="store_true", help="write the Markdown only (no matplotlib needed)")
     return parser
 
@@ -131,21 +131,23 @@ def cmd_plot(args: argparse.Namespace, bench_dir: Path) -> int:
 
 
 def cmd_overview(args: argparse.Namespace, bench_dir: Path) -> int:
-    """overview.md (stdlib only) and per-platform SVG charts (matplotlib) from every session's results.jsonl."""
+    """The published overview.md (stdlib only) and overview/*.svg (matplotlib) from every published session.
+
+    Input and output locations are fixed: the published results folder and the page next to it.
+    """
     from . import overview, plot
 
-    results_dir = args.results or overview.DEFAULT_RESULTS_DIR
-    out = args.out or overview.DEFAULT_OUT
-    overview.chart_dir(out)  # rejects a page name without .md before anything is written
     # Full mode checks matplotlib before writing anything and publishes the page after its
     # charts, so a failed run never leaves a page linking to charts that were not written.
     if not args.markdown_only and not plot.matplotlib_available():
         raise BenchError(plot.MATPLOTLIB_HINT)
-    report = overview.load_overview(results_dir)
+    study_dir = overview.STUDY_DIR
+    report = overview.load_overview(study_dir)
     if not args.markdown_only:
-        for path in overview.write_charts(report, out):
-            print(f"wrote {path}")
-    print(f"wrote {overview.write_markdown(report, out, results_dir, existing_charts_only=args.markdown_only)}")
+        for path in overview.write_charts(report, study_dir):
+            print(f"wrote {path.relative_to(study_dir).as_posix()}")
+    page = overview.write_markdown(report, study_dir, existing_charts_only=args.markdown_only)
+    print(f"wrote {page.relative_to(study_dir).as_posix()}")
     return 0
 
 

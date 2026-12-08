@@ -105,10 +105,19 @@ class Fixture:
         self._tmp.cleanup()
 
     def overview(self) -> overview.Overview:
-        return overview.load_overview(self.results)
+        return overview.load_overview(self.root)
 
     def markdown(self) -> str:
-        return overview.render_overview(self.overview(), self.out, self.results)
+        return overview.render_overview(self.overview(), self.root)
+
+    def main(self, *args: str) -> int:
+        """``bench.py overview`` with this fixture as the published study folder."""
+        with mock.patch.object(overview, "STUDY_DIR", self.root):
+            return bench.main(["overview", *args])
+
+
+def _gib(value: float) -> str:
+    return f"{value / GIB:.2f}"
 
 
 def rows_by(ov: overview.Overview) -> dict[tuple[str, str, str], overview.Row]:
@@ -124,14 +133,28 @@ def table_lines(markdown: str) -> list[list[str]]:
 class ParsingTest(unittest.TestCase):
     def test_session_label_from_folder(self) -> None:
         self.assertEqual(overview.Session("20261206T151726Z-cp2-amd64-kvm").label, "2026-12-06 cp2-amd64-kvm")
-        self.assertEqual(overview.Session("adhoc").label, "adhoc")
+        for name in ("adhoc", "20261206T151726Z-", "20261206T151726Z-Upper", "20261206T151726Z-a.b",
+                     "20261206T151726Z-a b", "x20261206T151726Z-a", "20261206T151726Z-a\n"):
+            self.assertFalse(overview.is_session_folder(name), name)
+            with self.assertRaises(ValueError):
+                overview.Session(name)
+
+    def test_published_session_folders_match_the_pattern(self) -> None:
+        results = overview.STUDY_DIR / overview.RESULTS_NAME
+        if not results.is_dir():
+            self.skipTest("no published sessions")
+        folders = [p.name for p in results.iterdir() if p.is_dir()]
+        self.assertTrue(folders)
+        self.assertEqual([n for n in folders if not overview.is_session_folder(n)], [])
 
     def test_discovers_only_session_folders_with_results(self) -> None:
         with Fixture() as f:
-            (f.results / "empty-folder").mkdir()
+            (f.results / "20261203T000000Z-empty").mkdir()
             (f.results / "README.md").write_text("not a session\n")
-            names = [s.folder for s, _ in overview.discover_sessions(f.results)]
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                names = [s.folder for s, _ in overview.discover_sessions(f.results)]
             self.assertEqual(names, ["20261201T000000Z-old", "20261202T000000Z-new"])
+            self.assertEqual(err.getvalue(), "")
 
     def test_recorded_fields_or_none(self) -> None:
         r = fixture("results-n1.jsonl")[0]
@@ -196,8 +219,23 @@ class AggregationTest(unittest.TestCase):
             self.assertIn("accelerator not detected", row.notes)
             line = next(c for c in table_lines(f.markdown()) if c[0] == "2026-12-03 broken")
             self.assertEqual(line[5:10], ["0 (1 invalid)", "–", "–", "–", "–"])
-            self.assertNotIn(row, ov.chart_rows(row.platform))
+            self.assertNotIn(row, ov.valid_rows(row.platform))
+            self.assertNotIn(row, ov.timed_rows(row.platform))
             self.assertIn("| 2026-12-03 broken | 1 | 0 | 1 |", f.markdown())
+
+    def test_valid_run_without_a_timer_is_counted(self) -> None:
+        tcg = next(r for r in fixture("results-n1.jsonl") if r["accelerator"] == "tcg")
+        untimed = drop_metric(drop_metric(retag(tcg, session="u"), "phase_duration"), "wall_time")
+        self.assertTrue(any(m["name"] == "artifact_size" for m in untimed["metrics"]))
+        with Fixture({"20261206T000000Z-untimed": [untimed]}) as f:
+            [row] = f.overview().rows
+            self.assertEqual((row.n_valid, row.n_invalid, row.stats), (1, 0, None))
+            self.assertIsNotNone(row.artifact)
+            self.assertEqual(f.overview().valid_rows(row.platform), [row])
+            self.assertEqual(f.overview().timed_rows(row.platform), [])
+            [line] = table_lines(f.markdown())
+            self.assertEqual(line[5:10], ["1", "–", "–", "–", _gib(row.artifact)])
+            self.assertIn("| 2026-12-06 untimed | 1 | 1 | 0 |", f.markdown())
 
     def test_valid_and_undetected_repetitions_of_one_variant_stay_one_row(self) -> None:
         tcg = next(r for r in fixture("results-n1.jsonl") if r["accelerator"] == "tcg")
@@ -294,18 +332,18 @@ class MarkdownTest(unittest.TestCase):
     def test_markdown_is_deterministic(self) -> None:
         with Fixture() as f:
             first = f.markdown()
-            second = overview.render_overview(f.overview(), f.out, f.results)
+            second = overview.render_overview(f.overview(), f.root)
             self.assertEqual(first, second)
         with Fixture() as g:  # another folder, same content
             self.assertEqual(g.markdown(), first)
 
     def test_command_writes_markdown_twice_byte_identical(self) -> None:
         with Fixture() as f:
-            args = ["overview", "--results", str(f.results), "--out", str(f.out), "--markdown-only"]
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(bench.main(args), 0)
+            with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(f.main("--markdown-only"), 0)
                 first = f.out.read_bytes()
-                self.assertEqual(bench.main(args), 0)
+                self.assertEqual(f.main("--markdown-only"), 0)
+            self.assertEqual(stdout.getvalue(), "wrote overview.md\n" * 2)
             self.assertEqual(f.out.read_bytes(), first)
             self.assertIn(b"[`results`](results/)", first)
             self.assertFalse((f.root / "overview").exists())
@@ -316,68 +354,68 @@ class MarkdownTest(unittest.TestCase):
             svg.parent.mkdir()
             svg.write_text("<svg/>")
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(bench.main(args), 0)
+                self.assertEqual(f.main("--markdown-only"), 0)
             embeds = re.findall(r"!\[[^]]*\]\(([^)]+)\)", f.out.read_text(encoding="utf-8"))
             self.assertEqual(embeds, ["overview/time-amd64-kvm.svg"])
 
     def test_missing_matplotlib_leaves_existing_output_untouched(self) -> None:
         with Fixture() as f:
             f.out.write_text("custom page\n", encoding="utf-8")
-            args = ["overview", "--results", str(f.results), "--out", str(f.out)]
             with mock.patch.object(plot, "matplotlib_available", return_value=False), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                self.assertNotEqual(bench.main(args), 0)
+                self.assertNotEqual(f.main(), 0)
                 self.assertEqual(f.out.read_text(encoding="utf-8"), "custom page\n")
                 self.assertFalse((f.root / "overview").exists())
                 # The Markdown-only mode stays available without matplotlib.
-                self.assertEqual(bench.main([*args, "--markdown-only"]), 0)
+                self.assertEqual(f.main("--markdown-only"), 0)
             self.assertNotEqual(f.out.read_text(encoding="utf-8"), "custom page\n")
 
-    def test_links_never_leave_the_page_folder(self) -> None:
+    def test_summary_links_are_fixed_relative_names(self) -> None:
         with Fixture() as f:
             (f.results / "20261201T000000Z-old" / "summary.md").write_text("# s\n")
-            elsewhere = f.root / "pages" / "overview.md"
-            text = overview.render_overview(f.overview(), elsewhere, f.results)
-            self.assertNotIn("](..", text)
-            self.assertNotIn(str(f.root), text)
             text = f.markdown()
             self.assertIn("[2026-12-01 old](results/20261201T000000Z-old/summary.md)", text)
             self.assertIn("| 2026-12-02 new | 9 |", text)  # no summary.md, no link
+            self.assertNotIn(str(f.root), text)
+            self.assertNotIn("](..", text)
 
-    def test_results_folder_outside_the_page_folder_is_never_named(self) -> None:
-        # Custom roots named like an address and a login, built at runtime: neither may reach the output.
+    def test_folders_not_named_like_a_session_are_skipped_unnamed(self) -> None:
+        # Folders named like an address and a login, built at runtime: neither may reach any output.
         address = str(ipaddress.IPv4Address((192 << 24) | (168 << 16) | (7 << 8) | 31))
-        for name in (address, SYNTHETIC_NAMES[0]):
-            with Fixture() as f:
-                custom = f.root / name
-                f.results.rename(custom)
-                (custom / "20261201T000000Z-old" / "summary.md").write_text("# s\n")
-                out = f.root / "pages" / "overview.md"
+        for name in (address, SYNTHETIC_NAMES[0], f"20261203T000000Z-{SYNTHETIC_NAMES[0]}.{address}"):
+            sessions = fixture_sessions()
+            sessions[name] = [retag(r, session="x") for r in sessions["20261201T000000Z-old"]]
+            with Fixture(sessions) as f:
+                (f.results / name / "summary.md").write_text("# s\n")
                 modes = [["--markdown-only"]] + ([[]] if HAS_MATPLOTLIB else [])
                 for mode in modes:
-                    args = ["overview", "--results", str(custom), "--out", str(out), *mode]
-                    with contextlib.redirect_stdout(io.StringIO()):
-                        self.assertEqual(bench.main(args), 0)
-                    outputs = [out, *sorted((out.parent / "overview").glob("*.svg"))]
+                    with contextlib.redirect_stdout(io.StringIO()) as out, \
+                            contextlib.redirect_stderr(io.StringIO()) as err:
+                        self.assertEqual(f.main(*mode), 0)
+                    warning = "bench: warning: skipped 1 folder that does not match the session naming pattern\n"
+                    self.assertEqual(err.getvalue(), warning)
+                    outputs = [f.out, *sorted((f.root / "overview").glob("*.svg"))]
                     self.assertEqual(len(outputs), 5 if mode == [] else 1)
-                    for path in outputs:
-                        text = path.read_text(encoding="utf-8")
-                        self.assertNotIn(name, text, path.name)
-                        self.assertEqual(private_findings(text, SYNTHETIC_NAMES), [], path.name)
-                text = out.read_text(encoding="utf-8")
-                self.assertIn("every session in the results folder;", text)
-                self.assertIn("| 2026-12-01 old | 3 |", text)  # summary outside the page folder: no link
+                    for text in [out.getvalue(), err.getvalue(), *(p.read_text(encoding="utf-8") for p in outputs)]:
+                        self.assertNotIn(name, text)
+                        self.assertEqual(private_findings(text, SYNTHETIC_NAMES), [])
+                text = f.out.read_text(encoding="utf-8")
+                self.assertIn("| 2026-12-01 old | 3 |", text)
+                session_lines = re.findall(r"^\|[^|]+\| \d+ \| \d+ \| \d+ \|$", text, re.M)
+                self.assertEqual(len(session_lines), 2)  # only the two named sessions
 
-    def test_out_without_md_suffix_is_rejected_before_writing(self) -> None:
-        for out_name in ("report", "report.txt", ".md"):
+    def test_cli_rejects_path_options(self) -> None:
+        for option in ("--results", "--out"):
             for mode in (["--markdown-only"], []):
                 with Fixture() as f:
                     before = sorted(f.root.rglob("*"))
-                    args = ["overview", "--results", str(f.results), "--out", str(f.root / out_name), *mode]
-                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
-                        self.assertEqual(bench.main(args), 2, (out_name, mode))
-                    self.assertIn(".md", err.getvalue())
-                    self.assertEqual(sorted(f.root.rglob("*")), before, (out_name, mode))
+                    target = str(f.root / "elsewhere.md")
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err, \
+                            self.assertRaises(SystemExit) as exit_:
+                        f.main(option, target, *mode)
+                    self.assertEqual(exit_.exception.code, 2)
+                    self.assertIn("unrecognized arguments", err.getvalue())
+                    self.assertEqual(sorted(f.root.rglob("*")), before, (option, mode))
 
     def test_empty_results(self) -> None:
         with Fixture({}) as f:
@@ -442,19 +480,22 @@ class PrivacyTest(unittest.TestCase):
             self.assertEqual(private_findings(f.markdown(), SYNTHETIC_NAMES), [])
 
     def test_published_sessions_markdown_has_no_private_data(self) -> None:
-        if not overview.DEFAULT_RESULTS_DIR.is_dir():
+        if not (overview.STUDY_DIR / overview.RESULTS_NAME).is_dir():
             self.skipTest("no published sessions")
-        ov = overview.load_overview(overview.DEFAULT_RESULTS_DIR)
-        text = overview.render_overview(ov, overview.DEFAULT_OUT, overview.DEFAULT_RESULTS_DIR)
+        ov = overview.load_overview()
+        text = overview.render_overview(ov)
         self.assertEqual(private_findings(text, SYNTHETIC_NAMES), [])
-        self.assertEqual(text, overview.render_overview(ov, overview.DEFAULT_OUT, overview.DEFAULT_RESULTS_DIR))
+        self.assertEqual(text, overview.render_overview(ov))
+        page = overview.STUDY_DIR / overview.PAGE_NAME
+        if page.is_file():  # the committed page matches the generator
+            self.assertEqual(page.read_text(encoding="utf-8"), text)
 
 
 @unittest.skipUnless(HAS_MATPLOTLIB, "matplotlib is not installed (see scripts/bench/README.md)")
 class ChartTest(unittest.TestCase):
     def generate(self, f: Fixture) -> dict[str, bytes]:
         with contextlib.redirect_stdout(io.StringIO()) as stdout:
-            code = bench.main(["overview", "--results", str(f.results), "--out", str(f.out)])
+            code = f.main()
         self.assertEqual(code, 0, stdout.getvalue())
         files = {p.name: p.read_bytes() for p in (f.root / "overview").iterdir()}
         files["overview.md"] = f.out.read_bytes()
@@ -483,6 +524,18 @@ class ChartTest(unittest.TestCase):
             self.assertIn("best time", time_kvm)
             size_kvm = first["artifact-size-amd64-kvm.svg"].decode()
             self.assertIn(">–</text>", size_kvm.replace(" –", "–"))  # batch-apt has no artifact size
+
+    def test_artifact_chart_shows_valid_runs_without_a_timer(self) -> None:
+        tcg = next(r for r in fixture("results-n1.jsonl") if r["accelerator"] == "tcg")
+        untimed = drop_metric(drop_metric(retag(tcg, session="u"), "phase_duration"), "wall_time")
+        with Fixture({"20261206T000000Z-untimed": [untimed]}) as f:
+            files = self.generate(f)
+            size = files["artifact-size-arm64-tcg.svg"].decode()
+            self.assertIn("2026-12-06 untimed · baseline-arm64-tcg-server", size)
+            self.assertNotIn("no valid runs", size)
+            time = files["time-arm64-tcg.svg"].decode()
+            self.assertIn("no timed runs", time)
+            self.assertNotIn("no valid runs", time)
 
     def test_neighbouring_svgs_survive(self) -> None:
         with Fixture() as f:
