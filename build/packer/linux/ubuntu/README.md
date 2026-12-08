@@ -176,7 +176,7 @@ Ubuntu with QEMU; see
 
 | Build | Install source | `PKR_VAR_perf_*` set by sailwright |
 |-------|----------------|------------------------------------|
-| Server | `cloudimg` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_cloudimg_upgrade=batch`, `perf_unsafe_dpkg_io=true`, `perf_batch_apt=true`, `perf_mask_apt_timers=true` |
+| Server, or desktop with `--install-source cloudimg` | `cloudimg` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_cloudimg_upgrade=batch`, `perf_unsafe_dpkg_io=true`, `perf_batch_apt=true`, `perf_mask_apt_timers=true` |
 | Desktop, or server with `--install-source installer` | `installer` | `perf_amd64_disk_interface=virtio-scsi` (amd64 only), `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_fstrim=true` |
 
 - `--install-source installer` or `--install-source cloudimg` always wins
@@ -394,12 +394,15 @@ QEMU Ubuntu Server builds on amd64 and arm64 can start from Canonical's
 pinned Noble cloud image instead of the live-server installer. The installer
 template, seed and QEMU arguments are unchanged; see
 [ADR 0010](../../../../docs/adr/0010-ubuntu-cloud-image-install-source.md).
-`sailwright build` uses the cloud image by default on Linux hosts (see
-[Linux build defaults](#linux-build-defaults)); on macOS hosts and in the
-wrapper scripts the installer stays the default.
+`sailwright build` uses the cloud image by default for the server type on
+Linux hosts (see [Linux build defaults](#linux-build-defaults)); on macOS
+hosts and in the wrapper scripts the installer stays the default. On Linux
+hosts the desktop type can be built from the cloud image too (opt-in); see
+[Ubuntu Desktop from the cloud image](#ubuntu-desktop-from-the-cloud-image).
 
 ```bash
 sailwright build ubuntu --type server --arch amd64 --install-source cloudimg
+sailwright build ubuntu --type desktop --arch amd64 --install-source cloudimg
 output_dir=$(mktemp -d)
 build/packer/linux/ubuntu/linux-ubuntu-on-linux.sh --project-root "$PWD" --arch arm64 --ubuntu-type server --install-source cloudimg --artifact-output-path "$output_dir/ubuntu-server.qcow2"
 ```
@@ -413,7 +416,8 @@ with its source recorded.
 
 - The cloud path uses [linux-ubuntu-qemu-cloudimg.pkr.hcl](linux-ubuntu-qemu-cloudimg.pkr.hcl)
   and the seed files in [cloud-init/qemu-cloudimg](cloud-init/qemu-cloudimg/).
-  It supports only `--type server` and never offers a prebuilt image. An
+  It builds `--type server` and, on Linux hosts, `--type desktop`, and never
+  offers a prebuilt image. The macOS wrapper builds only the server type. An
   explicit `--install-source cloudimg` needs a single target (not `all`);
   the Linux default applies to each server target of `build all`.
 - The wrapper checks the download against the pinned SHA-256 before it opens
@@ -447,11 +451,38 @@ With `perf_validate=true` the cloud build adds the checks `cloud_init`,
 `ssh_password_auth`. Benchmark logs report boot to SSH as the `cloud_boot`
 phase; there is no `boot`, `install` or `export` phase.
 
+#### Ubuntu Desktop from the cloud image
+
+On Linux hosts, `--install-source cloudimg` with `--type desktop` builds the
+desktop from the same cloud image; without the flag the desktop keeps the
+installer. See
+[ADR 0011](../../../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md#ubuntu-desktop-from-the-cloud-image).
+
+- After `apt_base`, the `apt_desktop` step installs the installer desktop's
+  packages (`ubuntu-desktop-minimal`, `gdm3`, `network-manager` and, on amd64,
+  `xserver-xorg-video-qxl`) with `--no-install-recommends`. With
+  `perf_batch_apt=true` (the `sailwright build` default) the base and desktop
+  packages install in one transaction in `apt_desktop`, after the upgrade in
+  `apt_base`.
+- [finalize.sh](cloud-init/qemu-cloudimg/finalize.sh) hands the network to
+  NetworkManager: netplan with `renderer: NetworkManager`, `netplan generate`
+  only (no network restart over SSH), NetworkManager enabled,
+  `systemd-networkd`, its socket and `systemd-networkd-wait-online` disabled
+  and `graphical.target` as the default. The build fails if netplan renders
+  no NetworkManager connection or still renders a networkd file.
+- The image is `qemu-ubuntu-desktop-packer-<arch>.qcow2`, built in
+  `qemu-out-ubuntu-desktop-cloudimg-<arch>`, and its artifact state records
+  `install_source` like the server.
+- With `perf_validate=true` the desktop adds the checks `display_manager`,
+  `default_target`, `network_manager`, `nm_connection`, `networkd_disabled`
+  and `cloud_init_netplan` to the desktop checks `gdm3` and `renderer`.
+
 #### Cloud image package upgrades
 
 Set `PKR_VAR_perf_cloudimg_upgrade` on a cloud image build to select the
 upgrade step in `apt_base`. Every mode refreshes the package indexes and
-installs the base packages first.
+installs the base packages first; a desktop with `perf_batch_apt=true`
+installs them with the desktop packages in `apt_desktop` instead.
 
 | Mode | Package updates |
 |------|-----------------|

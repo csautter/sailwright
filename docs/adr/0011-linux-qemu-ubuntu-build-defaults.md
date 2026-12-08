@@ -143,4 +143,111 @@ exported `PKR_VAR_perf_*` variables still apply, as they always did.
   directly and applies no build defaults.
 - **Golden fixtures:** the fixtures of the template defaults stay unchanged.
   `pkg/build/testdata/qemu-argv/linux-defaults/` records the four default
-  renderings (server cloud image and desktop, amd64 and arm64).
+  renderings (server cloud image and desktop, amd64 and arm64) and the
+  renderings of an explicit cloud image desktop (`desktop-cloudimg-*`).
+
+## Ubuntu Desktop from the cloud image
+
+### Context
+
+The cloud image cut the server build on amd64/KVM from 500 s to 146 s, but
+the desktop type still boots the live-server ISO, runs Subiquity, reboots
+and then installs the desktop packages over SSH. Most of that time goes to
+work the cloud image has already done. Until now the cloud image path
+accepted only the server type.
+
+### Decision
+
+`--install-source cloudimg` also builds the desktop type with QEMU on Linux
+hosts: through `sailwright build`, the Linux wrapper and the benchmark
+adapter. On Linux hosts it is opt-in: without `--install-source` the desktop
+type keeps the installer. The macOS wrapper (UTM), Windows and Hyper-V still
+build the desktop from the installer only.
+
+- **One template.** `linux-ubuntu-qemu-cloudimg.pkr.hcl` accepts
+  `ubuntu_type = desktop`. Every desktop step is conditional, so the server
+  rendering stays byte for byte the same. The desktop gets its own `vm_name`
+  (`linux-ubuntu-desktop-cloudimg-packer-<arch>`), output directory
+  (`qemu-out-ubuntu-desktop-cloudimg-<arch>`), guest hostname
+  (`ubuntu-desktop`) and artifact (`qemu-ubuntu-desktop-packer-<arch>.qcow2`).
+- **Same packages as the installer desktop.** `ubuntu-desktop-minimal`,
+  `gdm3`, `network-manager` and, on amd64, `xserver-xorg-video-qxl`, installed
+  with `--no-install-recommends` between the `SW_BENCH_PHASE apt_desktop`
+  markers with a 120 minute timeout. Both templates keep the list in a
+  `desktop_packages` local; a Go test compares them.
+- **Apt order.** The desktop runs `apt_base` (package index update, the
+  selected `perf_cloudimg_upgrade` mode) and then `apt_desktop`. With
+  `perf_batch_apt` the base packages move out of `apt_base` and `apt_desktop`
+  installs base and desktop packages in one transaction. Without it, `apt_base`
+  installs the base packages and `apt_desktop` installs the desktop packages
+  on their own. The apt options and upgrade modes are the server's.
+- **Switches.** An explicit cloud image desktop gets the server cloud image
+  switches from the resolver: A2, A3 on amd64, `perf_cloudimg_upgrade=batch`,
+  `perf_unsafe_dpkg_io`, `perf_batch_apt` and `perf_mask_apt_timers`.
+- **`build all`** is unchanged: the default source applies per target, and an
+  explicit `--install-source cloudimg` still needs a single target.
+
+### Network handover to NetworkManager
+
+The cloud image brings up its NIC with systemd-networkd, and the Packer SSH
+session runs over that link. The sealed desktop must use NetworkManager, as
+the installer desktop does, without restarting the network under SSH.
+
+- `finalize.sh` writes the persistent netplan file with
+  `renderer: NetworkManager`, the same `e*` match and the DHCPv4/DHCPv6
+  settings as the server, removes the cloud-init netplan file and runs
+  `netplan generate`. That only writes the backend configuration under
+  `/run`; nothing is applied, so the build's link stays up until shutdown.
+- The build fails unless netplan rendered a connection under
+  `/run/NetworkManager/system-connections/` and left no file under
+  `/run/systemd/network/`.
+- It enables `NetworkManager.service`, sets `graphical.target` as the
+  default and disables `systemd-networkd.service`, its socket and
+  `systemd-networkd-wait-online.service` without `--now`. With networkd
+  disabled, `network-online.target` no longer pulls in its wait-online unit,
+  so boot does not wait on an idle networkd. cloud-init network
+  configuration stays disabled.
+- With validation on, the desktop adds the checks `gdm3`, `renderer`,
+  `display_manager`, `default_target`, `network_manager`, `nm_connection`,
+  `networkd_disabled` and `cloud_init_netplan`. The benchmark adapter requires
+  them and the `apt_desktop` phase for a cloud image desktop.
+
+### Cloud image desktop and installer desktop
+
+| | Installer desktop | Cloud image desktop |
+|-|-------------------|---------------------|
+| Base system | Subiquity server selection from the live-server ISO | Pinned Noble server cloud image |
+| Desktop packages | `desktop_packages`, `--no-install-recommends` | the same list and options |
+| Kernel | `linux-virtual` (Noble GA 6.8 `-generic`) | `linux-virtual`, upgraded from the pin's ABI (see [ADR 0010](0010-ubuntu-cloud-image-install-source.md)) |
+| Updates | Subiquity `-security` updates | the selected `perf_cloudimg_upgrade` mode (`batch` by default) |
+| Network | netplan `renderer: NetworkManager`; `systemd-networkd` stays enabled but manages no link | netplan `renderer: NetworkManager`; `systemd-networkd`, its socket and wait-online disabled |
+| Prebuilt image | offered | never; always built locally |
+
+Both images run the same desktop: GNOME on GDM with NetworkManager. The base
+package inventories differ like those of the two server images.
+
+### Trade-offs
+
+- The cloud image desktop skips the ISO boot, Subiquity and the installer
+  reboot, but downloads the cloud image and applies all pending updates in
+  `batch` mode, so its package versions follow the archive like the cloud
+  image server.
+- Disabling networkd removes a fallback: a sealed desktop whose
+  NetworkManager does not start has no network. The build checks the
+  rendered configuration and the validator checks the enabled units, but
+  neither boots the sealed image.
+- The macOS wrapper keeps rejecting the cloud image desktop; UTM builds of
+  the desktop stay on the installer.
+
+### Measurements
+
+> **Placeholder, not measured yet.** Fill in the medians of the
+> `cloudimg-desktop` and `installer-desktop` variants of
+> `docs/benchmarks/qemu-linux-build/matrix-cp4-desktop-cloudimg.json`
+> (amd64/KVM) and `matrix-cp4-desktop-cloudimg-arm64.json` (arm64/TCG) once a
+> session has run them, with links to the results.
+
+| Variant | amd64/KVM median | arm64/TCG |
+|---------|------------------|-----------|
+| `installer-desktop` | _TBD_ | _TBD_ |
+| `cloudimg-desktop` | _TBD_ | _TBD_ |

@@ -71,9 +71,19 @@ wrapper defaults of 4 CPUs and 4096 MiB. `sailwright build` passes 8192 MiB.
 [`matrix-cp4-defaults.json`](../../docs/benchmarks/qemu-linux-build/matrix-cp4-defaults.json) and
 [ADR 0011](../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md).
 
+The desktop install source matrices
+[`matrix-cp4-desktop-cloudimg.json`](../../docs/benchmarks/qemu-linux-build/matrix-cp4-desktop-cloudimg.json)
+(amd64/KVM) and
+[`matrix-cp4-desktop-cloudimg-arm64.json`](../../docs/benchmarks/qemu-linux-build/matrix-cp4-desktop-cloudimg-arm64.json)
+(arm64/TCG) compare `cloudimg-desktop` with `installer-desktop`, each with
+the switches `sailwright build` sets for that explicit `--install-source`; a
+Go test keeps them in step with the resolver. A cloud image desktop run
+requires the `apt_desktop` phase and the desktop guest checks.
+
 For `packer_qemu_ubuntu` variants with `install_source=cloudimg`, set
 `perf_cloudimg_upgrade` in the matrix's `switches`. All three modes refresh
-package indexes and install the base packages. They differ in the upgrade
+package indexes and install the base packages (a desktop with
+`perf_batch_apt` installs them in `apt_desktop`). They differ in the upgrade
 step timed within `apt_base`.
 
 | Mode | Upgrade step |
