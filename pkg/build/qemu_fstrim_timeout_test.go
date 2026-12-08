@@ -6,16 +6,69 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
 
+// killFakeProcesses kills the processes whose PIDs the fake fstrim recorded
+// in pidFile and reports any that are still running afterwards. Packer only
+// kills the shell it started, so the fake and its sleep outlive the build.
+func killFakeProcesses(t *testing.T, pidFile string) {
+	t.Helper()
+
+	data, err := os.ReadFile(pidFile)
+	if os.IsNotExist(err) {
+		return
+	}
+	if err != nil {
+		t.Errorf("read the fake fstrim PIDs: %v", err)
+		return
+	}
+	var pids []int
+	for _, field := range strings.Fields(string(data)) {
+		pid, err := strconv.Atoi(field)
+		if err != nil || pid <= 1 {
+			t.Errorf("unexpected fake fstrim PID %q", field)
+			continue
+		}
+		pids = append(pids, pid)
+		// The fake runs far longer than the test, so the PID is still its own.
+		if process, err := os.FindProcess(pid); err == nil {
+			_ = process.Kill()
+		}
+	}
+	// A killed orphan may stay a zombie until its new parent reaps it; it no
+	// longer runs, so count it as gone.
+	running := func() []int {
+		var left []int
+		for _, pid := range pids {
+			// #nosec G204 -- fixed ps arguments with a numeric PID.
+			out, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+			if state := strings.TrimSpace(string(out)); state != "" && !strings.HasPrefix(state, "Z") {
+				left = append(left, pid)
+			}
+		}
+		return left
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for left := running(); len(left) > 0; left = running() {
+		if time.Now().After(deadline) {
+			t.Errorf("fake fstrim processes still running after the test: %v", left)
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // Packer enforces a provisioner's timeout itself. Without a VM, run the real
-// final trim command through a shell-local provisioner with a one second
-// timeout against a fake fstrim that outlasts it: the build must fail, say the
-// provisioner was cancelled after a timeout, and stop the fake before it
-// finishes. The same command with a fast fstrim and a generous timeout must
-// succeed, so the failure comes from the timeout and not from the shims.
+// final trim command through a shell-local provisioner with a short timeout
+// against a fake fstrim that outlasts it: the build must fail while the trim
+// is unfinished and say the provisioner was cancelled after a timeout. The
+// same command with a fast fstrim and a generous timeout must succeed, so the
+// failure comes from the timeout and not from the shims. The fake and its
+// sleep are killed after each run, and none may remain.
 func TestUbuntuQemuFstrimProvisionerTimeoutFailsTheBuild(t *testing.T) {
 	t.Parallel()
 
@@ -36,14 +89,18 @@ func TestUbuntuQemuFstrimProvisionerTimeoutFailsTheBuild(t *testing.T) {
 				name, timeout, work string
 				wantErr             bool
 			}{
-				// The fake trim would run for a minute; only the timeout can end it sooner.
-				{"expired timeout", "1s", "sleep 60", true},
+				// The fake trim would run for ten minutes and records its PID and
+				// its sleep's for teardown. The timeout leaves the fake time to
+				// start on a loaded runner.
+				{"expired timeout", "5s", "echo $$ >> \"$TEST_FSTRIM_PIDS\"\nsleep 600 &\necho $! >> \"$TEST_FSTRIM_PIDS\"\nwait $!", true},
 				{"finishes in time", "60s", "echo trimmed", false},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
 					dir := t.TempDir()
 					started, done := filepath.Join(dir, "fstrim-started"), filepath.Join(dir, "fstrim-done")
+					pidFile := filepath.Join(dir, "fstrim-pids")
+					t.Cleanup(func() { killFakeProcesses(t, pidFile) })
 					config := fmt.Sprintf(`source "null" "trim" {
   communicator = "none"
 }
@@ -66,9 +123,10 @@ build {
 					// #nosec G204 -- fixed packer subcommand with test-controlled arguments.
 					cmd := exec.CommandContext(ctx, packer, "build", "-color=false", "trim.pkr.hcl")
 					cmd.Dir = dir
-					cmd.Env = append(packerConsoleEnv(t, nil), "PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
-					// Write to a file: the cancelled fake fstrim may linger and
-					// would hold a pipe open until it exits.
+					cmd.Env = append(packerConsoleEnv(t, nil), "PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
+						"TEST_FSTRIM_PIDS="+pidFile)
+					// Write to a file: the cancelled fake fstrim lingers until the
+					// cleanup kills it and would hold a pipe open.
 					logFile, err := os.Create(filepath.Join(dir, "packer.log"))
 					if err != nil {
 						t.Fatal(err)
@@ -90,7 +148,11 @@ build {
 						}
 						assertContainsAll(t, "packer output", string(output), "Cancelling provisioner after a timeout", "errored after")
 						if !os.IsNotExist(doneErr) {
-							t.Errorf("the fake fstrim finished before the timeout cancelled it: %v", doneErr)
+							t.Errorf("the build failed only after the fake fstrim finished: %v", doneErr)
+						}
+						// The cleanup can only prove teardown for PIDs it knows.
+						if pids, _ := os.ReadFile(pidFile); len(strings.Fields(string(pids))) != 2 {
+							t.Errorf("the fake fstrim recorded PIDs %q, want its own and its sleep's", pids)
 						}
 						return
 					}
