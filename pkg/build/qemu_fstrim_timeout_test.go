@@ -85,19 +85,33 @@ func TestUbuntuQemuFstrimProvisionerTimeoutFailsTheBuild(t *testing.T) {
 				t.Fatalf("unexpected final trim command %s", inline)
 			}
 
+			// The fake trim would run for ten minutes and records its PID and
+			// its sleep's for teardown. The timeout leaves the fake time to
+			// start on a loaded runner.
+			const slowTrim = "echo $$ >> \"$TEST_FSTRIM_PIDS\"\nsleep 600 &\necho $! >> \"$TEST_FSTRIM_PIDS\"\nwait $!"
 			for _, tc := range []struct {
 				name, timeout, work string
-				wantErr             bool
+				// subdir, when set, is created in the temp dir and holds the
+				// build, so its name appears in every marker path.
+				subdir  string
+				wantErr bool
 			}{
-				// The fake trim would run for ten minutes and records its PID and
-				// its sleep's for teardown. The timeout leaves the fake time to
-				// start on a loaded runner.
-				{"expired timeout", "5s", "echo $$ >> \"$TEST_FSTRIM_PIDS\"\nsleep 600 &\necho $! >> \"$TEST_FSTRIM_PIDS\"\nwait $!", true},
-				{"finishes in time", "60s", "echo trimmed", false},
+				{"expired timeout", "5s", slowTrim, "", true},
+				{"finishes in time", "60s", "echo trimmed", "", false},
+				// The marker paths reach the fake only through the environment,
+				// so a shell-special name cannot change them.
+				{"expired timeout with $ in the path", "5s", slowTrim, "trim $HOME `x` $(y)", true},
+				{"finishes in time with $ in the path", "60s", "echo trimmed", "trim $HOME `x` $(y)", false},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
 					dir := t.TempDir()
+					if tc.subdir != "" {
+						dir = filepath.Join(dir, tc.subdir)
+						if err := os.Mkdir(dir, 0o700); err != nil {
+							t.Fatal(err)
+						}
+					}
 					started, done := filepath.Join(dir, "fstrim-started"), filepath.Join(dir, "fstrim-done")
 					pidFile := filepath.Join(dir, "fstrim-pids")
 					t.Cleanup(func() { killFakeProcesses(t, pidFile) })
@@ -116,7 +130,7 @@ build {
 `, tc.timeout, inline)
 					writeQemuTestFile(t, dir, "trim.pkr.hcl", config, 0o600)
 					writeQemuTestFile(t, dir, "bin/sudo", "#!/bin/sh\nshift\nexec \"$@\"\n", 0o700)
-					writeQemuTestFile(t, dir, "bin/fstrim", fmt.Sprintf("#!/bin/sh\n: > %q\n%s\n: > %q\n", started, tc.work, done), 0o700)
+					writeQemuTestFile(t, dir, "bin/fstrim", "#!/bin/sh\n: > \"$TEST_FSTRIM_STARTED\"\n"+tc.work+"\n: > \"$TEST_FSTRIM_DONE\"\n", 0o700)
 					// A hang guard only, far above any expected run time.
 					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 					defer cancel()
@@ -124,7 +138,7 @@ build {
 					cmd := exec.CommandContext(ctx, packer, "build", "-color=false", "trim.pkr.hcl")
 					cmd.Dir = dir
 					cmd.Env = append(packerConsoleEnv(t, nil), "PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
-						"TEST_FSTRIM_PIDS="+pidFile)
+						"TEST_FSTRIM_PIDS="+pidFile, "TEST_FSTRIM_STARTED="+started, "TEST_FSTRIM_DONE="+done)
 					// Write to a file: the cancelled fake fstrim lingers until the
 					// cleanup kills it and would hold a pipe open.
 					logFile, err := os.Create(filepath.Join(dir, "packer.log"))
