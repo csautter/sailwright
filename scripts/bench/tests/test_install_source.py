@@ -20,6 +20,19 @@ from scripts.bench.tests.test_packer_qemu_ubuntu import checks, context, failed,
 
 CLOUD_FIXTURE = "amd64-kvm-server-cloudimg.txt"
 CLOUD_CHECK_NAMES = ("cloud_init", "cloud_init_disabled", "rootfs", "ssh_host_key_unit", "ssh_host_keys", "ssh_password_auth")
+COMMON_CHECK_NAMES = (
+    "kernel",
+    "systemd",
+    "network",
+    "dns",
+    "guest_agent",
+    "hyperv_tools",
+    "apt_timers",
+    "apt_proxy",
+    "dpkg_io",
+    "man_db",
+    "initramfs",
+)
 CLOUD_DESKTOP_CHECK_NAMES = (
     "gdm3",
     "renderer",
@@ -43,7 +56,7 @@ def _with_upgrade_marker(text: str, mode: str) -> str:
 
 
 def cloud_desktop_log() -> str:
-    """The cloud server fixture as a cloud desktop run: type, apt_desktop phase and desktop checks."""
+    """The cloud server fixture with the desktop phase and all current guest checks."""
     text = fixture(CLOUD_FIXTURE).replace("ubuntu_type=server", "ubuntu_type=desktop")
     text = text.replace("--ubuntu-type server", "--ubuntu-type desktop").replace("qemu-ubuntu-server-packer", "qemu-ubuntu-desktop-packer")
     base_end = "1764930300,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE apt_base end\n"
@@ -56,7 +69,7 @@ def cloud_desktop_log() -> str:
     last_check = "1764930328,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK ssh_password_auth pass PasswordAuthentication yes\n"
     checks_text = "".join(
         f"1764930328,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK {name} pass ok\n"
-        for name in CLOUD_DESKTOP_CHECK_NAMES
+        for name in ("hyperv_tools", *CLOUD_DESKTOP_CHECK_NAMES)
         if name != "nm_build_state"
     )
     for old, new in ((base_end, base_end + desktop), (finalize_end, seal + finalize_end), (last_check, last_check + checks_text)):
@@ -117,20 +130,30 @@ class CloudImageParserTest(unittest.TestCase):
         self.assertEqual([p.name for p in parsed.phases], list(pq.CLOUD_DESKTOP_PHASE_ORDER))
         self.assertEqual(phases(parsed)["apt_desktop"], 4.0)
         self.assertEqual(failed(parsed), [])
-        self.assertEqual(tuple(pq.CLOUD_DESKTOP_REQUIRED_GUEST_CHECKS), CLOUD_DESKTOP_CHECK_NAMES)
+        reported = {name for name in checks(parsed) if name.startswith("guest.")}
+        self.assertEqual(reported, {f"guest.{name}" for name in (*COMMON_CHECK_NAMES, *CLOUD_CHECK_NAMES, *CLOUD_DESKTOP_CHECK_NAMES)})
 
     def test_cloud_desktop_requires_apt_desktop(self) -> None:
         cut = "\n".join(line for line in cloud_desktop_log().splitlines() if "SW_BENCH_PHASE apt_desktop" not in line)
         self.assertEqual(checks(pq.parse_log(cut))["phases.complete"], (False, "missing: apt_desktop"))
 
-    def test_cloud_desktop_requires_each_desktop_guest_check(self) -> None:
+    def test_cloud_desktop_requires_each_guest_check(self) -> None:
         lines = cloud_desktop_log().splitlines()
-        for name in CLOUD_DESKTOP_CHECK_NAMES:
+        for name in (*COMMON_CHECK_NAMES, *CLOUD_CHECK_NAMES, *CLOUD_DESKTOP_CHECK_NAMES):
             with self.subTest(missing=name):
-                text = "\n".join(line for line in lines if f"SW_BENCH_CHECK {name} pass" not in line)
+                marker = f"SW_BENCH_CHECK {name} pass "
+                self.assertEqual(sum(marker in line for line in lines), 1)
+                text = "\n".join(line for line in lines if marker not in line)
                 self.assertEqual(failed(pq.parse_log(text)), [f"guest.{name}"])
-        # A cloud server does not need the desktop checks.
-        self.assertEqual(failed(pq.parse_log(fixture(CLOUD_FIXTURE))), [])
+
+    def test_older_server_and_installer_logs_accept_missing_network_checks(self) -> None:
+        for name in (CLOUD_FIXTURE, "amd64-kvm-server.txt", "amd64-kvm-desktop.txt"):
+            with self.subTest(fixture=name):
+                text = "\n".join(
+                    line for line in fixture(name).splitlines()
+                    if "SW_BENCH_CHECK dns " not in line and "SW_BENCH_CHECK network " not in line
+                )
+                self.assertEqual(failed(pq.parse_log(text)), [])
 
     def test_cloud_desktop_rejects_failed_network_manager_seal(self) -> None:
         text = cloud_desktop_log().replace("nm_build_state pass", "nm_build_state fail")

@@ -85,8 +85,8 @@ disk directly and writes the artifact without a post-processor, so it reports
 ``cloud_boot`` instead of ``boot`` and ``install`` and has no ``export`` phase;
 those installer-only phases are optional there and ``cloud_boot`` is required.
 For installer builds ``cloud_boot`` is optional. A cloud image desktop also
-requires ``apt_desktop`` and the guest checks of its network handover to
-NetworkManager (``CLOUD_DESKTOP_REQUIRED_GUEST_CHECKS``).
+requires ``apt_desktop``, every guest validator result and the finalizer's
+NetworkManager state check.
 
 A cloud image run records its effective upgrade mode in the ``cloudimg.upgrade``
 check: the ``SW_BENCH_ADAPTER expect cloudimg_upgrade=`` header (the
@@ -190,9 +190,20 @@ CLOUD_REQUIRED_GUEST_CHECKS = (
     "ssh_host_keys",
     "ssh_password_auth",
 )
-# Check names a cloud image desktop adds, including the finalizer's
-# NetworkManager state check.
+# For cloud image desktops, require the validator's common and desktop checks
+# alongside the cloud-image checks and the finalizer's NetworkManager state check.
 CLOUD_DESKTOP_REQUIRED_GUEST_CHECKS = (
+    "kernel",
+    "systemd",
+    "network",
+    "dns",
+    "guest_agent",
+    "hyperv_tools",
+    "apt_timers",
+    "apt_proxy",
+    "dpkg_io",
+    "man_db",
+    "initramfs",
     "gdm3",
     "renderer",
     "display_manager",
@@ -504,18 +515,23 @@ def parse_log(log_text: str) -> ParsedLog:
 
     if checks:
         parsed.checks.extend(checks)
-        if _HEADER_APT_PROXY.search(log_text) and not any(check.name == "guest.apt_proxy" for check in checks):
-            parsed.checks.append(Check("guest.apt_proxy", False, "the validation provisioner did not report apt_proxy"))
     else:
         parsed.checks.append(Check("guest.validate", False, "the validation provisioner reported no SW_BENCH_CHECK lines"))
 
+    required_checks = ()
     if cloud:
-        reported_checks = {check.name for check in checks}
-        for name in (*CLOUD_REQUIRED_GUEST_CHECKS, *(CLOUD_DESKTOP_REQUIRED_GUEST_CHECKS if desktop else ())):
-            guest_check = f"guest.{name}"
-            if guest_check not in reported_checks:
-                provisioner = "finalize" if name == "nm_build_state" else "validation"
-                parsed.checks.append(Check(guest_check, False, f"the {provisioner} provisioner did not report {name}"))
+        required_checks = CLOUD_REQUIRED_GUEST_CHECKS
+        if desktop:
+            required_checks += CLOUD_DESKTOP_REQUIRED_GUEST_CHECKS
+    if checks and _HEADER_APT_PROXY.search(log_text) and "apt_proxy" not in required_checks:
+        required_checks = ("apt_proxy", *required_checks)
+
+    reported_checks = {check.name for check in checks}
+    for name in required_checks:
+        guest_check = f"guest.{name}"
+        if guest_check not in reported_checks:
+            provisioner = "finalize" if name == "nm_build_state" else "validation"
+            parsed.checks.append(Check(guest_check, False, f"the {provisioner} provisioner did not report {name}"))
 
     expected = _HEADER_EXPECT.findall(log_text)
     if expected and expected[-1] in ("kvm", "tcg"):
