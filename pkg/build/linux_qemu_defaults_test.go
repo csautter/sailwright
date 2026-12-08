@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -400,8 +401,7 @@ func TestBuildDefaultsMatrixMatchesTheResolver(t *testing.T) {
 				t.Errorf("install_source %v, the resolver uses %q", got, NormalizedInstallSource(source))
 			}
 			if legacy {
-				// The opt-out sets no switch; the legacy baseline pins the
-				// historical template defaults instead (see the next test).
+				// The opt-out sets no switch; the adapter pins the historical defaults.
 				if len(env) != 0 {
 					t.Errorf("--legacy-defaults sets %q, want no switches", env)
 				}
@@ -426,39 +426,87 @@ func TestBuildDefaultsMatrixMatchesTheResolver(t *testing.T) {
 	}
 }
 
-// The legacy-server baseline of the build defaults matrix pins the historical
-// perf_* values explicitly. With those pins the installer template must still
-// render the historical installer configuration of the golden fixtures.
-func TestBuildDefaultsMatrixLegacyServerRendersTheHistoricalInstaller(t *testing.T) {
+func TestUbuntuQemuPublishedBenchVariantsRenderHistoricalSettings(t *testing.T) {
 	t.Parallel()
-
-	var matrix struct {
-		Variants []struct {
-			Name     string         `json:"name"`
-			Switches map[string]any `json:"switches"`
-		} `json:"variants"`
+	requirePacker(t)
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is required to translate benchmark switches")
 	}
-	if err := json.Unmarshal([]byte(readRepoFile(t, "docs/benchmarks/qemu-linux-build/matrix-cp4-defaults.json")), &matrix); err != nil {
+
+	// Compare the adapter's pinned environment with the benchmark environment
+	// before pinning, which passed just the explicit perf settings and enabled
+	// validation for both of these variants.
+	const script = `
+import json
+import sys
+from scripts.bench.adapters.packer_qemu_ubuntu import FORCED_ENV, PackerQemuUbuntu
+from scripts.bench.core import load_matrix
+
+adapter = PackerQemuUbuntu()
+variants = {}
+for variant in load_matrix(sys.argv[1]).variants:
+    if variant.name not in sys.argv[2:]:
+        continue
+    before_pins = {
+        "PKR_VAR_" + key: json.dumps(value) if isinstance(value, bool) else str(value)
+        for key, value in variant.switches.items() if key.startswith("perf_")
+    }
+    variants[variant.name] = {
+        "historical": {"PKR_VAR_perf_validate": "true", **before_pins},
+        "pinned": {**FORCED_ENV, **adapter.translate(variant.switches).env},
+    }
+print(json.dumps(variants))
+`
+	// #nosec G204 -- fixed Python code and paths to checked-in test inputs.
+	cmd := exec.Command("python3", "-EsB", "-c", script,
+		"docs/benchmarks/qemu-linux-build/matrix-cp4-amd64.json", "baseline", "c1-a-batch-apt")
+	cmd.Dir = repoPath(t, ".")
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("translate published benchmark variants: %v\n%s", err, output)
+	}
+	var variants map[string]struct {
+		Historical map[string]string
+		Pinned     map[string]string
+	}
+	if err := json.Unmarshal(output, &variants); err != nil {
 		t.Fatal(err)
 	}
-	env := map[string]string{}
-	for _, variant := range matrix.Variants {
-		if variant.Name != "legacy-server" {
-			continue
-		}
-		if variant.Switches["install_source"] != "installer" || variant.Switches["arch"] != "amd64" || variant.Switches["ubuntu_type"] != "server" {
-			t.Fatalf("legacy-server is not an amd64 server installer build: %v", variant.Switches)
-		}
-		for name, value := range variant.Switches {
-			if strings.HasPrefix(name, "perf_") {
-				env["PKR_VAR_"+name] = fmt.Sprint(value)
+
+	cases := loadQemuArgvCases(t)
+	baseline := cases.find(t, "linux-amd64-kvm-server")
+	inputs := strings.TrimSuffix(strings.TrimPrefix(ubuntuQemuInputsExpression, "jsonencode("), ")")
+	installerExpression := fmt.Sprintf(linuxQemuDefaultsInstallerExpr, inputs)
+	for _, name := range []string{"baseline", "c1-a-batch-apt"} {
+		t.Run(name, func(t *testing.T) {
+			env, ok := variants[name]
+			if !ok {
+				t.Fatal("published variant is missing")
 			}
-		}
+			render := func(env map[string]string) string {
+				t.Helper()
+				var raw string
+				var err error
+				if name == "baseline" {
+					raw, err = evalUbuntuQemuExpression(t, cases, baseline, nil, env, installerExpression)
+				} else {
+					raw, err = evalCloudImageTemplateWithEnv(t, cloudImageTemplateVars("linux", "amd64", "amd64", nil), env, linuxQemuDefaultsCloudImageExpr)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return raw
+			}
+			got := render(env.Pinned)
+			if want := render(env.Historical); got != want {
+				t.Fatalf("pinned settings changed the historical rendering\nwant: %s\ngot:  %s", want, got)
+			}
+			if name == "baseline" {
+				rendered := decodeQemuInputs(t, got)
+				if !reflect.DeepEqual(rendered["inputs"], goldenQemuInputs(t, baseline.Name)) {
+					t.Errorf("pinned installer inputs differ from the historical golden fixture\ninputs: %v", rendered["inputs"])
+				}
+			}
+		})
 	}
-	if len(env) == 0 {
-		t.Fatal("legacy-server pins no perf_* switch")
-	}
-	assertQemuSwitches(t, []qemuSwitchCase{
-		{name: "legacy-server pins", golden: "linux-amd64-kvm-server", env: env},
-	})
 }

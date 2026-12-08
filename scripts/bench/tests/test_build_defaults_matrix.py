@@ -22,41 +22,37 @@ from scripts.bench.core import load_matrix
 MATRIX_DIR = Path(__file__).resolve().parents[3] / "docs" / "benchmarks" / "qemu-linux-build"
 CP4_AMD64_MATRIX = MATRIX_DIR / "matrix-cp4-amd64.json"
 DEFAULTS_MATRIX = MATRIX_DIR / "matrix-cp4-defaults.json"
-INSTALLER_TEMPLATE = Path(__file__).resolve().parents[3] / pq.TEMPLATE
 
-# perf_* switches that do not apply to an amd64/KVM installer build, so the
-# legacy baseline leaves them unset: TCG and arm64 options, perf_disk_aio
-# (ignored on amd64 installer builds), the cloud image upgrade mode and the
-# validation strictness (benchmark runs always validate).
-LEGACY_NOT_APPLICABLE = frozenset(
-    {
-        "perf_amd64_tcg_cpu_model",
-        "perf_arm64_tcg_cpu_model",
-        "perf_tcg_thread",
-        "perf_tcg_tb_size",
-        "perf_tcg_cpus",
-        "perf_arm64_machine_options",
-        "perf_arm64_efi_code",
-        "perf_arm64_efi_vars",
-        "perf_disk_aio",
-        "perf_cloudimg_upgrade",
-        "perf_validate_strict",
-    }
-)
-
-
-def installer_template_defaults() -> dict[str, object]:
-    """The installer template's perf_* variable defaults as JSON values."""
-    text = INSTALLER_TEMPLATE.read_text(encoding="utf-8")
-    found = re.findall(r'variable "(perf_\w+)" \{\s*type\s*=\s*\w+\s*default\s*=\s*([^\n]+)', text)
-    defaults = {name: json.loads(value.strip()) for name, value in found}
-    if len(defaults) != len(re.findall(r'variable "perf_\w+"', text)):
-        raise AssertionError("every perf_* variable of the installer template must declare type and then default")
-    return defaults
+AMD64_KVM_SWITCHES = {
+    "perf_disk_cache",
+    "perf_disk_discard",
+    "perf_disk_detect_zeroes",
+    "perf_fstrim",
+    "perf_amd64_net_device",
+    "perf_disable_dhcp6",
+    "perf_mask_apt_timers",
+    "perf_unsafe_dpkg_io",
+    "perf_batch_apt",
+    "perf_apt_proxy",
+    "perf_initramfs_lz4",
+    "perf_validate_strict",
+}
+INSTALLER_SWITCHES = {
+    "perf_amd64_disk_interface",
+    "perf_export_method",
+    "perf_minimal_source",
+    "perf_autoinstall_virtual_kernel",
+    "perf_keep_installer_kernel",
+    "perf_skip_optional_software",
+}
 
 
-def legacy_switches() -> dict[str, object]:
-    return dict(next(v for v in load_matrix(DEFAULTS_MATRIX).variants if v.name == "legacy-server").switches)
+def pinned_env(switches: set[str]) -> dict[str, str]:
+    env = {}
+    for name in switches:
+        value = pq.HISTORICAL_PERF_DEFAULTS[name]
+        env[f"PKR_VAR_{name}"] = json.dumps(value) if isinstance(value, bool) else str(value)
+    return env
 
 
 def translate(matrix: Path, name: str) -> pq.Invocation:
@@ -68,7 +64,7 @@ class Cp4Amd64TranslationTest(unittest.TestCase):
     def test_baseline(self) -> None:
         inv = translate(CP4_AMD64_MATRIX, "baseline")
         self.assertEqual(list(inv.args), ["--arch", "amd64", "--ubuntu-type", "server", "--install-source", "installer"])
-        self.assertEqual(dict(inv.env), {})
+        self.assertEqual(inv.env, pinned_env(AMD64_KVM_SWITCHES | INSTALLER_SWITCHES))
 
     def test_c1_a_batch_apt(self) -> None:
         inv = translate(CP4_AMD64_MATRIX, "c1-a-batch-apt")
@@ -76,6 +72,7 @@ class Cp4Amd64TranslationTest(unittest.TestCase):
         self.assertEqual(
             dict(inv.env),
             {
+                **pinned_env(AMD64_KVM_SWITCHES | {"perf_disk_aio", "perf_cloudimg_upgrade"}),
                 "PKR_VAR_perf_disk_cache": "unsafe",
                 "PKR_VAR_perf_disk_discard": "unmap",
                 "PKR_VAR_perf_disk_detect_zeroes": "unmap",
@@ -103,38 +100,38 @@ class BuildDefaultsMatrixTest(unittest.TestCase):
         self.assertEqual(server.env["PKR_VAR_perf_mask_apt_timers"], "true")
 
         legacy = translate(DEFAULTS_MATRIX, "legacy-server")
-        self.assertEqual(list(legacy.args), ["--arch", "amd64", "--ubuntu-type", "server", "--install-source", "installer"])
-        pins = {k: v for k, v in legacy_switches().items() if k.startswith("perf_")}
-        self.assertEqual(
-            dict(legacy.env),
-            {f"PKR_VAR_{name}": ("true" if v else "false") if isinstance(v, bool) else str(v) for name, v in pins.items()},
-        )
+        self.assertEqual(legacy, translate(CP4_AMD64_MATRIX, "baseline"))
 
         desktop = translate(DEFAULTS_MATRIX, "defaults-desktop")
         self.assertEqual(list(desktop.args), ["--arch", "amd64", "--ubuntu-type", "desktop", "--install-source", "installer"])
         self.assertEqual(desktop.env["PKR_VAR_perf_fstrim"], "true")
-        self.assertFalse({"PKR_VAR_perf_unsafe_dpkg_io", "PKR_VAR_perf_batch_apt", "PKR_VAR_perf_mask_apt_timers"} & desktop.env.keys())
+        for name in ("perf_unsafe_dpkg_io", "perf_batch_apt", "perf_mask_apt_timers"):
+            self.assertEqual(desktop.env[f"PKR_VAR_{name}"], "false")
 
-    def test_legacy_server_pins_every_applicable_switch(self) -> None:
-        pins = {k for k in legacy_switches() if k.startswith("perf_")}
-        applicable = set(pq.PERF_SWITCHES) - LEGACY_NOT_APPLICABLE
-        self.assertEqual(pins, applicable)
-
-    def test_legacy_server_pins_equal_the_installer_template_defaults(self) -> None:
-        # The pins record the historical defaults. A failure here means a
-        # template default changed: keep the pin and compare it with the
-        # historical value in this test instead of the template.
-        defaults = installer_template_defaults()
-        for name, value in legacy_switches().items():
-            if name.startswith("perf_"):
-                with self.subTest(name):
-                    self.assertEqual(value, defaults[name])
-                    self.assertIs(type(value), type(defaults[name]))
+    def test_historical_pins_match_template_defaults(self) -> None:
+        # A template default change must be reviewed independently of the pins.
+        # Keep the historical values so the published baselines stay reproducible.
+        kinds = {"string": str, "number": int, "bool": bool}
+        for path in (pq.TEMPLATE, pq.CLOUD_TEMPLATE):
+            with self.subTest(template=path):
+                template = (pq.REPO_ROOT / path).read_text(encoding="utf-8")
+                variables = re.findall(r'variable "(perf_\w+)" \{\s*type\s*=\s*(\w+)\s*default\s*=\s*([^\n]+)', template)
+                self.assertEqual(len(variables), len(re.findall(r'variable "perf_\w+"', template)))
+                defaults = dict(pq.HISTORICAL_PERF_DEFAULTS)
+                if path == pq.TEMPLATE:
+                    del defaults["perf_cloudimg_upgrade"]
+                self.assertEqual({name: json.loads(value) for name, _, value in variables}, defaults)
+                self.assertEqual({name: kinds[kind] for name, kind, _ in variables},
+                                 {name: type(value) for name, value in defaults.items()})
 
     def test_dry_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             lines = core.dry_run(pq.PackerQemuUbuntu, load_matrix(DEFAULTS_MATRIX), 1, Path(tmp), seed=1)
         self.assertEqual(len(lines), 3)
+        legacy = next(line for line in lines if "legacy-server" in line)
+        self.assertIn("PKR_VAR_perf_disk_cache= ", legacy)
+        self.assertIn("PKR_VAR_perf_export_method=cp ", legacy)
+        self.assertIn("PKR_VAR_perf_validate_strict=false ", legacy)
 
 
 if __name__ == "__main__":

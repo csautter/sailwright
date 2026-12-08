@@ -57,17 +57,18 @@ Every `run` creates a session directory:
   runs/<run id>/<run id>.log   raw log, kept after cleanup
 ```
 
-The `packer_qemu_ubuntu` adapter always passes the install source to the
-wrapper, `--install-source installer` included, because `sailwright build`
-chooses a host-dependent default. The adapter runs the wrapper directly and
-never applies the build defaults of `sailwright build`:
-[`matrix-cp4-defaults.json`](../../docs/benchmarks/qemu-linux-build/matrix-cp4-defaults.json)
-spells them out (`defaults-server`, `legacy-server`, `defaults-desktop`), and a
-Go test keeps its `defaults-*` variants in step with the resolver. Its
-`legacy-server` baseline pins the historical installer perf settings
-explicitly. The matrix sets no `cpus` or `memory`, so its variants compare the
-CLI's install source and perf settings at the harness's fixed VM size (4 CPUs
-and 4096 MiB), not the 8192 MiB that `sailwright build` passes. See
+The `packer_qemu_ubuntu` adapter runs the wrapper directly and passes the
+install source explicitly, including `--install-source installer`. For each
+variant, it sets every applicable `PKR_VAR_perf_*` value from the matrix or
+from the historical template defaults recorded in the adapter. The install
+source, architecture and accelerator determine which switches apply.
+`--dry-run` shows the explicit assignments and unsets unused variables.
+
+A Go test keeps the matrix's `defaults-*` variants in step with the build
+resolver. The `legacy-server` variant uses the adapter's historical installer
+pins. The matrix compares the CLI's install source and perf settings at the
+wrapper defaults of 4 CPUs and 4096 MiB. `sailwright build` passes 8192 MiB.
+[`matrix-cp4-defaults.json`](../../docs/benchmarks/qemu-linux-build/matrix-cp4-defaults.json) and
 [ADR 0011](../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md).
 
 For `packer_qemu_ubuntu` variants with `install_source=cloudimg`, set
@@ -78,7 +79,7 @@ step timed within `apt_base`.
 | Mode | Upgrade step |
 |------|--------------|
 | `batch` (default) | Runs one non-interactive `apt-get full-upgrade` with pending security and non-security updates. |
-| `unattended` | Applies Ubuntu's unattended security updates. |
+| `unattended` | Applies updates allowed by the guest's configured unattended-upgrades origins. |
 | `off` | Skips the upgrade step. Security fixes outside the base package install stay unapplied until the first upgrade after deployment. |
 
 Batch includes phased `-updates` packages that a deployed machine would still

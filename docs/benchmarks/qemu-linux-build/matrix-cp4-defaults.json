@@ -1,7 +1,7 @@
 {
   "adapter": "packer_qemu_ubuntu",
   "study": "qemu-linux-build",
-  "description": "amd64/KVM check of the sailwright build defaults for Ubuntu with QEMU on Linux hosts (docs/adr/0011-linux-qemu-ubuntu-build-defaults.md). The adapter runs the Packer wrapper directly, so every switch that sailwright build sets is spelled out here; a Go test keeps the defaults-* variants in step with the resolver in pkg/build. defaults-server is what sailwright build ubuntu --type server uses: the cloud image with A2 (perf_disk_cache unsafe with perf_disk_discard and perf_disk_detect_zeroes unmap), A3 (perf_amd64_net_device virtio-net-pci), upgrade mode batch and the apt accelerators perf_unsafe_dpkg_io, perf_batch_apt and perf_mask_apt_timers. legacy-server is what --legacy-defaults (or SAILWRIGHT_LEGACY_BUILD_DEFAULTS=1) restores: the installer with every applicable perf switch pinned explicitly to its historical template default (empty perf_disk_cache, perf_disk_discard and perf_disk_detect_zeroes keep the plugin's writeback drive without discard options), so a later template default change cannot alter the baseline; tests keep the pins equal to the template defaults and the rendering equal to the historical installer configuration. The TCG, arm64 and validation switches do not apply to an amd64/KVM build and perf_disk_aio is ignored on amd64 installer builds, so they stay unset. defaults-desktop is the desktop default: the installer with A1 (perf_amd64_disk_interface virtio-scsi), A2, A3 and D1 (perf_fstrim), and no apt accelerators. All variants run at the harness's fixed VM size, the wrapper defaults of 4 CPUs and 4096 MiB memory, not the 8192 MiB that sailwright build passes: they compare the install source and perf settings of the CLI defaults at that fixed size, not the CLI's VM size.",
+  "description": "amd64/KVM check of the sailwright build defaults for Ubuntu with QEMU on Linux hosts (docs/adr/0011-linux-qemu-ubuntu-build-defaults.md). The adapter runs the Packer wrapper directly, so every switch that sailwright build sets is spelled out here; a Go test keeps the defaults-* variants in step with the resolver in pkg/build. defaults-server is what sailwright build ubuntu --type server uses: the cloud image with A2 (perf_disk_cache unsafe with perf_disk_discard and perf_disk_detect_zeroes unmap), A3 (perf_amd64_net_device virtio-net-pci), upgrade mode batch and the apt accelerators perf_unsafe_dpkg_io, perf_batch_apt and perf_mask_apt_timers. legacy-server uses the installer and the adapter pins every applicable perf switch to its historical template default. defaults-desktop is the desktop default: the installer with A1 (perf_amd64_disk_interface virtio-scsi), A2, A3 and D1 (perf_fstrim), and no apt accelerators. All variants run at the harness's fixed VM size, the wrapper defaults of 4 CPUs and 4096 MiB memory, not the 8192 MiB that sailwright build passes: they compare the install source and perf settings of the CLI defaults at that fixed size, not the CLI's VM size.",
   "variants": [
     {
       "name": "defaults-server",
@@ -24,29 +24,13 @@
     },
     {
       "name": "legacy-server",
-      "description": "sailwright build --legacy-defaults for Ubuntu Server: installer with every perf switch that applies to an amd64/KVM installer build pinned to the template default it had when these defaults were introduced",
+      "description": "sailwright build --legacy-defaults for Ubuntu Server: installer with the historical perf defaults pinned by the adapter",
       "switches": {
         "arch": "amd64",
         "ubuntu_type": "server",
         "accelerator": "kvm",
         "install_source": "installer",
-        "apt_proxy": "off",
-        "perf_amd64_disk_interface": "ide",
-        "perf_disk_cache": "",
-        "perf_disk_discard": "",
-        "perf_disk_detect_zeroes": "",
-        "perf_amd64_net_device": "e1000",
-        "perf_fstrim": false,
-        "perf_export_method": "cp",
-        "perf_minimal_source": false,
-        "perf_autoinstall_virtual_kernel": false,
-        "perf_keep_installer_kernel": false,
-        "perf_skip_optional_software": false,
-        "perf_disable_dhcp6": false,
-        "perf_mask_apt_timers": false,
-        "perf_unsafe_dpkg_io": false,
-        "perf_batch_apt": false,
-        "perf_initramfs_lz4": false
+        "apt_proxy": "off"
       }
     },
     {

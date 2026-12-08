@@ -98,7 +98,7 @@ class CloudImageSwitchTest(unittest.TestCase):
     def setUp(self) -> None:
         self.adapter = pq.PackerQemuUbuntu()
 
-    def test_cloud_image_changes_only_the_install_source_argument_and_upgrade_mode(self) -> None:
+    def test_cloud_image_uses_cloud_specific_pins(self) -> None:
         installer = self.adapter.translate({"arch": "arm64", "perf_disk_cache": "none"})
         default = self.adapter.translate({"arch": "arm64", "install_source": "installer", "perf_disk_cache": "none"})
         cloud = self.adapter.translate({"arch": "arm64", "install_source": "cloudimg", "perf_disk_cache": "none"})
@@ -107,7 +107,11 @@ class CloudImageSwitchTest(unittest.TestCase):
         # host-dependent default, so a run never relies on one.
         self.assertEqual(list(installer.args), ["--arch", "arm64", "--ubuntu-type", "server", "--install-source", "installer"])
         self.assertEqual(list(cloud.args), [*installer.args[:-1], "cloudimg"])
-        self.assertEqual(cloud.env, {**installer.env, "PKR_VAR_perf_cloudimg_upgrade": "batch"})
+        cloud_defaults = {
+            key: value for key, value in installer.env.items()
+            if key.removeprefix("PKR_VAR_") not in pq.INSTALLER_ONLY_SWITCHES
+        }
+        self.assertEqual(cloud.env, {**cloud_defaults, "PKR_VAR_perf_cloudimg_upgrade": "batch"})
 
     def test_cloud_image_rejects_unsupported_switches(self) -> None:
         for switches, message in (

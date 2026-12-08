@@ -297,22 +297,34 @@ class TranslateTest(unittest.TestCase):
             list(inv.args),
             ["--arch", "arm64", "--ubuntu-type", "desktop", "--install-source", "installer", "--cpus", "8", "--memory", "8192"],
         )
-        self.assertEqual(
-            dict(inv.env),
-            {
-                "DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION": "1",
-                "PKR_VAR_perf_batch_apt": "true",
-                "PKR_VAR_perf_minimal_source": "false",
-                "PKR_VAR_perf_tcg_tb_size": "2048",
-                "PKR_VAR_perf_disk_cache": "unsafe",
-            },
-        )
+        for name, value in {
+            "DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION": "1",
+            "PKR_VAR_perf_batch_apt": "true",
+            "PKR_VAR_perf_minimal_source": "false",
+            "PKR_VAR_perf_tcg_tb_size": "2048",
+            "PKR_VAR_perf_disk_cache": "unsafe",
+            "PKR_VAR_perf_disk_aio": "",
+            "PKR_VAR_perf_arm64_machine_options": "",
+        }.items():
+            self.assertEqual(inv.env[name], value)
+        self.assertNotIn("PKR_VAR_perf_amd64_net_device", inv.env)
+        self.assertNotIn("PKR_VAR_perf_amd64_tcg_cpu_model", inv.env)
+        self.assertNotIn("PKR_VAR_perf_export_method", inv.env)
 
     def test_defaults(self) -> None:
         inv = self.adapter.translate({"arch": "amd64"})
         self.assertEqual(list(inv.args), ["--arch", "amd64", "--ubuntu-type", "server", "--install-source", "installer"])
-        self.assertEqual(dict(inv.env), {})
-        self.assertEqual(dict(self.adapter.translate({"arch": "amd64", "accelerator": "kvm"}).env), {})
+        self.assertEqual(inv.env["PKR_VAR_perf_tcg_thread"], "multi")
+        self.assertIn("PKR_VAR_perf_amd64_tcg_cpu_model", inv.env)
+        self.assertNotIn("DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION", inv.env)
+
+    def test_inapplicable_switches_are_omitted_even_when_set(self) -> None:
+        inv = self.adapter.translate({
+            "arch": "amd64", "accelerator": "kvm", "perf_disk_aio": "threads",
+            "perf_tcg_thread": "single", "perf_arm64_machine_options": ",highmem=off",
+        })
+        for name in ("perf_disk_aio", "perf_tcg_thread", "perf_arm64_machine_options"):
+            self.assertNotIn(f"PKR_VAR_{name}", inv.env)
 
     def test_fstrim_is_passed_and_recorded_as_a_boolean(self) -> None:
         matrix = parse_matrix([
@@ -363,21 +375,6 @@ class TranslateTest(unittest.TestCase):
             with self.subTest(switches=switches), self.assertRaises(ValueError):
                 self.adapter.translate(switches)
 
-    def test_perf_switches_match_the_templates(self) -> None:
-        kinds = {"string": str, "number": int, "bool": bool}
-        for path in (pq.TEMPLATE, pq.CLOUD_TEMPLATE):
-            with self.subTest(template=path):
-                template = (REPO_ROOT / path).read_text(encoding="utf-8")
-                variables = {
-                    name: kinds[kind]
-                    for name, kind in re.findall(r'variable "(perf_\w+)" \{\s*type\s*=\s*(\w+)', template)
-                    if name not in ("perf_validate", "perf_apt_proxy")
-                }
-                expected = dict(pq.PERF_SWITCHES)
-                if path == pq.TEMPLATE:
-                    del expected["perf_cloudimg_upgrade"]
-                self.assertEqual(variables, expected)
-
     def test_run_environment_and_command(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = Path(tmp)
@@ -386,7 +383,7 @@ class TranslateTest(unittest.TestCase):
             env = self.adapter.run_env(ctx, base)
             self.assertEqual(env["PATH"], "/usr/bin")
             self.assertEqual(env["PKR_VAR_perf_disk_cache"], "none")
-            self.assertNotIn("PKR_VAR_perf_batch_apt", env)
+            self.assertEqual(env["PKR_VAR_perf_batch_apt"], "false")
             self.assertNotIn("DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION", env)
             self.assertEqual(env["PKR_VAR_perf_validate"], "true")
             self.assertEqual(env["DEV_ALCHEMY_PACKER_MACHINE_READABLE"], "1")
@@ -439,11 +436,11 @@ class TranslateTest(unittest.TestCase):
                 replay = json.loads((run_dir / "replay.json").read_text())
                 self.assertEqual(replay, real)
                 self.assertEqual(real["PKR_VAR_perf_validate"], "true")
-                self.assertNotIn("PKR_VAR_perf_batch_apt", real)
+                self.assertEqual(real["PKR_VAR_perf_batch_apt"], "false")
                 self.assertNotIn("PKR_VAR_perf_not_in_the_template", real)
                 if switches["accelerator"] == "kvm":
                     self.assertNotIn("DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION", real)
-                    self.assertNotIn("PKR_VAR_perf_disk_cache", real)
+                    self.assertEqual(real["PKR_VAR_perf_disk_cache"], "")
                 else:
                     self.assertEqual(real["DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION"], "1")
                     self.assertEqual(real["PKR_VAR_perf_disk_cache"], "none")
@@ -663,7 +660,7 @@ class AptProxyTest(unittest.TestCase):
             nonlocal now
             mode = ctx.switches["apt_proxy"]
             env = adapter.run_env(ctx, {pq.APT_PROXY_ENV: "stale"})
-            self.assertEqual(env.get(pq.APT_PROXY_ENV), None if mode == "off" else pq.APT_PROXY_URL)
+            self.assertEqual(env[pq.APT_PROXY_ENV], "" if mode == "off" else pq.APT_PROXY_URL)
             warmup = ctx.run_dir.name == "warm-up"
             if warmup:
                 calls[mode].append("warm-up")

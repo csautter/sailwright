@@ -37,11 +37,12 @@ Every run also gets ``--headless``, ``--build-output-dir <run dir>/packer-output
 ``--artifact-output-path <run dir>/<image>.qcow2``,
 ``DEV_ALCHEMY_PACKER_MACHINE_READABLE=1`` and ``PKR_VAR_perf_validate=true``.
 Inherited ``PKR_VAR_perf_*`` and ``DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION``
-variables are removed so the shell environment cannot change a variant. The
-dry-run preview renders the same removals (``env -u``) and assignments, from
-the same code, so replaying it in any shell runs the same variant. Paths are
-made absolute in the caller's working directory before the wrapper starts in
-the repository root.
+variables cannot change a variant. The adapter passes the historical template
+defaults for every omitted performance switch that applies to the variant's
+install source, architecture and accelerator. The dry-run preview shows these
+assignments and unsets unused variables (``env -u``) so replaying it in any
+shell runs the same variant. Paths are made absolute in the caller's working
+directory before the wrapper starts in the repository root.
 
 Phase boundaries (machine-readable timestamps, whole seconds). Each boundary
 is the first matching line unless noted; a phase without both boundaries, or
@@ -149,8 +150,7 @@ DEFAULT_TIMEOUT_S = 8 * 3600
 STOP_GRACE_S = 60
 HEADER_PREFIX = "SW_BENCH_ADAPTER"
 APT_PROXY_ENV = "PKR_VAR_perf_apt_proxy"
-CLOUDIMG_UPGRADE_ENV = "PKR_VAR_perf_cloudimg_upgrade"
-# The cloud image template's perf_cloudimg_upgrade default.
+# The historical cloud image upgrade default used for invocations and log headers.
 DEFAULT_CLOUDIMG_UPGRADE = "batch"
 APT_PROXY_PORT = 3142
 APT_PROXY_URL = f"http://10.0.2.2:{APT_PROXY_PORT}"
@@ -198,37 +198,51 @@ INSTALLER_ONLY_SWITCHES = frozenset(
     }
 )
 
-# The templates' perf_* variables and their value kinds. A test keeps this in
-# step with both templates. The adapter manages validation and the proxy URL.
-PERF_SWITCHES: dict[str, type] = {
-    "perf_amd64_disk_interface": str,
-    "perf_disk_cache": str,
-    "perf_disk_discard": str,
-    "perf_disk_detect_zeroes": str,
-    "perf_fstrim": bool,
-    "perf_disk_aio": str,
-    "perf_amd64_net_device": str,
-    "perf_amd64_tcg_cpu_model": str,
-    "perf_arm64_tcg_cpu_model": str,
-    "perf_tcg_thread": str,
-    "perf_tcg_tb_size": int,
-    "perf_tcg_cpus": int,
-    "perf_arm64_machine_options": str,
-    "perf_arm64_efi_code": str,
-    "perf_arm64_efi_vars": str,
-    "perf_export_method": str,
-    "perf_minimal_source": bool,
-    "perf_autoinstall_virtual_kernel": bool,
-    "perf_keep_installer_kernel": bool,
-    "perf_skip_optional_software": bool,
-    "perf_disable_dhcp6": bool,
-    "perf_mask_apt_timers": bool,
-    "perf_unsafe_dpkg_io": bool,
-    "perf_batch_apt": bool,
-    "perf_cloudimg_upgrade": str,
-    "perf_initramfs_lz4": bool,
-    "perf_validate_strict": bool,
+# Historical defaults shared by the installer and cloud image templates,
+# except for perf_cloudimg_upgrade, which the installer does not declare.
+# Keep these values when changing template defaults so old matrices still
+# reproduce their original configuration. Empty strings and zero are
+# meaningful template defaults, including for architecture-dependent options.
+HISTORICAL_PERF_DEFAULTS: dict[str, str | bool | int] = {
+    "perf_amd64_disk_interface": "ide",
+    "perf_disk_cache": "",
+    "perf_disk_discard": "",
+    "perf_disk_detect_zeroes": "",
+    "perf_fstrim": False,
+    "perf_disk_aio": "",
+    "perf_amd64_net_device": "e1000",
+    "perf_amd64_tcg_cpu_model": "Skylake-Client",
+    "perf_arm64_tcg_cpu_model": "max,sve=off,sme=off,pauth-impdef=on",
+    "perf_tcg_thread": "multi",
+    "perf_tcg_tb_size": 0,
+    "perf_tcg_cpus": 0,
+    "perf_arm64_machine_options": "",
+    "perf_arm64_efi_code": "",
+    "perf_arm64_efi_vars": "",
+    "perf_export_method": "cp",
+    "perf_minimal_source": False,
+    "perf_autoinstall_virtual_kernel": False,
+    "perf_keep_installer_kernel": False,
+    "perf_skip_optional_software": False,
+    "perf_disable_dhcp6": False,
+    "perf_mask_apt_timers": False,
+    "perf_unsafe_dpkg_io": False,
+    "perf_batch_apt": False,
+    "perf_cloudimg_upgrade": DEFAULT_CLOUDIMG_UPGRADE,
+    "perf_apt_proxy": "",
+    "perf_initramfs_lz4": False,
+    "perf_validate": False,
+    "perf_validate_strict": False,
 }
+AMD64_ONLY_SWITCHES = frozenset({
+    "perf_amd64_disk_interface", "perf_amd64_net_device", "perf_amd64_tcg_cpu_model", "perf_export_method",
+})
+ARM64_ONLY_SWITCHES = frozenset({
+    "perf_arm64_tcg_cpu_model", "perf_arm64_machine_options", "perf_arm64_efi_code", "perf_arm64_efi_vars",
+})
+TCG_ONLY_SWITCHES = frozenset({
+    "perf_amd64_tcg_cpu_model", "perf_arm64_tcg_cpu_model", "perf_tcg_thread", "perf_tcg_tb_size", "perf_tcg_cpus",
+})
 FORCED_ENV = {"PKR_VAR_perf_validate": "true", MACHINE_READABLE_ENV: "1"}
 
 # ----------------------------------------------------------------- log parsing
@@ -560,7 +574,7 @@ def _ubuntu_version(arch: str, install_source: str = DEFAULT_INSTALL_SOURCE) -> 
 
 
 def _perf_value(name: str, value: Any) -> str:
-    kind = PERF_SWITCHES[name]
+    kind = type(HISTORICAL_PERF_DEFAULTS[name])
     if kind is bool:
         if not isinstance(value, bool):
             raise ValueError(f"switch {name} must be true or false, got {value!r}")
@@ -636,11 +650,12 @@ class PackerQemuUbuntu(Adapter):
         env: dict[str, str] = {}
         if accelerator == "tcg":
             env[FORCE_TCG_ENV] = "1"
-        if proxy_mode != "off":
-            env[APT_PROXY_ENV] = APT_PROXY_URL
         for key in ("cpus", "memory"):
             if key in switches:
                 args += [f"--{key}", _whole(key, switches[key])]
+        perf = HISTORICAL_PERF_DEFAULTS.copy()
+        if proxy_mode != "off":
+            perf["perf_apt_proxy"] = APT_PROXY_URL
         for key, value in switches.items():
             if key in ("arch", "ubuntu_type", "accelerator", "cpus", "memory", "apt_proxy", "install_source"):
                 continue
@@ -648,13 +663,24 @@ class PackerQemuUbuntu(Adapter):
                 raise ValueError("switch perf_validate is not allowed: benchmark runs always validate")
             if key == "perf_apt_proxy":
                 raise ValueError("use the apt_proxy switch to select a benchmark proxy mode")
-            if key not in PERF_SWITCHES:
+            if key not in HISTORICAL_PERF_DEFAULTS:
                 raise ValueError(f"unknown switch {key!r}")
-            env[f"PKR_VAR_{key}"] = _perf_value(key, value)
+            perf[key] = value
+        # A requested KVM run is invalid if it falls back to TCG. With auto,
+        # TCG is a supported outcome and its switches must be pinned.
+        omit = (ARM64_ONLY_SWITCHES if arch == "amd64" else AMD64_ONLY_SWITCHES) | {"perf_validate"}
+        if accelerator == "kvm":
+            omit |= TCG_ONLY_SWITCHES
         if install_source == "cloudimg":
-            # Pass the effective mode explicitly so the run does not depend on
-            # the template default.
-            env[CLOUDIMG_UPGRADE_ENV] = cloudimg_upgrade_mode(switches)
+            omit |= INSTALLER_ONLY_SWITCHES
+        else:
+            omit |= {"perf_cloudimg_upgrade"}
+            if arch == "amd64":
+                omit |= {"perf_disk_aio"}
+        for key, value in perf.items():
+            assignment = _perf_value(key, value)
+            if key not in omit:
+                env[f"PKR_VAR_{key}"] = assignment
         return Invocation(env=env, args=args)
 
     # ---- running
@@ -702,7 +728,7 @@ class PackerQemuUbuntu(Adapter):
         """
         base = os.environ if base is None else base
         assigned = {**FORCED_ENV, **ctx.invocation.env}
-        names = {f"PKR_VAR_{n}" for n in PERF_SWITCHES} | {"PKR_VAR_perf_validate", APT_PROXY_ENV, FORCE_TCG_ENV}
+        names = {f"PKR_VAR_{n}" for n in HISTORICAL_PERF_DEFAULTS} | {FORCE_TCG_ENV}
         names |= {k for k in base if k.startswith("PKR_VAR_perf_")}
         return sorted(names - assigned.keys()), dict(sorted(assigned.items()))
 
