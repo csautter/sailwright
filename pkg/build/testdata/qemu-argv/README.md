@@ -92,5 +92,9 @@ regenerated with
 SAILWRIGHT_UPDATE_DEFAULTS_GOLDEN=1 go test ./pkg/build -run '^TestLinuxQemuUbuntuDefaultsMatchGolden$' -count=1
 ```
 
+For the cloud image desktop fixtures, capture and comparison verify that SSH
+forwarding and VNC bind to IPv4 loopback, then record `${IPV4_LOOPBACK}` at those
+two positions.
+
 The fixtures above stay unchanged; see
 [ADR 0011](../../../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md).

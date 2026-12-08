@@ -3,6 +3,7 @@ package build
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -328,6 +329,29 @@ func envMap(env []string) map[string]string {
 	return values
 }
 
+// Assert the actual bindings before substituting the fixture marker.
+func normalizeCloudImageDesktopLoopback(t *testing.T, rendering map[string]any) {
+	t.Helper()
+	const marker = "${IPV4_LOOPBACK}"
+	loopback := net.IPv4(127, 0, 0, 1).String()
+	source, _ := rendering["source"].(map[string]any)
+	if address := source["vnc_bind_address"]; address != loopback {
+		t.Fatalf("VNC bind address = %v, want IPv4 loopback", address)
+	}
+	source["vnc_bind_address"] = marker
+
+	wantForward := "user,id=user.0,hostfwd=tcp:" + loopback + ":{{ .SSHHostPort }}-:22"
+	qemuArgs, _ := rendering["qemu_args"].([]any)
+	for _, entry := range qemuArgs {
+		arg, ok := entry.([]any)
+		if ok && len(arg) == 2 && arg[0] == "-netdev" && arg[1] == wantForward {
+			arg[1] = strings.Replace(wantForward, loopback, marker, 1)
+			return
+		}
+	}
+	t.Fatal("QEMU arguments lack the IPv4 loopback SSH forward")
+}
+
 func TestLinuxQemuUbuntuDefaultsMatchGolden(t *testing.T) {
 	t.Parallel()
 	requirePacker(t)
@@ -368,9 +392,12 @@ func TestLinuxQemuUbuntuDefaultsMatchGolden(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var rendering any
+			var rendering map[string]any
 			if err := json.Unmarshal([]byte(raw), &rendering); err != nil {
 				t.Fatalf("decode %q: %v", raw, err)
+			}
+			if source == InstallSourceCloudImage && tc.ubuntuType == "desktop" {
+				normalizeCloudImageDesktopLoopback(t, rendering)
 			}
 			got, err := json.MarshalIndent(map[string]any{
 				"install_source": NormalizedInstallSource(source),

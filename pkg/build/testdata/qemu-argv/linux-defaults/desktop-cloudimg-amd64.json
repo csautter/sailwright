@@ -75,7 +75,7 @@
     "qemu_args": [
       [
         "-netdev",
-        "user,id=user.0,hostfwd=tcp:127.0.0.1:{{ .SSHHostPort }}-:22"
+        "user,id=user.0,hostfwd=tcp:${IPV4_LOOPBACK}:{{ .SSHHostPort }}-:22"
       ],
       [
         "-machine",
@@ -150,7 +150,7 @@
       "skip_resize_disk": true,
       "use_backing_file": true,
       "vm_name": "linux-ubuntu-desktop-cloudimg-packer-amd64",
-      "vnc_bind_address": "127.0.0.1",
+      "vnc_bind_address": "${IPV4_LOOPBACK}",
       "vnc_port_max": 5959,
       "vnc_port_min": 5959,
       "vnc_use_password": true
