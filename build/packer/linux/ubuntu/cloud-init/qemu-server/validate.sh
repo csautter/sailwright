@@ -13,13 +13,21 @@ check_result() {
 	fi
 }
 
+# The interface carrying the IPv4 default route, empty without one.
+default_route_link() {
+	ip -4 route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }'
+}
+
 # Prints the guest's network state once, after the first failed network check,
 # so a build log shows why. Bounded output; never changes a check result.
 network_diagnostics_done=false
 network_diagnostics() {
 	[ "$network_diagnostics_done" = false ] || return 0
 	network_diagnostics_done=true
+	diag_link=$(default_route_link)
 	{
+		echo '$ ls -l /etc/resolv.conf'
+		ls -l /etc/resolv.conf 2>&1
 		echo '$ resolvectl dns'
 		timeout 10 resolvectl dns 2>&1
 		echo '$ resolvectl status'
@@ -29,10 +37,19 @@ network_diagnostics() {
 		if command -v nmcli >/dev/null 2>&1; then
 			echo '$ nmcli device'
 			timeout 10 nmcli -t -f DEVICE,STATE,CONNECTION device 2>&1
+			if [ -n "$diag_link" ]; then
+				echo "\$ nmcli -t -f IP4.DNS device show $diag_link"
+				timeout 10 nmcli -t -f IP4.DNS device show "$diag_link" 2>&1
+			fi
+			echo '$ NetworkManager --print-config (dns, rc-manager, plugins)'
+			timeout 10 sudo -A NetworkManager --print-config 2>&1 | grep -E '^[[:space:]]*(#[[:space:]]*)?(dns|rc-manager|plugins)=' || true
+			echo '$ journalctl -u NetworkManager (dns, dhcp, state)'
+			timeout 10 sudo -A journalctl -b -u NetworkManager.service --no-pager -o cat 2>&1 |
+				grep -Ei 'dns|dhcp|state|send-updates' | tail -n 20
 		fi
 		echo '$ ls /run/systemd/network /run/NetworkManager/system-connections'
 		timeout 10 sudo -A ls /run/systemd/network /run/NetworkManager/system-connections 2>&1
-	} 2>&1 | head -n 60 | sed 's/^/SW_NETWORK_DIAG /' || true
+	} 2>&1 | head -n 80 | sed 's/^/SW_NETWORK_DIAG /' || true
 }
 
 # Ubuntu's linux-virtual uses a -generic kernel. Compare the image selected by
@@ -316,11 +333,21 @@ if [ "${SW_INSTALL_SOURCE:-installer}" = cloudimg ]; then
 			network_diagnostics
 		fi
 
-		# The live /run still holds the build's systemd-networkd configuration:
-		# finalize.sh leaves the running network alone. Render the persisted
-		# netplan files into an empty root, as netplan's generator will on the
-		# next boot, and require a NetworkManager profile for the e* match and no
-		# systemd-networkd file.
+		# finalize.sh hands the live link to NetworkManager before this runs.
+		# Require both halves: the persisted netplan files, rendered into an
+		# empty root as netplan's generator does on every boot, give
+		# NetworkManager a profile for the e* match and networkd nothing; and the
+		# live default-route link is on a NetworkManager netplan profile that
+		# systemd-networkd does not manage, so the dns check above resolved
+		# through NetworkManager.
+		nm_link=$(default_route_link)
+		nm_live=$(nmcli -g GENERAL.CONNECTION device show "${nm_link:-none}" 2>/dev/null || true)
+		nm_networkd=$(networkctl list --no-legend --no-pager "${nm_link:-none}" 2>/dev/null | awk '{ print $5; exit }')
+		case "$nm_live:${nm_networkd:-unmanaged}" in
+		netplan-*:unmanaged) nm_live_ok=true ;;
+		*) nm_live_ok=false ;;
+		esac
+		nm_live_detail="live ${nm_link:-no default route}: ${nm_live:-no NetworkManager profile}, networkd ${nm_networkd:-unmanaged}"
 		nm_root=$(mktemp -d)
 		# shellcheck disable=SC2016
 		if sudo -A sh -c 'set -e; cd "$1"; mkdir -p etc lib; cp -a "$2" etc/netplan; if [ -d "$3" ]; then cp -a "$3" lib/netplan; fi; netplan generate --root-dir "$1"' \
@@ -328,15 +355,16 @@ if [ "${SW_INSTALL_SOURCE:-installer}" = cloudimg ]; then
 			# shellcheck disable=SC2016
 			nm_connections=$(sudo -A sh -c 'grep -lE "^interface-name=e\*;?\$" "$1"/run/NetworkManager/system-connections/netplan-*.nmconnection 2>/dev/null || true' sh "$nm_root" | wc -l | tr -d ' ')
 			networkd_files=$(sudo -A find "$nm_root/run/systemd/network" -type f 2>/dev/null | wc -l | tr -d ' ')
-			if [ "$nm_connections" -gt 0 ] && [ "$networkd_files" = 0 ]; then
-				check_result nm_connection pass "rendered NetworkManager profiles for e*: $nm_connections, networkd files: 0"
+			nm_detail="rendered NetworkManager profiles for e*: $nm_connections, networkd files: $networkd_files; $nm_live_detail"
+			if [ "$nm_connections" -gt 0 ] && [ "$networkd_files" = 0 ] && [ "$nm_live_ok" = true ]; then
+				check_result nm_connection pass "$nm_detail"
 			else
-				check_result nm_connection fail "rendered NetworkManager profiles for e*: $nm_connections, networkd files: $networkd_files"
+				check_result nm_connection fail "$nm_detail"
 				sudo -A find "$nm_root/run" -type f 2>&1 | head -n 20 | sed 's/^/SW_NETWORK_DIAG rendered /'
 				network_diagnostics
 			fi
 		else
-			check_result nm_connection fail "netplan could not render /etc/netplan"
+			check_result nm_connection fail "netplan could not render /etc/netplan; $nm_live_detail"
 			network_diagnostics
 		fi
 		sudo -A rm -rf "$nm_root"

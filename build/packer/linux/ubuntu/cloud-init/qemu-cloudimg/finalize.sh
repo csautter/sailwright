@@ -71,13 +71,9 @@ sudo -A install -m 600 /tmp/90-sailwright-network.yaml /etc/netplan/90-sailwrigh
 rm -f /tmp/90-sailwright-network.yaml
 sudo -A rm -f /etc/netplan/50-cloud-init.yaml
 if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
-	# Leave the live network alone: a live netplan generate would replace the
-	# link's systemd-networkd configuration under /run with NetworkManager's
-	# and reload systemd and udev while networkd and NetworkManager both run,
-	# and the build session lost name resolution that way. netplan's systemd
-	# generator renders the configuration on the next boot. Prove the handover
-	# now by rendering the persisted netplan files into an empty root: they
-	# must give NetworkManager a profile for the e* match and networkd nothing.
+	# Prove the persisted configuration first, as netplan's generator renders
+	# it on every boot: rendered into an empty root, the netplan files must
+	# give NetworkManager a profile for the e* match and networkd nothing.
 	render_root=$(mktemp -d /tmp/sailwright-netplan.XXXXXX)
 	# shellcheck disable=SC2016
 	if ! sudo -A sh -c 'set -e; cd "$1"; mkdir -p etc lib; cp -a "$2" etc/netplan; if [ -d "$3" ]; then cp -a "$3" lib/netplan; fi; netplan generate --root-dir "$1"' \
@@ -96,10 +92,103 @@ if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
 		exit 1
 	fi
 	sudo -A rm -rf "$render_root"
-else
-	# Only writes the backend configuration under /run; nothing is applied, so the
-	# live SSH session keeps its systemd-networkd link until shutdown.
-	sudo -A netplan generate
+fi
+
+# Writes the backend configuration under /run. A server applies nothing: the
+# live SSH session keeps its systemd-networkd link until shutdown. Every
+# systemctl daemon-reload reruns netplan's generator anyway, so a desktop
+# hands the live link to NetworkManager explicitly below.
+sudo -A netplan generate
+
+if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
+	# systemd-resolved accepts NetworkManager's per-link DNS only while
+	# systemd-networkd does not manage the link ("Link ... is managed"), and
+	# flushes the link's DNS once networkd lets the link go. NetworkManager
+	# does not resend rejected updates, so a takeover in the wrong order
+	# leaves the link without DNS. Hand over in order: networkd releases the
+	# link (it has no .network file for it any more), then NetworkManager
+	# activates the netplan profile and pushes its DHCP DNS to resolved. The
+	# sealed image boots the same way, with networkd disabled. The address
+	# returns from the same DHCP server, so the SSH session only pauses.
+	network_link=$(ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+	nm_profile=netplan-default
+
+	# Bounded, on failure only: the state that decides name resolution.
+	network_diagnostics() {
+		{
+			echo '$ ip -4 -o addr; ip -4 route'
+			ip -4 -o addr 2>&1
+			ip -4 route 2>&1
+			echo '$ ls -l /etc/resolv.conf'
+			ls -l /etc/resolv.conf 2>&1
+			echo '$ resolvectl status'
+			timeout 10 resolvectl status --no-pager 2>&1 | head -n 20
+			echo '$ networkctl list'
+			timeout 10 networkctl list --no-pager 2>&1
+			echo '$ nmcli device'
+			timeout 10 nmcli -t -f DEVICE,STATE,CONNECTION device 2>&1
+			echo "\$ nmcli -t -f IP4.DNS device show ${network_link:-}"
+			timeout 10 nmcli -t -f IP4.DNS device show ${network_link:+"$network_link"} 2>&1
+			echo '$ NetworkManager --print-config (dns, rc-manager, plugins)'
+			timeout 10 sudo -A NetworkManager --print-config 2>&1 | grep -E '^[[:space:]]*(#[[:space:]]*)?(dns|rc-manager|plugins)=' || true
+			echo '$ journalctl -u NetworkManager (dns, dhcp, state)'
+			timeout 10 sudo -A journalctl -b -u NetworkManager.service --no-pager -o cat 2>&1 |
+				grep -Ei 'dns|dhcp|state|send-updates' | tail -n 20
+		} 2>&1 | head -n 80 | sed 's/^/SW_NETWORK_DIAG /' >&2 || true
+	}
+	handover_failed() {
+		echo "SW_NETWORK_HANDOVER_FAILED $1" >&2
+		network_diagnostics
+		exit 1
+	}
+	# Waits up to $1 seconds for the remaining command to succeed.
+	wait_for() {
+		wait_limit=$1
+		shift
+		wait_seconds=0
+		until "$@"; do
+			wait_seconds=$((wait_seconds + 1))
+			[ "$wait_seconds" -lt "$wait_limit" ] || return 1
+			sleep 1
+		done
+	}
+	networkd_released() {
+		case "$(networkctl list --no-legend --no-pager "$network_link" 2>/dev/null | awk '{ print $5; exit }')" in
+		'' | unmanaged) return 0 ;;
+		*) return 1 ;;
+		esac
+	}
+	link_dns() {
+		resolvectl dns "$network_link" 2>/dev/null | sed -n 's/^[^:]*:[[:space:]]*//p' | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'
+	}
+	link_without_dns() { [ -z "$(link_dns)" ]; }
+	link_with_dns() { [ -n "$(link_dns)" ]; }
+
+	[ -n "$network_link" ] || handover_failed 'no IPv4 default route'
+	sudo -A systemctl start NetworkManager.service
+	sudo -A networkctl reload
+	wait_for 30 networkd_released || handover_failed "systemd-networkd still manages $network_link"
+	# resolved flushes the link once it sees networkd let go; an empty DNS list
+	# shows it has. Not fatal: the link may have had no DNS to flush.
+	wait_for 10 link_without_dns || true
+	sudo -A nmcli general reload conf
+	sudo -A nmcli connection reload
+	sudo -A nmcli device set "$network_link" managed yes
+	# Activating again resends the DNS, should resolved have rejected the
+	# first update while it still saw networkd's link.
+	for attempt in 1 2; do
+		sudo -A nmcli --wait 60 connection up "$nm_profile" ifname "$network_link" >/dev/null ||
+			handover_failed "NetworkManager could not activate $nm_profile on $network_link"
+		nm-online -q -t 60 || handover_failed 'NetworkManager is not online'
+		if wait_for 30 link_with_dns; then
+			break
+		fi
+		[ "$attempt" -lt 2 ] || handover_failed "systemd-resolved has no DNS server for $network_link"
+	done
+	active_profile=$(nmcli -g GENERAL.CONNECTION device show "$network_link" 2>/dev/null || true)
+	[ "$active_profile" = "$nm_profile" ] || handover_failed "$network_link is on ${active_profile:-no NetworkManager profile}"
+	networkd_released || handover_failed "systemd-networkd manages $network_link again"
+	echo "SW_NETWORK_HANDOVER $network_link NetworkManager=$nm_profile dns=$(link_dns | tr ' ' ',')"
 fi
 printf '%s\n' 'network: {config: disabled}' | sudo -A tee /etc/cloud/cloud.cfg.d/99-sailwright-disable-network-config.cfg >/dev/null
 

@@ -631,10 +631,12 @@ esac
 	}
 }
 
-// A desktop must not change the build's live network: finalize.sh proves the
-// NetworkManager handover by rendering the persisted netplan files into an
-// empty root and leaves /run to netplan's generator on the next boot. A server
-// still generates its networkd configuration in place.
+// A desktop proves the persisted netplan files offline, then hands the live
+// link to NetworkManager in order: networkd releases it first, because
+// systemd-resolved rejects per-link DNS for a link networkd manages, then
+// NetworkManager activates the netplan profile and resolved must report a DNS
+// server for the link. A server still only generates its networkd
+// configuration in place.
 func TestUbuntuCloudImageFinalizeNetworkHandover(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
@@ -648,14 +650,20 @@ func TestUbuntuCloudImageFinalizeNetworkHandover(t *testing.T) {
 	})).Environment
 	server := renderCloudImageTemplate(t, cloudImageTemplateVars("linux", "amd64", "amd64", nil)).Environment
 
-	// sudo runs only commands on the test root and records the rest; netplan
-	// models its backends: an NM profile per NetworkManager file, a networkd
-	// file otherwise.
+	// sudo runs only commands on the test root and the network tools and
+	// records the rest. netplan models its backends: an NM profile per
+	// NetworkManager file, a networkd file otherwise. networkctl, nmcli and
+	// resolvectl model the handover: networkd lets the link go on reload,
+	// resolved then flushes the link's DNS and reports NetworkManager's DNS
+	// from the TEST_DNS_AFTER_UPS-th activation on.
 	const shim = `#!/bin/sh
 printf '%s %s\n' "${0##*/}" "$*" >> "$TEST_CALLS"
+state=$TEST_ROOT/state
+mkdir -p "$state"
 case "${0##*/}" in
     sudo)
         shift
+        case "$1" in nmcli|networkctl) exec "$@" ;; esac
         case "$*" in *"$TEST_ROOT"*) exec "$@" ;; esac
         cat >/dev/null ;;
     netplan)
@@ -671,18 +679,72 @@ case "${0##*/}" in
                 printf '[Match]\nName=e*\n' > "$3/run/systemd/network/10-netplan-$name.network"
             fi
         done ;;
+    ip)
+        if [ "$*" = "-4 route show default" ] && [ -z "$TEST_NO_ROUTE" ]; then
+            echo 'default via 10.0.2.2 dev ens3 proto dhcp metric 100'
+        fi ;;
+    networkctl)
+        case "$1" in
+            reload) [ -n "$TEST_NETWORKD_KEEP" ] || : > "$state/released" ;;
+            list)
+                setup=configured
+                [ ! -e "$state/released" ] || setup=unmanaged
+                echo "2 ens3 ether routable $setup" ;;
+        esac ;;
+    nmcli)
+        case "$*" in
+            "--wait 60 connection up netplan-default ifname ens3")
+                echo up >> "$state/ups"
+                exit "${TEST_NM_UP_RC:-0}" ;;
+            "-g GENERAL.CONNECTION device show ens3")
+                [ ! -e "$state/ups" ] || echo "${TEST_NM_PROFILE:-netplan-default}" ;;
+        esac ;;
+    resolvectl)
+        [ "$*" = "dns ens3" ] || exit 0
+        ups=0
+        [ ! -e "$state/ups" ] || ups=$(wc -l < "$state/ups")
+        if [ "$ups" -ge "${TEST_DNS_AFTER_UPS:-1}" ] || [ ! -e "$state/released" ]; then
+            echo 'Link 2 (ens3): 10.0.2.2'
+        else
+            echo 'Link 2 (ens3):'
+        fi ;;
+    nm-online) exit "${TEST_NM_ONLINE_RC:-0}" ;;
+    sleep) ;;
     *) exit 99 ;;
 esac
 `
 	const handover = "sudo -A systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service"
+	const activate = "nmcli --wait 60 connection up netplan-default ifname ens3"
 	for _, tc := range []struct {
 		name        string
 		environment []string
+		config      map[string]string
 		extra       bool
 		netplanFail bool
 		wantFail    string
+		wantUps     int
 	}{
-		{name: "desktop", environment: desktop},
+		{name: "desktop", environment: desktop, wantUps: 1},
+		{name: "desktop DNS after the second activation", environment: desktop,
+			config: map[string]string{"TEST_DNS_AFTER_UPS": "2"}, wantUps: 2},
+		{name: "desktop without DNS in resolved", environment: desktop,
+			config:   map[string]string{"TEST_DNS_AFTER_UPS": "9"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED systemd-resolved has no DNS server for ens3", wantUps: 2},
+		{name: "desktop link kept by networkd", environment: desktop,
+			config:   map[string]string{"TEST_NETWORKD_KEEP": "true"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED systemd-networkd still manages ens3"},
+		{name: "desktop activation fails", environment: desktop,
+			config:   map[string]string{"TEST_NM_UP_RC": "4"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED NetworkManager could not activate netplan-default on ens3", wantUps: 1},
+		{name: "desktop NetworkManager offline", environment: desktop,
+			config:   map[string]string{"TEST_NM_ONLINE_RC": "1"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED NetworkManager is not online", wantUps: 1},
+		{name: "desktop link on another profile", environment: desktop,
+			config:   map[string]string{"TEST_NM_PROFILE": "Wired connection 1"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED ens3 is on Wired connection 1", wantUps: 1},
+		{name: "desktop without default route", environment: desktop,
+			config:   map[string]string{"TEST_NO_ROUTE": "true"},
+			wantFail: "SW_NETWORK_HANDOVER_FAILED no IPv4 default route"},
 		{name: "desktop netplan still renders networkd", environment: desktop, extra: true,
 			wantFail: "SW_NETWORK_HANDOVER_FAILED rendered NetworkManager profiles for e*: 1, networkd files: 1"},
 		{name: "desktop netplan render fails", environment: desktop, netplanFail: true,
@@ -702,7 +764,7 @@ esac
 			if tc.extra {
 				writeQemuTestFile(t, dir, "etc/netplan/60-extra.yaml", "network: {}\n", 0o600)
 			}
-			for _, command := range []string{"sudo", "netplan"} {
+			for _, command := range []string{"sudo", "netplan", "ip", "networkctl", "nmcli", "resolvectl", "nm-online", "sleep"} {
 				writeQemuTestFile(t, dir, "bin/"+command, shim, 0o700)
 			}
 			calls := filepath.Join(dir, "calls")
@@ -721,6 +783,9 @@ esac
 			if tc.netplanFail {
 				cmd.Env = append(cmd.Env, "TEST_NETPLAN_FAIL=true")
 			}
+			for key, value := range tc.config {
+				cmd.Env = append(cmd.Env, key+"="+value)
+			}
 			output, err := cmd.CombinedOutput()
 			if (err != nil) != (tc.wantFail != "") || !strings.Contains(string(output), tc.wantFail) {
 				t.Fatalf("finalize.sh error = %v, want failure %q\n%s", err, tc.wantFail, output)
@@ -729,25 +794,30 @@ esac
 			if err != nil {
 				t.Fatal(err)
 			}
-			var netplanCalls []string
+			var netplanCalls, callLines []string
 			for _, call := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+				callLines = append(callLines, call)
 				if strings.HasPrefix(call, "netplan ") || strings.HasPrefix(call, "sudo -A netplan ") {
 					netplanCalls = append(netplanCalls, call)
 				}
 			}
 			disabled := strings.Contains(string(raw), handover+"\n")
+			ups := strings.Count(string(raw), "\n"+activate+"\n")
 
 			if tc.name == "server" {
-				if !slices.Equal(netplanCalls, []string{"sudo -A netplan generate"}) || disabled ||
-					strings.Contains(string(raw), "NetworkManager") {
+				if !slices.Equal(netplanCalls, []string{"sudo -A netplan generate"}) || disabled || ups != 0 ||
+					strings.Contains(string(raw), "NetworkManager") || strings.Contains(string(raw), "networkctl") {
 					t.Errorf("server netplan calls %q, networkd disabled %t\n%s", netplanCalls, disabled, raw)
 				}
 				return
 			}
-			// One offline render, nothing generated into the live /run.
+			// The persisted files are proven offline before anything changes the
+			// live /run.
 			renderRoot := regexp.MustCompile(`^netplan generate --root-dir ` + regexp.QuoteMeta(dir) + `/tmp/sailwright-netplan\.[A-Za-z0-9]+$`)
-			if len(netplanCalls) != 1 || !renderRoot.MatchString(netplanCalls[0]) {
-				t.Errorf("desktop netplan calls %q, want one render into a temporary root", netplanCalls)
+			proven := len(netplanCalls) > 0 && renderRoot.MatchString(netplanCalls[0])
+			if !proven || len(netplanCalls) > 2 ||
+				(len(netplanCalls) == 2 && netplanCalls[1] != "sudo -A netplan generate") {
+				t.Errorf("desktop netplan calls %q, want the offline render, then the live generate", netplanCalls)
 			}
 			if leftover, _ := filepath.Glob(filepath.Join(dir, "tmp", "sailwright-netplan.*")); len(leftover) > 0 {
 				t.Errorf("render root left behind: %v", leftover)
@@ -759,10 +829,38 @@ esac
 				!strings.Contains(string(persisted), "renderer: NetworkManager") {
 				t.Errorf("persisted netplan %q, %v lacks the NetworkManager renderer", persisted, err)
 			}
-			// The handover is enabled only once proven.
+			if ups != tc.wantUps {
+				t.Errorf("%d NetworkManager activations, want %d\n%s", ups, tc.wantUps, raw)
+			}
+			// networkd lets the link go before NetworkManager activates it, and
+			// NetworkManager runs with the netplan configuration loaded.
+			order := []string{"sudo -A netplan generate", "sudo -A systemctl start NetworkManager.service",
+				"sudo -A networkctl reload", "sudo -A nmcli general reload conf", "sudo -A nmcli connection reload",
+				"sudo -A nmcli device set ens3 managed yes", "sudo -A " + activate}
+			if tc.wantUps > 0 {
+				next := 0
+				for _, call := range callLines {
+					if next < len(order) && call == order[next] {
+						next++
+					}
+				}
+				if next != len(order) {
+					t.Errorf("handover calls out of order, missing %q\n%s", order[next], raw)
+				}
+			}
+			// The units change only once the live handover is proven; a failed
+			// handover prints the bounded diagnostic dump.
 			if disabled != (tc.wantFail == "") ||
 				strings.Contains(string(raw), "sudo -A systemctl enable NetworkManager.service\n") != (tc.wantFail == "") {
 				t.Errorf("handover units changed %t with failure %q\n%s", disabled, tc.wantFail, raw)
+			}
+			diagnostics := strings.Count(string(output), "SW_NETWORK_DIAG ")
+			live := tc.wantFail != "" && !strings.Contains(tc.wantFail, "render")
+			if (diagnostics > 0) != live || diagnostics > 80 {
+				t.Errorf("%d network diagnostic lines with failure %q\n%s", diagnostics, tc.wantFail, output)
+			}
+			if tc.wantFail == "" && !strings.Contains(string(output), "SW_NETWORK_HANDOVER ens3 NetworkManager=netplan-default dns=10.0.2.2\n") {
+				t.Errorf("handover summary missing\n%s", output)
 			}
 		})
 	}
@@ -1742,18 +1840,18 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 	}{
 		{name: "sealed image with upstream boot partitions"},
 		{name: "desktop handed over to NetworkManager", desktop: true, files: desktopFiles},
-		// The live /run of the build keeps networkd's link configuration; only the
-		// persisted netplan files decide the handover.
-		{name: "desktop handed over with the build link still on networkd", desktop: true, files: map[string]string{
-			"etc/netplan/90-sailwright-network.yaml":         nmNetplan,
-			"lib/systemd/system/gdm3.service":                "",
-			"run/systemd/network/10-netplan-default.network": "[Match]\n",
-		}},
+		// finalize.sh hands the live link over; the persisted files alone do
+		// not prove that the dns check resolved through NetworkManager.
+		{name: "desktop build link still on networkd", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_NETWORKD_SETUP": "configured"}, failed: []string{"nm_connection"}},
+		{name: "desktop build link on another NetworkManager profile", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_NM_LIVE": "Wired connection 1"}, failed: []string{"nm_connection"}},
 		{name: "desktop left on systemd-networkd", desktop: true, files: map[string]string{
 			"etc/netplan/50-cloud-init.yaml": "network: {}\n",
 		}, config: map[string]string{
 			"TEST_DEFAULT_TARGET": "multi-user.target", "TEST_NM_STATE": "disabled",
 			"TEST_NETWORKD_STATE": "enabled", "TEST_WAIT_ONLINE_STATE": "enabled",
+			"TEST_NM_LIVE": "", "TEST_NETWORKD_SETUP": "configured",
 		}, failed: []string{"display_manager", "default_target", "network_manager", "nm_connection", "networkd_disabled", "cloud_init_netplan"}},
 		{name: "desktop with both network backends", desktop: true, files: map[string]string{
 			"etc/netplan/90-sailwright-network.yaml": nmNetplan,
@@ -1858,10 +1956,13 @@ case "${0##*/}" in
                 printf '[Match]\nName=e*\n' > "$3/run/systemd/network/10-netplan-$name.network"
             fi
         done ;;
+    ip) [ "$*" != "-4 route show default" ] || echo 'default via 10.0.2.2 dev ens3 proto dhcp metric 100' ;;
+    nmcli) [ "$*" != "-g GENERAL.CONNECTION device show ens3" ] || echo "$TEST_NM_LIVE" ;;
+    networkctl) [ "$1" != list ] || echo "2 ens3 ether routable $TEST_NETWORKD_SETUP" ;;
     *) exit 99 ;;
 esac
 `
-			for _, command := range []string{"sudo", "findmnt", "lsblk", "df", "systemctl", "ssh-keygen", "sshd", "netplan"} {
+			for _, command := range []string{"sudo", "findmnt", "lsblk", "df", "systemctl", "ssh-keygen", "sshd", "netplan", "ip", "nmcli", "networkctl"} {
 				writeQemuTestFile(t, dir, "bin/"+command, shim, 0o700)
 			}
 			env := map[string]string{
@@ -1881,6 +1982,8 @@ esac
 				"TEST_NETWORKD_STATE":    "disabled",
 				"TEST_WAIT_ONLINE_STATE": "disabled",
 				"TEST_NETPLAN_LOG":       filepath.Join(dir, "netplan.log"),
+				"TEST_NM_LIVE":           "netplan-default",
+				"TEST_NETWORKD_SETUP":    "unmanaged",
 			}
 			if tc.desktop {
 				env["SW_UBUNTU_TYPE"] = "desktop"
