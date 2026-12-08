@@ -20,9 +20,10 @@ Switch                 Effect
                        ``auto`` (default: whatever the wrapper decides)
 ``cpus``, ``memory``   wrapper ``--cpus`` / ``--memory`` (whole numbers)
 ``apt_proxy``           managed apt-cacher-ng mode (``off``, ``cold`` or ``warm``)
-``install_source``     ``installer`` (default) or ``cloudimg``: wrapper
-                       ``--install-source cloudimg``, server only; the
-                       installer-only ``perf_*`` switches are rejected
+``install_source``     ``installer`` (default) or ``cloudimg``: always passed
+                       as wrapper ``--install-source <source>``, the installer
+                       too; ``cloudimg`` is server only and rejects the
+                       installer-only ``perf_*`` switches
 ``perf_cloudimg_upgrade``  Cloud image only: ``batch`` (default),
                           ``unattended`` or ``off``; always passed to the
                           wrapper explicitly
@@ -622,7 +623,10 @@ class PackerQemuUbuntu(Adapter):
             unsupported = sorted(INSTALLER_ONLY_SWITCHES & switches.keys())
             if unsupported:
                 raise ValueError(f"switches {', '.join(unsupported)} do not apply to install_source=cloudimg")
-            args += ["--install-source", "cloudimg"]
+        # Always pass the install source, the installer too (the wrapper default):
+        # the build command chooses a host-dependent default, so a run names its
+        # source explicitly instead of relying on any default.
+        args += ["--install-source", install_source]
         if "perf_cloudimg_upgrade" in switches:
             if install_source != "cloudimg":
                 raise ValueError("switch perf_cloudimg_upgrade requires install_source=cloudimg")

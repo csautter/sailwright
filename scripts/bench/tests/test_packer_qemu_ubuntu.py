@@ -295,7 +295,7 @@ class TranslateTest(unittest.TestCase):
         )
         self.assertEqual(
             list(inv.args),
-            ["--arch", "arm64", "--ubuntu-type", "desktop", "--cpus", "8", "--memory", "8192"],
+            ["--arch", "arm64", "--ubuntu-type", "desktop", "--install-source", "installer", "--cpus", "8", "--memory", "8192"],
         )
         self.assertEqual(
             dict(inv.env),
@@ -310,7 +310,7 @@ class TranslateTest(unittest.TestCase):
 
     def test_defaults(self) -> None:
         inv = self.adapter.translate({"arch": "amd64"})
-        self.assertEqual(list(inv.args), ["--arch", "amd64", "--ubuntu-type", "server"])
+        self.assertEqual(list(inv.args), ["--arch", "amd64", "--ubuntu-type", "server", "--install-source", "installer"])
         self.assertEqual(dict(inv.env), {})
         self.assertEqual(dict(self.adapter.translate({"arch": "amd64", "accelerator": "kvm"}).env), {})
 
@@ -399,6 +399,8 @@ class TranslateTest(unittest.TestCase):
                     "amd64",
                     "--ubuntu-type",
                     "server",
+                    "--install-source",
+                    "installer",
                     "--headless",
                     "--build-output-dir",
                     str(run_dir / "packer-output"),

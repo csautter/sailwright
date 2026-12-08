@@ -98,13 +98,15 @@ class CloudImageSwitchTest(unittest.TestCase):
     def setUp(self) -> None:
         self.adapter = pq.PackerQemuUbuntu()
 
-    def test_cloud_image_adds_only_the_install_source_argument_and_upgrade_mode(self) -> None:
+    def test_cloud_image_changes_only_the_install_source_argument_and_upgrade_mode(self) -> None:
         installer = self.adapter.translate({"arch": "arm64", "perf_disk_cache": "none"})
         default = self.adapter.translate({"arch": "arm64", "install_source": "installer", "perf_disk_cache": "none"})
         cloud = self.adapter.translate({"arch": "arm64", "install_source": "cloudimg", "perf_disk_cache": "none"})
         self.assertEqual(installer, default)
-        self.assertNotIn("--install-source", installer.args)
-        self.assertEqual(list(cloud.args), [*installer.args, "--install-source", "cloudimg"])
+        # The installer is passed explicitly too: sailwright build picks a
+        # host-dependent default, so a run never relies on one.
+        self.assertEqual(list(installer.args), ["--arch", "arm64", "--ubuntu-type", "server", "--install-source", "installer"])
+        self.assertEqual(list(cloud.args), [*installer.args[:-1], "cloudimg"])
         self.assertEqual(cloud.env, {**installer.env, "PKR_VAR_perf_cloudimg_upgrade": "batch"})
 
     def test_cloud_image_rejects_unsupported_switches(self) -> None:
@@ -260,7 +262,7 @@ class CloudImageSwitchTest(unittest.TestCase):
             lines = core.dry_run(pq.PackerQemuUbuntu, matrix, 1, Path(tmp), seed=1)
         shown = {line.split(": ", 1)[0].split("-", 1)[1].rsplit("-r", 1)[0]: line for line in lines}
         self.assertTrue(shown["installer"].endswith("# apt_proxy=off install_source=installer"))
-        self.assertNotIn("--install-source", shown["installer"])
+        self.assertIn("--install-source installer", shown["installer"])
         self.assertTrue(shown["cloud"].endswith("# apt_proxy=off install_source=cloudimg"))
         self.assertIn("--install-source cloudimg", shown["cloud"])
         self.assertIn("apt_proxy=warm install_source=cloudimg: start apt-cacher-ng", shown["cloud-proxy"])

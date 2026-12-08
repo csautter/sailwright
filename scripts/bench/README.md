@@ -57,6 +57,15 @@ Every `run` creates a session directory:
   runs/<run id>/<run id>.log   raw log, kept after cleanup
 ```
 
+The `packer_qemu_ubuntu` adapter always passes the install source to the
+wrapper, `--install-source installer` included, because `sailwright build`
+chooses a host-dependent default. The adapter runs the wrapper directly and
+never applies the build defaults of `sailwright build`:
+[`matrix-cp4-defaults.json`](../../docs/benchmarks/qemu-linux-build/matrix-cp4-defaults.json)
+spells them out (`defaults-server`, `legacy-server`, `defaults-desktop`), and a
+Go test keeps its `defaults-*` variants in step with the resolver. See
+[ADR 0011](../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md).
+
 For `packer_qemu_ubuntu` variants with `install_source=cloudimg`, set
 `perf_cloudimg_upgrade` in the matrix's `switches`. All three modes refresh
 package indexes and install the base packages. They differ in the upgrade
