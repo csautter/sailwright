@@ -260,7 +260,7 @@ Both image variants use the Ubuntu Server installer.
 | B2b | `perf_keep_installer_kernel` | Omits `linux-virtual` and `linux-tools-virtual` from the provisioner's package list. This can be combined with B2a. |
 | B3 | `perf_skip_optional_software` | Disables installer drivers, codecs and OEM package installation. |
 | B4 | `perf_disable_dhcp6` | Sets `dhcp6: false` in the seed's netplan configuration. |
-| B5 | `perf_mask_apt_timers` | Stops both apt-daily timers, then applies runtime masks to them, their services and `unattended-upgrades.service`. Lets any apt-daily process already running finish. Before sealing, a cloud image build unmasks the units, logs the state of each failed unit as `SW_APT_UNIT_FAILED` with its recent journal lines, clears that failed state, and fails the build if an apt timer is not enabled. |
+| B5 | `perf_mask_apt_timers` | Stops both apt-daily timers, then applies runtime masks to them, their services and `unattended-upgrades.service`. Waits for any apt-daily service already running to finish, logging the unit states when the wait starts and then at most every 30 seconds. Both builds unmask the units in finalization. Only the cloud image build also logs the state of each failed unit as `SW_APT_UNIT_FAILED` with its recent journal lines, clears that failed state, and fails the build if an apt timer is not enabled. |
 | B6 | `perf_unsafe_dpkg_io` | Sets dpkg's `force-unsafe-io` and disables `man-db/auto-update` and its trigger marker. |
 | B7 | `perf_batch_apt` | Uses a single `apt-get install` for base and any desktop packages, with `--no-install-recommends`. Both update and install use `Acquire::Languages=none`. A combined desktop install runs in the desktop phase. |
 | B8 | `perf_initramfs_lz4` | Sets `COMPRESS=lz4` while provisioning and includes the `lz4` compressor in the package install. |
@@ -273,10 +273,11 @@ and configuration overrides used by the build, restores the Ubuntu default
 after any guest validation. If it exceeds 10 minutes, Packer logs
 `Cancelling provisioner after a timeout...` and fails the build.
 Apt timers resume on the next boot. Masking a running timer reloads systemd
-and fails the timer because its service vanished, so the cloud image build
-stops the timers before masking them. Its finalization still clears any
+and fails the timer because its service vanished, so both builds stop the
+timers before masking them. The cloud image finalization still clears any
 failed state of the masked apt units only, so other failed units still fail
-guest validation.
+guest validation. The installer finalization only unmasks the units; it
+neither logs nor clears failed units.
 Initramfs
 archives generated during provisioning keep their compression, and future
 updates use the guest's usual compression configuration.
@@ -292,6 +293,9 @@ Guest provisioners emit `SW_BENCH_PHASE <name> start` and
 `SW_BENCH_PHASE <name> end` for `cloudinit`, `apt_base`, `apt_desktop` and
 `finalize`. An attempt that fails can emit a start without an end. A retry
 emits a new start. Servers emit a pair around the desktop skip.
+
+Each `apt_base` attempt starts with `dpkg --configure -a`, so a retry after an
+interrupted dpkg run can continue. It does nothing on a clean system.
 
 Use the timestamps of the following `packer build -machine-readable`
 `ui,say` messages for the surrounding phases. The boundaries below use
@@ -415,10 +419,9 @@ The default changed from `unattended` to `batch` on 2026-12-07; set
 `unattended` explicitly to keep the former behaviour. Each mode prints a
 `SW_BENCH_CLOUDIMG_UPGRADE <mode>` line in the build log.
 
-Batch includes phased `-updates` packages that a deployed machine would still
-defer under `unattended-upgrade` or a plain `apt full-upgrade`. Updates from
-`-security` roll out without phasing, so batch reaches at least the same
-security patch level as unattended.
+Batch passes `APT::Get::Always-Include-Phased-Updates=true`, so it installs
+phased updates that `unattended-upgrade` or a plain `apt full-upgrade` on a
+deployed machine may still defer. `-security` updates are not phased.
 
 `full-upgrade` is equivalent to `dist-upgrade`. It can install or remove
 dependencies to complete an update, such as installing a new kernel ABI

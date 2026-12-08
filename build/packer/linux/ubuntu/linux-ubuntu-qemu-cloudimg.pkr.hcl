@@ -567,7 +567,20 @@ locals {
     # timer whose service is now masked fails ("Unit to trigger vanished").
     "sudo -A systemctl stop apt-daily.timer apt-daily-upgrade.timer",
     "sudo -A systemctl mask --runtime ${local.apt_units}",
-    "while systemctl is-active --quiet apt-daily.service apt-daily-upgrade.service; do sleep 2; done",
+    # Let any automatic apt transaction that already started complete. Log the
+    # unit states when waiting starts and then at most every 30 seconds.
+    trimspace(<<-WAIT
+    apt_logged=0
+    while systemctl is-active --quiet apt-daily.service apt-daily-upgrade.service; do
+      apt_now=$(date +%s)
+      if [ $((apt_now - apt_logged)) -ge 30 ]; then
+        echo "Waiting for apt-daily jobs to finish: apt-daily.service=$(systemctl is-active apt-daily.service) apt-daily-upgrade.service=$(systemctl is-active apt-daily-upgrade.service)"
+        apt_logged=$apt_now
+      fi
+      sleep 2
+    done
+    WAIT
+    ),
     ] : [], var.perf_unsafe_dpkg_io ? [
     "printf '%s\n' 'force-unsafe-io' | sudo -A tee ${local.dpkg_io_config} >/dev/null",
     "printf '%s\n' 'man-db man-db/auto-update boolean false' | sudo -A debconf-set-selections",
@@ -586,9 +599,16 @@ locals {
     "echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'",
     # The apt-daily oneshot units can be busy in the activating state.
     trimspace(<<-WAIT
+    apt_logged=0
     while :; do
       apt_states=$(systemctl show --property=ActiveState --value apt-daily.service apt-daily-upgrade.service) || exit 1
       printf '%s\n' "$apt_states" | grep -Eq '^(active|activating|deactivating|reloading)$' || break
+      # Log the unit states when waiting starts and then at most every 30 seconds.
+      apt_now=$(date +%s)
+      if [ $((apt_now - apt_logged)) -ge 30 ]; then
+        echo "Waiting for apt-daily jobs to finish: apt-daily.service=$(systemctl is-active apt-daily.service) apt-daily-upgrade.service=$(systemctl is-active apt-daily-upgrade.service)"
+        apt_logged=$apt_now
+      fi
       sleep 2
     done
     WAIT
@@ -604,6 +624,9 @@ locals {
 
   apt_base_commands = concat([
     "echo 'SW_BENCH_PHASE apt_base start'",
+    # A retry after an interrupted run starts with dpkg half-configured, which
+    # makes apt-get fail; this is a no-op on a clean system.
+    "sudo -A env DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold",
     "echo 'Updating package lists...'",
     "sudo -A apt-get${local.apt_options} update -q --error-on=any",
     "echo 'Installing base packages...'",

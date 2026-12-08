@@ -252,12 +252,13 @@ func TestUbuntuCloudImageTemplateRendersBothArchitectures(t *testing.T) {
 			// The default upgrade mode is batch: wait for the APT timer jobs, then
 			// one full-upgrade with phased updates.
 			var timerWait string
-			if len(r.AptBase) > 6 {
-				timerWait = r.AptBase[6]
+			if len(r.AptBase) > 7 {
+				timerWait = r.AptBase[7]
 			}
 			assertContainsAll(t, "APT timer wait", timerWait, "apt-daily.service apt-daily-upgrade.service")
 			wantApt := []string{
 				"echo 'SW_BENCH_PHASE apt_base start'",
+				ubuntuQemuDpkgRecovery,
 				"echo 'Updating package lists...'",
 				"sudo -A apt-get update -q --error-on=any",
 				"echo 'Installing base packages...'",
@@ -332,7 +333,7 @@ func TestUbuntuCloudImageUpgradeModes(t *testing.T) {
 	if !reflect.DeepEqual(implicit, batch) {
 		t.Errorf("implicit and explicit batch renderings differ:\n%#v\n%#v", implicit, batch)
 	}
-	base := implicit.AptBase[:5]
+	base := implicit.AptBase[:6]
 	end := implicit.AptBase[len(implicit.AptBase)-1]
 
 	unattended := render(map[string]string{"perf_cloudimg_upgrade": "unattended"})
@@ -360,6 +361,7 @@ func TestUbuntuCloudImageUpgradeModes(t *testing.T) {
 		"systemctl show --property=ActiveState --value apt-daily.service apt-daily-upgrade.service",
 		"^(active|activating|deactivating|reloading)$",
 		"sleep 2",
+		"Waiting for apt-daily jobs to finish",
 	)
 	wantBatch := slices.Concat(base, []string{"echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'", wait, upgrade + options, upgrade + autoremoveOptions, end})
 	if !slices.Equal(batch.AptBase, wantBatch) {
@@ -397,7 +399,9 @@ func TestUbuntuCloudImageMaskedAptTimersRecoverAfterDefaultUpgrade(t *testing.T)
 	const units = "apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service"
 	stopIndex := slices.Index(r.Cloudinit, "sudo -A systemctl stop apt-daily.timer apt-daily-upgrade.timer")
 	maskIndex := slices.Index(r.Cloudinit, "sudo -A systemctl mask --runtime "+units)
-	waitIndex := slices.Index(r.Cloudinit, "while systemctl is-active --quiet apt-daily.service apt-daily-upgrade.service; do sleep 2; done")
+	waitIndex := slices.IndexFunc(r.Cloudinit, func(command string) bool {
+		return strings.Contains(command, "while systemctl is-active --quiet apt-daily.service apt-daily-upgrade.service; do")
+	})
 	if stopIndex < 0 || maskIndex != stopIndex+1 || waitIndex != maskIndex+1 {
 		t.Fatalf("cloudinit must stop the apt timers, then mask the apt units, then wait (stop %d, mask %d, wait %d): %q",
 			stopIndex, maskIndex, waitIndex, r.Cloudinit)
