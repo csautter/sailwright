@@ -1,0 +1,17 @@
+{
+  "adapter": "packer_qemu_ubuntu",
+  "study": "qemu-linux-build",
+  "description": "Checkpoint 4 arm64/TCG Ubuntu Server session after the QEMU builds stopped installing the Hyper-V guest tools: run with --reps 1 (n = 1), disk usage metrics, in a fixed order (without proxy first, then with the warm proxy) instead of a shuffled one; the seed passed to the harness was chosen to produce exactly that order. c1-a2-batch-apt is the amd64/KVM variant c1-a-batch-apt mapped to arm64: C1 = install_source cloudimg; A2 = perf_disk_cache unsafe (arm64 discard and detect-zeroes already default to unmap); the amd64-only A3 (perf_amd64_net_device) and A1 do not apply. The upgrade mode perf_cloudimg_upgrade is pinned to batch; E = the apt accelerators perf_unsafe_dpkg_io and perf_batch_apt. apt_proxy warm fills the benchmark apt-cacher-ng cache with one unmeasured build of the same variant before the measured build.",
+  "variants": [
+    {
+      "name": "c1-a2-batch-apt",
+      "description": "C1 with A2, upgrade mode batch and the apt accelerators perf_unsafe_dpkg_io and perf_batch_apt, apt proxy off",
+      "switches": {"arch": "arm64", "ubuntu_type": "server", "accelerator": "tcg", "install_source": "cloudimg", "apt_proxy": "off", "perf_disk_cache": "unsafe", "perf_cloudimg_upgrade": "batch", "perf_unsafe_dpkg_io": true, "perf_batch_apt": true}
+    },
+    {
+      "name": "c1-a2-batch-apt-proxy-warm",
+      "description": "c1-a2-batch-apt through the benchmark apt proxy, with the cache filled by one unmeasured build of the same variant",
+      "switches": {"arch": "arm64", "ubuntu_type": "server", "accelerator": "tcg", "install_source": "cloudimg", "apt_proxy": "warm", "perf_disk_cache": "unsafe", "perf_cloudimg_upgrade": "batch", "perf_unsafe_dpkg_io": true, "perf_batch_apt": true}
+    }
+  ]
+}
