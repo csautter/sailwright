@@ -22,7 +22,7 @@ Switch                 Effect
 ``apt_proxy``           managed apt-cacher-ng mode (``off``, ``cold`` or ``warm``)
 ``install_source``     ``installer`` (default) or ``cloudimg``: always passed
                        as wrapper ``--install-source <source>``, the installer
-                       too; ``cloudimg`` is server only and rejects the
+                       too; ``cloudimg`` builds both types and rejects the
                        installer-only ``perf_*`` switches
 ``perf_cloudimg_upgrade``  Cloud image only: ``batch`` (default),
                           ``unattended`` or ``off``; always passed to the
@@ -84,7 +84,9 @@ install_source=`` header, else ``installer``. A cloud image build boots the
 disk directly and writes the artifact without a post-processor, so it reports
 ``cloud_boot`` instead of ``boot`` and ``install`` and has no ``export`` phase;
 those installer-only phases are optional there and ``cloud_boot`` is required.
-For installer builds ``cloud_boot`` is optional.
+For installer builds ``cloud_boot`` is optional. A cloud image desktop also
+requires ``apt_desktop`` and the guest checks of its network handover to
+NetworkManager (``CLOUD_DESKTOP_REQUIRED_GUEST_CHECKS``).
 
 A cloud image run records its effective upgrade mode in the ``cloudimg.upgrade``
 check: the ``SW_BENCH_ADAPTER expect cloudimg_upgrade=`` header (the
@@ -168,10 +170,12 @@ ARCHES = ("amd64", "arm64")
 UBUNTU_TYPES = ("server", "desktop")
 ACCELERATORS = ("kvm", "tcg", "auto")
 # Phases of an installer build in log order. A cloud image build reports
-# cloud_boot in place of boot and install (CLOUD_PHASE_ORDER).
+# cloud_boot in place of boot and install (CLOUD_PHASE_ORDER for a server,
+# CLOUD_DESKTOP_PHASE_ORDER for a desktop).
 PHASE_ORDER = ("boot", "install", "cloudinit", "apt_base", "apt_desktop", "finalize", "shutdown", "export", "total")
 ALL_PHASES = (*PHASE_ORDER[:2], "cloud_boot", *PHASE_ORDER[2:])
 CLOUD_PHASE_ORDER = tuple(n for n in ALL_PHASES if n not in ("boot", "install", "apt_desktop", "export"))
+CLOUD_DESKTOP_PHASE_ORDER = tuple(n for n in ALL_PHASES if n not in ("boot", "install", "export"))
 MARKER_PHASES = ("cloudinit", "apt_base", "apt_desktop", "finalize")
 OPTIONAL_PHASES = frozenset({"apt_desktop"})
 # Phases that only one install source produces; the other source may lack them.
@@ -185,6 +189,18 @@ CLOUD_REQUIRED_GUEST_CHECKS = (
     "ssh_host_key_unit",
     "ssh_host_keys",
     "ssh_password_auth",
+)
+# Check names a cloud image desktop adds: the desktop checks of every desktop
+# build and the network handover from systemd-networkd to NetworkManager.
+CLOUD_DESKTOP_REQUIRED_GUEST_CHECKS = (
+    "gdm3",
+    "renderer",
+    "display_manager",
+    "default_target",
+    "network_manager",
+    "nm_connection",
+    "networkd_disabled",
+    "cloud_init_netplan",
 )
 # Match the installer-only environment settings rejected by the cloud wrappers.
 INSTALLER_ONLY_SWITCHES = frozenset(
@@ -460,7 +476,8 @@ def parse_log(log_text: str) -> ParsedLog:
         problems.append(f"total not positive ({phases.pop('total').duration_s:.0f} s)")
     parsed.phases = [phases[n] for n in ALL_PHASES if n in phases]
 
-    optional = OPTIONAL_PHASES if detect_edition(log_text) != "desktop" else frozenset()
+    desktop = detect_edition(log_text) == "desktop"
+    optional = OPTIONAL_PHASES if not desktop else frozenset()
     optional |= INSTALLER_ONLY_PHASES if cloud else CLOUD_ONLY_PHASES
     # A non-positive total is reported once, as such, not also as missing.
     missing = [n for n in ALL_PHASES if n not in phases and n not in optional and not (n == "total" and problems)]
@@ -493,7 +510,7 @@ def parse_log(log_text: str) -> ParsedLog:
 
     if cloud:
         reported_checks = {check.name for check in checks}
-        for name in CLOUD_REQUIRED_GUEST_CHECKS:
+        for name in (*CLOUD_REQUIRED_GUEST_CHECKS, *(CLOUD_DESKTOP_REQUIRED_GUEST_CHECKS if desktop else ())):
             guest_check = f"guest.{name}"
             if guest_check not in reported_checks:
                 parsed.checks.append(Check(guest_check, False, f"the validation provisioner did not report {name}"))
@@ -632,8 +649,6 @@ class PackerQemuUbuntu(Adapter):
             raise ValueError(f"switch install_source must be one of {', '.join(INSTALL_SOURCES)}, got {install_source!r}")
         args = ["--arch", arch, "--ubuntu-type", ubuntu_type]
         if install_source == "cloudimg":
-            if ubuntu_type != "server":
-                raise ValueError("switch install_source=cloudimg supports only ubuntu_type server")
             unsupported = sorted(INSTALLER_ONLY_SWITCHES & switches.keys())
             if unsupported:
                 raise ValueError(f"switches {', '.join(unsupported)} do not apply to install_source=cloudimg")

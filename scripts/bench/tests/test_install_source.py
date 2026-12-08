@@ -20,6 +20,16 @@ from scripts.bench.tests.test_packer_qemu_ubuntu import checks, context, failed,
 
 CLOUD_FIXTURE = "amd64-kvm-server-cloudimg.txt"
 CLOUD_CHECK_NAMES = ("cloud_init", "cloud_init_disabled", "rootfs", "ssh_host_key_unit", "ssh_host_keys", "ssh_password_auth")
+CLOUD_DESKTOP_CHECK_NAMES = (
+    "gdm3",
+    "renderer",
+    "display_manager",
+    "default_target",
+    "network_manager",
+    "nm_connection",
+    "networkd_disabled",
+    "cloud_init_netplan",
+)
 RESULT_ROW = Path(__file__).parent / "fixtures" / "results" / "results-n1.jsonl"
 
 
@@ -29,6 +39,23 @@ def _with_upgrade_marker(text: str, mode: str) -> str:
     marker_line = next(line for line in text.splitlines(keepends=True) if line.endswith(start))
     ts = marker_line.split(",", 1)[0]
     return text.replace(marker_line, marker_line + f"{ts},,ui,message,    qemu.ubuntu: SW_BENCH_CLOUDIMG_UPGRADE {mode}\n", 1)
+
+
+def cloud_desktop_log() -> str:
+    """The cloud server fixture as a cloud desktop run: type, apt_desktop phase and desktop checks."""
+    text = fixture(CLOUD_FIXTURE).replace("ubuntu_type=server", "ubuntu_type=desktop")
+    text = text.replace("--ubuntu-type server", "--ubuntu-type desktop").replace("qemu-ubuntu-server-packer", "qemu-ubuntu-desktop-packer")
+    base_end = "1764930300,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE apt_base end\n"
+    desktop = (
+        "1764930302,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE apt_desktop start\n"
+        "1764930306,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE apt_desktop end\n"
+    )
+    last_check = "1764930328,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK ssh_password_auth pass PasswordAuthentication yes\n"
+    checks_text = "".join(f"1764930328,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK {name} pass ok\n" for name in CLOUD_DESKTOP_CHECK_NAMES)
+    for old, new in ((base_end, base_end + desktop), (last_check, last_check + checks_text)):
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return text
 
 
 def upgrade_check(row: dict) -> dict | None:
@@ -76,6 +103,28 @@ class CloudImageParserTest(unittest.TestCase):
         not_sealed = text.replace("cloud_init_disabled pass", "cloud_init_disabled fail")
         self.assertEqual(failed(pq.parse_log(not_sealed)), ["guest.cloud_init_disabled"])
 
+    def test_cloud_desktop_reports_apt_desktop_and_its_checks(self) -> None:
+        text = cloud_desktop_log()
+        parsed = pq.parse_log(text)
+        self.assertEqual((pq.detect_install_source(text), pq.detect_edition(text)), ("cloudimg", "desktop"))
+        self.assertEqual([p.name for p in parsed.phases], list(pq.CLOUD_DESKTOP_PHASE_ORDER))
+        self.assertEqual(phases(parsed)["apt_desktop"], 4.0)
+        self.assertEqual(failed(parsed), [])
+        self.assertEqual(tuple(pq.CLOUD_DESKTOP_REQUIRED_GUEST_CHECKS), CLOUD_DESKTOP_CHECK_NAMES)
+
+    def test_cloud_desktop_requires_apt_desktop(self) -> None:
+        cut = "\n".join(line for line in cloud_desktop_log().splitlines() if "SW_BENCH_PHASE apt_desktop" not in line)
+        self.assertEqual(checks(pq.parse_log(cut))["phases.complete"], (False, "missing: apt_desktop"))
+
+    def test_cloud_desktop_requires_each_desktop_guest_check(self) -> None:
+        lines = cloud_desktop_log().splitlines()
+        for name in CLOUD_DESKTOP_CHECK_NAMES:
+            with self.subTest(missing=name):
+                text = "\n".join(line for line in lines if f"SW_BENCH_CHECK {name} pass" not in line)
+                self.assertEqual(failed(pq.parse_log(text)), [f"guest.{name}"])
+        # A cloud server does not need the desktop checks.
+        self.assertEqual(failed(pq.parse_log(fixture(CLOUD_FIXTURE))), [])
+
     def test_installer_fixtures_keep_their_phases(self) -> None:
         for name in ("amd64-kvm-server.txt", "arm64-tcg-server.txt", "amd64-kvm-desktop.txt"):
             with self.subTest(fixture=name):
@@ -116,7 +165,6 @@ class CloudImageSwitchTest(unittest.TestCase):
     def test_cloud_image_rejects_unsupported_switches(self) -> None:
         for switches, message in (
             ({"install_source": "netboot"}, "install_source must be one of"),
-            ({"install_source": "cloudimg", "ubuntu_type": "desktop"}, "supports only ubuntu_type server"),
             ({"install_source": "cloudimg", "perf_minimal_source": True}, "perf_minimal_source do not apply"),
             ({"install_source": "cloudimg", "perf_export_method": "mv"}, "perf_export_method do not apply"),
             ({"install_source": "cloudimg", "perf_amd64_disk_interface": "ide"}, "perf_amd64_disk_interface do not apply"),
@@ -126,6 +174,14 @@ class CloudImageSwitchTest(unittest.TestCase):
             with self.subTest(switches=switches):
                 with self.assertRaisesRegex(ValueError, message):
                     self.adapter.translate({"arch": "amd64", **switches})
+
+    def test_cloud_image_builds_the_desktop(self) -> None:
+        server = self.adapter.translate({"arch": "amd64", "install_source": "cloudimg"})
+        desktop = self.adapter.translate({"arch": "amd64", "install_source": "cloudimg", "ubuntu_type": "desktop"})
+        self.assertEqual(list(desktop.args), ["--arch", "amd64", "--ubuntu-type", "desktop", "--install-source", "cloudimg"])
+        self.assertEqual(desktop.env, server.env)
+        with self.assertRaisesRegex(ValueError, "perf_minimal_source do not apply"):
+            self.adapter.translate({"arch": "amd64", "install_source": "cloudimg", "ubuntu_type": "desktop", "perf_minimal_source": True})
 
     def test_apt_proxy_works_on_the_cloud_path(self) -> None:
         cloud = self.adapter.translate({"arch": "amd64", "install_source": "cloudimg", "apt_proxy": "cold"})
