@@ -18,16 +18,30 @@ if [ "${SW_MASK_APT_TIMERS:-}" = true ]; then
 	# SW_APT_UNITS is a space-separated unit list.
 	# shellcheck disable=SC2086
 	sudo -A systemctl unmask --runtime $SW_APT_UNITS
-	# An apt package upgrade (batch or unattended mode) restarts the apt-daily
-	# timers from its postinst. Masked, they end up failed, and guest
-	# validation sees a degraded system. Clear the failed state of only these
-	# units. Leave the timers stopped, as in a build without an apt upgrade:
-	# starting a persistent timer now could run apt-daily before sealing.
-	# They start again on the next boot.
+	# An apt package upgrade (batch or unattended mode) has left these timers
+	# in the failed state in earlier builds, and guest validation then sees a
+	# degraded system. Log the state of each failed unit so the build log shows
+	# the cause, then clear the failed state of only these units. Leave the
+	# timers stopped, as in a build without an apt upgrade: starting a
+	# persistent timer now could run apt-daily before sealing. They start again
+	# on the next boot, so they must be enabled in the sealed image.
 	for unit in $SW_APT_UNITS; do
 		if systemctl is-failed --quiet "$unit"; then
+			echo "SW_APT_UNIT_FAILED $unit $(systemctl show -p LoadState,ActiveState,SubState,Result "$unit" 2>&1 | tr '\n' ' ' || true)"
+			sudo -A journalctl -b -u "$unit" --no-pager -n 10 -o short-monotonic || true
 			sudo -A systemctl reset-failed "$unit"
 		fi
+	done
+	for unit in $SW_APT_UNITS; do
+		case "$unit" in
+		*.timer)
+			timer_state=$(systemctl is-enabled "$unit" 2>&1 || true)
+			if [ "$timer_state" != enabled ]; then
+				echo "SW_APT_TIMER_NOT_ENABLED $unit $timer_state" >&2
+				exit 1
+			fi
+			;;
+		esac
 	done
 fi
 if [ "${SW_UNSAFE_DPKG_IO:-}" = true ]; then

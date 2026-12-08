@@ -267,6 +267,8 @@ func TestUbuntuCloudImageTemplateRendersBothArchitectures(t *testing.T) {
 				"sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y" +
 					" -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold" +
 					" -o DPkg::Lock::Timeout=600 -o APT::Get::Always-Include-Phased-Updates=true",
+				"sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get autoremove --purge -y" +
+					" -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600",
 				"echo 'SW_BENCH_PHASE apt_base end'",
 			}
 			if !slices.Equal(r.AptBase, wantApt) {
@@ -348,8 +350,10 @@ func TestUbuntuCloudImageUpgradeModes(t *testing.T) {
 	const upgrade = "sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get"
 	const options = " full-upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold" +
 		" -o DPkg::Lock::Timeout=600 -o APT::Get::Always-Include-Phased-Updates=true"
-	if len(batch.AptBase) != len(base)+4 {
-		t.Fatalf("batch apt_base = %q, expected base install, mode marker, timer wait, upgrade and phase end", batch.AptBase)
+	const autoremoveOptions = " autoremove --purge -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold" +
+		" -o DPkg::Lock::Timeout=600"
+	if len(batch.AptBase) != len(base)+5 {
+		t.Fatalf("batch apt_base = %q, expected base install, mode marker, timer wait, upgrade, autoremove and phase end", batch.AptBase)
 	}
 	wait := batch.AptBase[len(base)+1]
 	assertContainsAll(t, "APT timer wait", wait,
@@ -357,7 +361,7 @@ func TestUbuntuCloudImageUpgradeModes(t *testing.T) {
 		"^(active|activating|deactivating|reloading)$",
 		"sleep 2",
 	)
-	wantBatch := slices.Concat(base, []string{"echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'", wait, upgrade + options, end})
+	wantBatch := slices.Concat(base, []string{"echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'", wait, upgrade + options, upgrade + autoremoveOptions, end})
 	if !slices.Equal(batch.AptBase, wantBatch) {
 		t.Errorf("batch apt_base = %q, want %q", batch.AptBase, wantBatch)
 	}
@@ -371,10 +375,15 @@ func TestUbuntuCloudImageUpgradeModes(t *testing.T) {
 	if !slices.Contains(batchWithOptions.AptBase, wantUpgrade) {
 		t.Errorf("batch apt_base lacks upgrade command %q: %q", wantUpgrade, batchWithOptions.AptBase)
 	}
+	wantAutoremove := upgrade + " -o Acquire::Languages=none -o 'Acquire::http::Proxy=" + ubuntuQemuTestAptProxy + "'" + autoremoveOptions
+	if !slices.Contains(batchWithOptions.AptBase, wantAutoremove) {
+		t.Errorf("batch apt_base lacks autoremove command %q: %q", wantAutoremove, batchWithOptions.AptBase)
+	}
 }
 
 // With masked apt timers, an apt upgrade leaves the timers failed. The default
-// batch mode upgrades apt, so finalization must clear exactly that state.
+// batch mode upgrades apt, so finalization must log the failed state, clear it
+// and refuse to seal timers that are not enabled.
 func TestUbuntuCloudImageMaskedAptTimersRecoverAfterDefaultUpgrade(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
@@ -386,7 +395,7 @@ func TestUbuntuCloudImageMaskedAptTimersRecoverAfterDefaultUpgrade(t *testing.T)
 	}))
 	const units = "apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service"
 	assertContainsAll(t, "cloudinit", strings.Join(r.Cloudinit, "\n"), "sudo -A systemctl mask --runtime "+units)
-	assertContainsAll(t, "apt_base", strings.Join(r.AptBase, "\n"), "echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'", " full-upgrade -y ")
+	assertContainsAll(t, "apt_base", strings.Join(r.AptBase, "\n"), "echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'", " full-upgrade -y ", " autoremove --purge -y ")
 	for _, want := range []string{"SW_MASK_APT_TIMERS=true", "SW_APT_UNITS=" + units} {
 		if !slices.Contains(r.Environment, want) {
 			t.Fatalf("finalize environment %v lacks %s", r.Environment, want)
@@ -399,22 +408,46 @@ printf '%s %s\n' "${0##*/}" "$*" >> "$TEST_CALLS"
 case "${0##*/}" in
     sudo) cat >/dev/null ;;
     systemctl)
-        [ "$1 $2" = "is-failed --quiet" ] || exit 99
-        case " $TEST_FAILED_UNITS " in *" $3 "*) exit 0 ;; esac
-        exit 1 ;;
+        case "$1 $2" in
+            "is-failed --quiet")
+                case " $TEST_FAILED_UNITS " in *" $3 "*) exit 0 ;; esac
+                exit 1 ;;
+            "is-enabled "*)
+                case " $TEST_UNENABLED_UNITS " in *" $2 "*) echo disabled; exit 1 ;; esac
+                echo enabled ;;
+            "show -p")
+                printf 'LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=resources\n' ;;
+            *) exit 99 ;;
+        esac ;;
 esac
 `
+	const failedTimers = "apt-daily-upgrade.timer fwupd-refresh.service apt-daily.timer"
+	const diagnostic = "SW_APT_UNIT_FAILED apt-daily.timer LoadState=loaded ActiveState=failed SubState=failed Result=resources"
+	const upgradeDiagnostic = "SW_APT_UNIT_FAILED apt-daily-upgrade.timer LoadState=loaded ActiveState=failed SubState=failed Result=resources"
 	for _, tc := range []struct {
-		name string
-		mask string
-		want []string
+		name      string
+		mask      string
+		failed    string
+		unenabled string
+		wantFail  bool
+		want      []string
+		output    []string
+		noOutput  []string
 	}{
-		{name: "masked", mask: "true", want: []string{
+		{name: "masked and failed", mask: "true", failed: failedTimers, want: []string{
 			"sudo -A systemctl unmask --runtime " + units,
+			"sudo -A journalctl -b -u apt-daily.timer --no-pager -n 10 -o short-monotonic",
 			"sudo -A systemctl reset-failed apt-daily.timer",
+			"sudo -A journalctl -b -u apt-daily-upgrade.timer --no-pager -n 10 -o short-monotonic",
 			"sudo -A systemctl reset-failed apt-daily-upgrade.timer",
-		}},
-		{name: "unmasked", mask: "false"},
+		}, output: []string{diagnostic, upgradeDiagnostic}, noOutput: []string{"fwupd-refresh"}},
+		{name: "masked and healthy", mask: "true", want: []string{"sudo -A systemctl unmask --runtime " + units},
+			noOutput: []string{"SW_APT_UNIT_FAILED", "SW_APT_TIMER_NOT_ENABLED"}},
+		{name: "masked and a timer not enabled", mask: "true", unenabled: "apt-daily-upgrade.timer", wantFail: true,
+			want:   []string{"sudo -A systemctl unmask --runtime " + units},
+			output: []string{"SW_APT_TIMER_NOT_ENABLED apt-daily-upgrade.timer disabled"}},
+		{name: "unmasked", mask: "false", failed: failedTimers, unenabled: "apt-daily.timer",
+			noOutput: []string{"SW_APT_UNIT_FAILED", "SW_APT_TIMER_NOT_ENABLED"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -437,10 +470,22 @@ esac
 				"PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"TEST_CALLS="+calls,
 				// An unrelated failed unit must stay failed for guest validation.
-				"TEST_FAILED_UNITS=apt-daily-upgrade.timer fwupd-refresh.service apt-daily.timer",
+				"TEST_FAILED_UNITS="+tc.failed,
+				"TEST_UNENABLED_UNITS="+tc.unenabled,
 			)
-			if output, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("finalize.sh: %v\n%s", err, output)
+			output, err := cmd.CombinedOutput()
+			if (err != nil) != tc.wantFail {
+				t.Fatalf("finalize.sh error = %v, want failure %t\n%s", err, tc.wantFail, output)
+			}
+			for _, want := range tc.output {
+				if !strings.Contains(string(output), want) {
+					t.Errorf("finalize.sh output lacks %q\n%s", want, output)
+				}
+			}
+			for _, unwanted := range tc.noOutput {
+				if strings.Contains(string(output), unwanted) {
+					t.Errorf("finalize.sh output contains %q\n%s", unwanted, output)
+				}
 			}
 			var got []string
 			raw, err := os.ReadFile(calls)
@@ -448,10 +493,8 @@ esac
 				t.Fatal(err)
 			}
 			for _, call := range strings.Split(string(raw), "\n") {
-				if strings.Contains(call, "unmask") || strings.Contains(call, "failed") || strings.Contains(call, "apt-daily") {
-					if !strings.HasPrefix(call, "systemctl is-failed --quiet ") {
-						got = append(got, call)
-					}
+				if strings.HasPrefix(call, "sudo ") && (strings.Contains(call, "unmask") || strings.Contains(call, "failed") || strings.Contains(call, "apt-daily")) {
+					got = append(got, call)
 				}
 			}
 			if !slices.Equal(got, tc.want) {

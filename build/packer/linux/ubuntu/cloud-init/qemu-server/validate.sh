@@ -146,10 +146,28 @@ for unit in $SW_APT_UNITS; do
 		masked|masked-runtime) masked_units="$masked_units $unit" ;;
 	esac
 done
-if [ -z "$masked_units" ]; then
-	check_result apt_timers pass "no build masks"
-else
+disabled_timers=
+for unit in apt-daily.timer apt-daily-upgrade.timer; do
+	unit_state=$(systemctl is-enabled "$unit" 2>/dev/null || true)
+	if [ "$unit_state" != enabled ]; then
+		disabled_timers="$disabled_timers $unit=${unit_state:-unknown}"
+	fi
+done
+failed_apt_units=
+# shellcheck disable=SC2086
+for unit in $SW_APT_UNITS; do
+	if systemctl is-failed --quiet "$unit"; then
+		failed_apt_units="$failed_apt_units $unit"
+	fi
+done
+if [ -n "$masked_units" ]; then
 	check_result apt_timers fail "masked units:$masked_units"
+elif [ -n "$disabled_timers" ]; then
+	check_result apt_timers fail "timers not enabled:$disabled_timers"
+elif [ -n "$failed_apt_units" ]; then
+	check_result apt_timers fail "failed units:$failed_apt_units"
+else
+	check_result apt_timers pass "no build masks"
 fi
 
 if ! apt_config=$(sudo -A apt-config dump); then

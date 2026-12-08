@@ -589,6 +589,8 @@ locals {
     # Include phased updates to keep package selection consistent across
     # builds, since APT phases updates using each build's random machine-id.
     "sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get${local.apt_options} full-upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600 -o APT::Get::Always-Include-Phased-Updates=true",
+    # Remove packages the upgrade made unneeded, as unattended-upgrade does.
+    "sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get${local.apt_options} autoremove --purge -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600",
   ] : ["echo 'SW_BENCH_CLOUDIMG_UPGRADE off'"]
 
   apt_base_commands = concat([

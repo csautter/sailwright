@@ -255,7 +255,7 @@ Both image variants use the Ubuntu Server installer.
 | B2b | `perf_keep_installer_kernel` | Omits `linux-virtual` and `linux-tools-virtual` from the provisioner's package list. This can be combined with B2a. |
 | B3 | `perf_skip_optional_software` | Disables installer drivers, codecs and OEM package installation. |
 | B4 | `perf_disable_dhcp6` | Sets `dhcp6: false` in the seed's netplan configuration. |
-| B5 | `perf_mask_apt_timers` | Applies runtime masks to both apt-daily timers and their services, and to `unattended-upgrades.service`. Lets any apt-daily process already running finish. |
+| B5 | `perf_mask_apt_timers` | Applies runtime masks to both apt-daily timers and their services, and to `unattended-upgrades.service`. Lets any apt-daily process already running finish. Before sealing, a cloud image build unmasks the units, logs the state of each failed unit as `SW_APT_UNIT_FAILED` with its recent journal lines, clears that failed state, and fails the build if an apt timer is not enabled. |
 | B6 | `perf_unsafe_dpkg_io` | Sets dpkg's `force-unsafe-io` and disables `man-db/auto-update` and its trigger marker. |
 | B7 | `perf_batch_apt` | Uses a single `apt-get install` for base and any desktop packages, with `--no-install-recommends`. Both update and install use `Acquire::Languages=none`. A combined desktop install runs in the desktop phase. |
 | B8 | `perf_initramfs_lz4` | Sets `COMPRESS=lz4` while provisioning and includes the `lz4` compressor in the package install. |
@@ -333,7 +333,8 @@ the output and Packer can finish the build.
   `hv-kvp-daemon`, `hv-vss-daemon` or `hv-fcopy-daemon` unit exists.
 - `apt_timers`, `dpkg_io`, `man_db` and `initramfs` check for leftover
   build masks, the dpkg override, disabled man-db updates and the initramfs
-  compression override.
+  compression override. `apt_timers` also fails when `apt-daily.timer` or
+  `apt-daily-upgrade.timer` is not enabled or any apt unit is in the failed state.
 - `apt_proxy` checks the effective apt configuration, apt drop-ins and
   the system environment for leftover proxy settings.
 
@@ -400,7 +401,7 @@ installs the base packages first.
 
 | Mode | Package updates |
 |------|-----------------|
-| `batch` (default) | Runs one non-interactive `apt-get full-upgrade` with pending security and non-security updates from the configured pockets. |
+| `batch` (default) | Runs one non-interactive `apt-get full-upgrade` with pending security and non-security updates from the configured pockets, then `apt-get autoremove --purge` to remove packages the upgrade made unneeded. |
 | `unattended` | Runs `unattended-upgrade --verbose` with Ubuntu's security update policy. |
 | `off` | Skips the upgrade step. Security fixes outside the base package install stay unapplied until the first upgrade after deployment. |
 
@@ -418,7 +419,7 @@ dependencies to complete an update, such as installing a new kernel ABI
 that a plain `apt-get upgrade` would hold back. Batch mode waits for active
 APT timer jobs and gives a late job up to 600 seconds to release the dpkg
 lock. It suspends `needrestart` for the upgrade transaction and passes
-through the `perf_batch_apt` and `perf_apt_proxy` APT options.
+through the `perf_batch_apt` and `perf_apt_proxy` APT options to both the upgrade and the autoremove.
 
 #### Updating the cloud image pin
 

@@ -383,6 +383,10 @@ func TestUbuntuQemuValidityCheckReportsAllResults(t *testing.T) {
 			detail: "hyperv_tools fail linux-cloud-tools-common=absent units: hv-kvp-daemon.service=loaded hv-fcopy-daemon.service=loaded", failed: []string{"hyperv_tools"}},
 		{name: "Hyper-V tools removed with configuration kept", config: map[string]string{"TEST_HV_PACKAGE": "config-files"},
 			detail: "hyperv_tools pass no Hyper-V guest tools"},
+		{name: "apt timer disabled", config: map[string]string{"TEST_APT_UPGRADE_TIMER": "disabled"},
+			detail: "apt_timers fail timers not enabled: apt-daily-upgrade.timer=disabled", failed: []string{"apt_timers"}},
+		{name: "apt timer failed", config: map[string]string{"TEST_APT_FAILED": "apt-daily.timer"},
+			detail: "apt_timers fail failed units: apt-daily.timer", failed: []string{"apt_timers"}},
 		{name: "masked GDM", config: map[string]string{"SW_UBUNTU_TYPE": "desktop", "TEST_DISPLAY_STATE": "masked"}, failed: []string{"gdm3"}},
 		{name: "proxy apt configuration",
 			config: map[string]string{"SW_VALIDATE_STRICT": "true", "TEST_APT_CONFIG": `Acquire::https::Proxy::mirror "` + ubuntuQemuTestAptProxy + `";`},
@@ -465,6 +469,8 @@ case "${0##*/}" in
             "is-active qemu-guest-agent.service") echo "$TEST_AGENT_ACTIVE"; [ "$TEST_AGENT_ACTIVE" = active ] ;;
             "is-enabled qemu-guest-agent.service") echo "$TEST_AGENT_ENABLED" ;;
             "is-enabled apt-daily.timer") echo "$TEST_APT_TIMER" ;;
+            "is-enabled apt-daily-upgrade.timer") echo "$TEST_APT_UPGRADE_TIMER" ;;
+            "is-failed --quiet") case " $TEST_APT_FAILED " in *" $3 "*) exit 0 ;; esac; exit 1 ;;
             "is-enabled "*) echo static ;;
             "show -p")
                 if [ "${5#hv-}" != "$5" ]; then
@@ -498,6 +504,8 @@ esac
 				"SW_DPKG_IO_CONFIG":             filepath.Join(dir, "dpkg-io"),
 				"SW_INITRAMFS_CONFIG":           filepath.Join(dir, "initramfs-conf"),
 				"TEST_APT_TIMER":                "enabled",
+				"TEST_APT_UPGRADE_TIMER":        "enabled",
+				"TEST_APT_FAILED":               "",
 				"TEST_RUNNING":                  oldKernel,
 				"TEST_VIRTUAL":                  nextKernel,
 				"TEST_SYSTEM_STATE":             "running",
