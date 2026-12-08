@@ -922,6 +922,8 @@ case "${0##*/}" in
         dest=$8
         printf '%s\n' "$dest" >> "$TEST_DOWNLOAD_PATHS"
         [[ -f "$dest" && "${dest%/*}" == "${TEST_IMAGE%/*}" && ! -e "$TEST_IMAGE" ]] || exit 99
+        # The mode of the file curl writes into, while the download is in progress.
+        { stat -c %a "$dest" 2>/dev/null || stat -f %Lp "$dest"; } >> "$TEST_DOWNLOAD_MODES" || exit 99
         attempt=$(wc -l < "$TEST_DOWNLOAD_PATHS" | tr -d ' ')
         result=$(sed -n "${attempt}p" "$TEST_DOWNLOAD_PLAN")
         printf '%s\n' "$result" > "$dest"
@@ -1088,6 +1090,7 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 					writeQemuTestFile(t, filepath.Dir(image), filepath.Base(image)+".part.other", "other download", 0o600)
 					env["TEST_DOWNLOAD_PLAN"] = filepath.Join(dir, "download-plan")
 					env["TEST_DOWNLOAD_PATHS"] = filepath.Join(dir, "download-paths")
+					env["TEST_DOWNLOAD_MODES"] = filepath.Join(dir, "download-modes")
 					env["TEST_IMAGE"] = image
 				}
 				args := []string{script, "--project-root", root, "--arch", tc.arch, "--ubuntu-type", tc.ubuntuType,
@@ -1115,6 +1118,20 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 					attempts := strings.Split(strings.TrimSpace(string(paths)), "\n")
 					if len(attempts) != len(tc.downloads) {
 						t.Fatalf("download attempt paths %q, want %d attempts\n%s", attempts, len(tc.downloads), output)
+					}
+					modeData, err := os.ReadFile(env["TEST_DOWNLOAD_MODES"])
+					if err != nil {
+						t.Fatalf("read download modes: %v\n%s", err, output)
+					}
+					// The transfer must stay private until it is verified and published.
+					modes := strings.Split(strings.TrimSpace(string(modeData)), "\n")
+					if len(modes) != len(attempts) {
+						t.Fatalf("download modes %q, want one per attempt %q", modes, attempts)
+					}
+					for i, mode := range modes {
+						if mode != "600" {
+							t.Errorf("attempt %d downloaded into a file with mode %s, want 600", i+1, mode)
+						}
 					}
 					seen := make(map[string]bool)
 					for i, path := range attempts {
