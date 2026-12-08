@@ -182,16 +182,34 @@ func TestBuildCommandBuildsLinuxQemuDesktopFromCloudImage(t *testing.T) {
 	}
 }
 
-func TestBuildCommandKeepsInstallerForLinuxQemuDesktop(t *testing.T) {
+func TestBuildCommandDefaultsLinuxQemuDesktopToCloudImage(t *testing.T) {
 	vm := linuxQemuUbuntuBuildTarget(t, "desktop")
 	stubs := stubPrebuiltOffer(t)
+	stubs.answer = true
 	built := stubInstallSourceBuild(t, "")
 	arch, osType, buildEngine = vm.Arch, vm.UbuntuType, ""
 
 	if err := buildCmd.RunE(buildCmd, []string{vm.OS}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(*built) != 1 || (*built)[0].InstallSource != "" {
+	if len(*built) != 1 || (*built)[0].InstallSource != alchemy_build.InstallSourceCloudImage || (*built)[0].UbuntuType != "desktop" {
+		t.Fatalf("runner got %+v, want one cloud image desktop build", *built)
+	}
+	if stubs.prompted || stubs.pulled != "" {
+		t.Errorf("the default cloud image desktop build offered the prebuilt image: prompted=%v pulled=%q", stubs.prompted, stubs.pulled)
+	}
+}
+
+func TestBuildCommandKeepsExplicitInstallerForLinuxQemuDesktop(t *testing.T) {
+	vm := linuxQemuUbuntuBuildTarget(t, "desktop")
+	stubs := stubPrebuiltOffer(t)
+	built := stubInstallSourceBuild(t, alchemy_build.InstallSourceInstaller)
+	arch, osType, buildEngine = vm.Arch, vm.UbuntuType, ""
+
+	if err := buildCmd.RunE(buildCmd, []string{vm.OS}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(*built) != 1 || alchemy_build.NormalizedInstallSource((*built)[0].InstallSource) != alchemy_build.InstallSourceInstaller {
 		t.Fatalf("runner got %+v, want one installer build", *built)
 	}
 	if !stubs.prompted {
@@ -250,19 +268,19 @@ func TestBuildCommandAllUsesTheDefaultInstallSourcePerTarget(t *testing.T) {
 			if err := buildCmd.RunE(buildCmd, []string{"all"}); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			servers := 0
+			cloudTargets := 0
 			for _, config := range *built {
 				wantSource := ""
-				if tc.wantCloud && config.OS == "ubuntu" && config.UbuntuType == "server" {
+				if tc.wantCloud && config.OS == "ubuntu" && (config.UbuntuType == "server" || config.UbuntuType == "desktop") {
 					wantSource = alchemy_build.InstallSourceCloudImage
-					servers++
+					cloudTargets++
 				}
 				if config.InstallSource != wantSource {
 					t.Errorf("%s/%s/%s: install source %q, want %q", config.OS, config.UbuntuType, config.Arch, config.InstallSource, wantSource)
 				}
 			}
-			if tc.wantCloud && servers == 0 {
-				t.Errorf("no Ubuntu server target in %+v", *built)
+			if tc.wantCloud && cloudTargets == 0 {
+				t.Errorf("no Ubuntu target in %+v", *built)
 			}
 		})
 	}

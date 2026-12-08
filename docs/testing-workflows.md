@@ -441,7 +441,7 @@ the pull stops the command. The pull is anonymous and ignores Docker
 credentials, because the images are public. The offer is skipped when the
 artifact already exists, with `--no-cache` or `--no-prebuilt`, when
 `SAILWRIGHT_NO_PREBUILT_OFFER` is set to a non-empty value, for `build all`,
-for cloud image builds (the server default on Linux hosts, see
+for cloud image builds (the Ubuntu default on Linux hosts, see
 [ADR 0011](adr/0011-linux-qemu-ubuntu-build-defaults.md); pass
 `--install-source installer` to get the offer), and when stdin is not a
 terminal (including `/dev/null` and agent gateway jobs). `scripts/quickstart.sh` sets `SAILWRIGHT_NO_PREBUILT_OFFER=1` when it

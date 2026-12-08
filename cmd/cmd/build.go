@@ -322,23 +322,22 @@ You can specify the OS name, type, and architecture.
 Use "all" to build all stable VM configurations for the current host OS.
 
 On Linux hosts, Ubuntu builds with QEMU use the fastest validated defaults:
-the server type builds from the cloud image, and both types set validated
+the server and desktop types build from the cloud image and set validated
 Packer performance switches (each PKR_VAR_perf_* you export overrides its
-default). --install-source installer keeps the installer for the server type;
---install-source cloudimg builds the desktop type from the cloud image too
-(opt-in, Linux hosts only); --legacy-defaults or
-SAILWRIGHT_LEGACY_BUILD_DEFAULTS=1 restores all old defaults. macOS and Windows
+default). --install-source installer keeps the installer for either type;
+--legacy-defaults or SAILWRIGHT_LEGACY_BUILD_DEFAULTS=1 restores all old
+defaults. macOS and Windows
 hosts keep the installer and the template defaults.
 
 Interactive installer builds of Ubuntu on Linux and macOS offer to pull the
 image published at ghcr.io/csautter/ubuntu-24 instead of building locally
 (default: no). Pass --no-prebuilt or set SAILWRIGHT_NO_PREBUILT_OFFER=1 to skip
-the offer. Cloud image builds, the Linux server default, always build locally.
+the offer. Cloud image builds, the Linux default, always build locally.
 
 Example:
   sailwright build ubuntu --type server --arch amd64
   sailwright build ubuntu --type server --install-source installer
-  sailwright build ubuntu --type desktop --install-source cloudimg
+  sailwright build ubuntu --type desktop --install-source installer
   sailwright build ubuntu --type server --legacy-defaults
   sailwright build windows11 --arch arm64
   sailwright build windows11 --arch amd64 --engine hyperv
@@ -415,7 +414,7 @@ Example:
 		}
 
 		// The published image comes from the installer, so a cloud image build is always
-		// local; that includes the default cloud image of Ubuntu server on Linux hosts.
+		// local; that includes the default cloud image of Ubuntu on Linux hosts.
 		if alchemy_build.NormalizedInstallSource(VirtualMachineConfig.InstallSource) == alchemy_build.InstallSourceInstaller {
 			pulled, err := offerPrebuiltArtifact(cmd, VirtualMachineConfig)
 			if err != nil {
@@ -471,7 +470,7 @@ func init() {
 	buildCmd.Flags().BoolVar(&headless, "headless", false, "Run QEMU without a display window, keep Hyper-V builds from opening vmconnect, and do not open a VNC viewer (VNC recording still runs on supported hosts)")
 	buildCmd.Flags().BoolVarP(&buildVerbose, "verbose", "v", false, "Enable verbose Packer logging (sets PACKER_LOG=1)")
 	buildCmd.Flags().BoolVar(&noCache, "no-cache", false, "Force a rebuild even when the build artifact already exists")
-	buildCmd.Flags().StringVar(&installSource, "install-source", "", "Ubuntu install source for QEMU builds: installer (live-server ISO) or cloudimg (pinned cloud image; the desktop type on Linux hosts only). Default: cloudimg for the server type on Linux hosts (QEMU), installer for the desktop type, on macOS and Windows hosts and with --legacy-defaults")
-	buildCmd.Flags().BoolVar(&legacyBuildDefaults, "legacy-defaults", false, "Use the build defaults from before the Linux QEMU Ubuntu defaults: installer for the server type and no Packer performance switches set by sailwright (same as "+alchemy_build.LegacyBuildDefaultsEnvVar+"=1)")
+	buildCmd.Flags().StringVar(&installSource, "install-source", "", "Ubuntu install source for QEMU builds: installer (live-server ISO) or cloudimg (pinned cloud image; the desktop type on Linux hosts only). Default: cloudimg on Linux hosts (QEMU), installer on macOS and Windows hosts and with --legacy-defaults")
+	buildCmd.Flags().BoolVar(&legacyBuildDefaults, "legacy-defaults", false, "Use the build defaults from before the Linux QEMU Ubuntu defaults: installer for both Ubuntu types and no Packer performance switches set by sailwright (same as "+alchemy_build.LegacyBuildDefaultsEnvVar+"=1)")
 	buildCmd.Flags().BoolVar(&noPrebuiltOffer, "no-prebuilt", false, "Build locally without offering to pull the published Ubuntu image")
 }

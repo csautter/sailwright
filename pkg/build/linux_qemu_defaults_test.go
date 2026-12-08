@@ -87,9 +87,9 @@ func TestLinuxQemuUbuntuDefaultsPerArchAndType(t *testing.T) {
 		{"server amd64 explicit cloud image", "server", "amd64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuServerCloudImageAmd64Env},
 		{"server amd64 explicit installer", "server", "amd64", InstallSourceInstaller, true, InstallSourceInstaller, linuxQemuInstallerAmd64Env},
 		{"server arm64 explicit installer", "server", "arm64", InstallSourceInstaller, true, InstallSourceInstaller, linuxQemuInstallerArm64Env},
-		{"desktop amd64", "desktop", "amd64", "", false, "", linuxQemuInstallerAmd64Env},
-		{"desktop arm64", "desktop", "arm64", "", false, "", linuxQemuInstallerArm64Env},
-		// An explicit cloud image desktop gets the server's cloud image switches.
+		// The desktop defaults to the cloud image too, with the server's switches.
+		{"desktop amd64", "desktop", "amd64", "", false, InstallSourceCloudImage, linuxQemuServerCloudImageAmd64Env},
+		{"desktop arm64", "desktop", "arm64", "", false, InstallSourceCloudImage, linuxQemuServerCloudImageArm64Env},
 		{"desktop amd64 explicit cloud image", "desktop", "amd64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuServerCloudImageAmd64Env},
 		{"desktop arm64 explicit cloud image", "desktop", "arm64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuServerCloudImageArm64Env},
 		{"desktop amd64 explicit installer", "desktop", "amd64", InstallSourceInstaller, true, InstallSourceInstaller, linuxQemuInstallerAmd64Env},
@@ -184,7 +184,13 @@ func TestLinuxQemuUbuntuDefaultsKeepExportedSwitches(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, env := linuxQemuUbuntuDefaults(defaultsTestConfig(tc.ubuntuType, tc.arch), false, envOf(tc.exported))
+			// The desktop cases build from the installer, which has the
+			// installer-only switches.
+			config := defaultsTestConfig(tc.ubuntuType, tc.arch)
+			if tc.ubuntuType == "desktop" {
+				config.InstallSource = InstallSourceInstaller
+			}
+			_, env := linuxQemuUbuntuDefaults(config, config.InstallSource != "", envOf(tc.exported))
 			if !reflect.DeepEqual(env, tc.want) {
 				t.Errorf("env\n got %q\nwant %q", env, tc.want)
 			}
@@ -332,10 +338,10 @@ func TestLinuxQemuUbuntuDefaultsMatchGolden(t *testing.T) {
 	for _, tc := range []struct{ name, ubuntuType, arch, source string }{
 		{"server-cloudimg-amd64", "server", "amd64", ""},
 		{"server-cloudimg-arm64", "server", "arm64", ""},
-		{"desktop-amd64", "desktop", "amd64", ""},
-		{"desktop-arm64", "desktop", "arm64", ""},
-		{"desktop-cloudimg-amd64", "desktop", "amd64", InstallSourceCloudImage},
-		{"desktop-cloudimg-arm64", "desktop", "arm64", InstallSourceCloudImage},
+		{"desktop-amd64", "desktop", "amd64", InstallSourceInstaller},
+		{"desktop-arm64", "desktop", "arm64", InstallSourceInstaller},
+		{"desktop-cloudimg-amd64", "desktop", "amd64", ""},
+		{"desktop-cloudimg-arm64", "desktop", "arm64", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -415,7 +421,12 @@ func TestBuildDefaultsMatrixMatchesTheResolver(t *testing.T) {
 		t.Run(variant.Name, func(t *testing.T) {
 			config := defaultsTestConfig(variant.Switches["ubuntu_type"].(string), variant.Switches["arch"].(string))
 			config.LegacyBuildDefaults = legacy
-			source, env := linuxQemuUbuntuDefaults(config, false, noEnv)
+			// The matrix measured the installer desktop, the desktop default
+			// before the cloud image; it is now --install-source installer.
+			if variant.Name == "defaults-desktop" {
+				config.InstallSource = InstallSourceInstaller
+			}
+			source, env := linuxQemuUbuntuDefaults(config, config.InstallSource != "", noEnv)
 
 			if got := variant.Switches["install_source"]; got != NormalizedInstallSource(source) {
 				t.Errorf("install_source %v, the resolver uses %q", got, NormalizedInstallSource(source))

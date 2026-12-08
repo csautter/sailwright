@@ -50,11 +50,11 @@ type VirtualMachineConfig struct {
 	// several builds run in parallel: Ctrl+C then reaches sailwright, and a prompt in
 	// the build fails instead of stopping it.
 	DetachedFromTerminal bool
-	// InstallSource selects how a QEMU Ubuntu server image is installed. Empty means
+	// InstallSource selects how a QEMU Ubuntu image is installed. Empty means
 	// InstallSourceInstaller; see ValidateInstallSource and ResolveInstallSource.
 	InstallSource string
 	// LegacyBuildDefaults restores the build defaults from before the Linux QEMU
-	// Ubuntu defaults: the installer for the server type and no PKR_VAR_perf_*
+	// Ubuntu defaults: the installer for both Ubuntu types and no PKR_VAR_perf_*
 	// set by sailwright. LegacyBuildDefaultsEnvVar does the same.
 	LegacyBuildDefaults bool
 }
@@ -63,7 +63,8 @@ const (
 	// InstallSourceInstaller installs Ubuntu from the live-server ISO with autoinstall.
 	InstallSourceInstaller = "installer"
 	// InstallSourceCloudImage starts from the pinned Ubuntu cloud image: the default
-	// for Ubuntu server builds with QEMU on Linux hosts, opt-in elsewhere.
+	// for Ubuntu server and desktop builds with QEMU on Linux hosts, opt-in for the
+	// server elsewhere.
 	InstallSourceCloudImage = "cloudimg"
 )
 

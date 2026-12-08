@@ -44,27 +44,29 @@ Linux hosts, and keep every other host unchanged.
   `linux-ubuntu-on-macos.sh`), Windows and Hyper-V builds get no new
   environment and no argument change.
 - **Install source.** The server type builds from the cloud image unless
-  `--install-source` is given; an explicit flag always wins. The desktop
-  type and `--install-source installer` keep the installer. The resolved
+  `--install-source` is given; an explicit flag always wins.
+  `--install-source installer` keeps the installer. The desktop type kept the
+  installer at first and now defaults to the cloud image too; see
+  [Ubuntu Desktop from the cloud image](#ubuntu-desktop-from-the-cloud-image). The resolved
   source is the one recorded in the artifact marker and used by the
   dependency downloads and the artifact reuse check, so an existing installer
   image is rebuilt once under the new default.
-- **`build all`.** The server target gets the cloud image default and the
-  other targets keep the installer. An explicit `--install-source cloudimg`
+- **`build all`.** The Ubuntu server and desktop targets get the cloud image
+  default and the other targets keep the installer. An explicit `--install-source cloudimg`
   with `all` is still rejected; an explicit `installer` applies to every
   target.
 - **Prebuilt offer.** The published images come from the installer, so the
-  cloud image default builds locally without the offer. Desktop builds,
+  cloud image default builds locally without the offer.
   `--install-source installer` and the opt-out keep the offer.
 
 ### Default switches
 
 | Build | Install source | Switches |
 |-------|----------------|----------|
-| Server, amd64 | `cloudimg` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci`, `perf_cloudimg_upgrade=batch`, `perf_unsafe_dpkg_io=true`, `perf_batch_apt=true`, `perf_mask_apt_timers=true` |
-| Server, arm64 | `cloudimg` | as amd64 without `perf_amd64_net_device` |
-| Desktop or `--install-source installer`, amd64 | `installer` | `perf_amd64_disk_interface=virtio-scsi`, `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci`, `perf_fstrim=true` |
-| Desktop or `--install-source installer`, arm64 | `installer` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_fstrim=true` |
+| Server or desktop, amd64 | `cloudimg` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci`, `perf_cloudimg_upgrade=batch`, `perf_unsafe_dpkg_io=true`, `perf_batch_apt=true`, `perf_mask_apt_timers=true` |
+| Server or desktop, arm64 | `cloudimg` | as amd64 without `perf_amd64_net_device` |
+| `--install-source installer`, amd64 | `installer` | `perf_amd64_disk_interface=virtio-scsi`, `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci`, `perf_fstrim=true` |
+| `--install-source installer`, arm64 | `installer` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_fstrim=true` |
 
 `perf_disk_detect_zeroes=unmap` and `perf_fstrim=true` need discard `unmap`.
 When the user exports another discard mode, the resolver leaves both to the
@@ -81,7 +83,9 @@ switch, which the wrappers reject.
 
 `docs/benchmarks/qemu-linux-build/matrix-cp4-defaults.json` spells the
 defaults out for the benchmark adapter (`defaults-server`, `legacy-server`,
-`defaults-desktop`), and a Go test keeps it in step with the resolver. The
+`defaults-desktop`), and a Go test keeps it in step with the resolver.
+`defaults-desktop` measured the installer desktop, the desktop default at the
+time; the test now resolves it as `--install-source installer`. The
 adapter pins omitted, applicable performance switches to their historical
 template defaults, including for the `legacy-server` baseline. Tests check
 the pins against the template defaults and compare the rendering with the
@@ -93,7 +97,7 @@ perf settings at the wrapper defaults of 4 CPUs and 4096 MiB.
 
 `sailwright build --legacy-defaults` or `SAILWRIGHT_LEGACY_BUILD_DEFAULTS=1`
 (also `true`, `yes`, `on`) restores the former defaults: the installer for
-the server type and no `PKR_VAR_perf_*` set by sailwright. The wrapper then
+both Ubuntu types and no `PKR_VAR_perf_*` set by sailwright. The wrapper then
 gets exactly the arguments and environment it got before. Explicitly
 exported `PKR_VAR_perf_*` variables still apply, as they always did.
 
@@ -160,8 +164,9 @@ accepted only the server type.
 
 `--install-source cloudimg` also builds the desktop type with QEMU on Linux
 hosts: through `sailwright build`, the Linux wrapper and the benchmark
-adapter. On Linux hosts it is opt-in: without `--install-source` the desktop
-type keeps the installer. The macOS wrapper (UTM), Windows and Hyper-V still
+adapter. On Linux hosts it is the desktop default: without `--install-source`
+the desktop builds from the cloud image, and `--install-source installer`
+keeps the installer. The macOS wrapper (UTM), Windows and Hyper-V still
 build the desktop from the installer only.
 
 - **One template.** `linux-ubuntu-qemu-cloudimg.pkr.hcl` accepts
@@ -181,11 +186,15 @@ build the desktop from the installer only.
   installs base and desktop packages in one transaction. Without it, `apt_base`
   installs the base packages and `apt_desktop` installs the desktop packages
   on their own. The apt options and upgrade modes are the server's.
-- **Switches.** An explicit cloud image desktop gets the server cloud image
-  switches from the resolver: A2, A3 on amd64, `perf_cloudimg_upgrade=batch`,
+- **Switches.** The cloud image desktop, default or explicit, gets the server
+  cloud image switches from the resolver: A2, A3 on amd64, `perf_cloudimg_upgrade=batch`,
   `perf_unsafe_dpkg_io`, `perf_batch_apt` and `perf_mask_apt_timers`.
-- **`build all`** is unchanged: the default source applies per target, and an
-  explicit `--install-source cloudimg` still needs a single target.
+- **`build all`** keeps its rule: the default source applies per target, so
+  the desktop targets build from the cloud image too, and an explicit
+  `--install-source cloudimg` still needs a single target.
+- **Prebuilt offer.** The published desktop image comes from the installer,
+  so the default desktop build is local and skips the offer;
+  `--install-source installer` brings the offer back.
 
 ### Network handover to NetworkManager
 

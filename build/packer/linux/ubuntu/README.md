@@ -176,12 +176,12 @@ Ubuntu with QEMU; see
 
 | Build | Install source | `PKR_VAR_perf_*` set by sailwright |
 |-------|----------------|------------------------------------|
-| Server, or desktop with `--install-source cloudimg` | `cloudimg` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_cloudimg_upgrade=batch`, `perf_unsafe_dpkg_io=true`, `perf_batch_apt=true`, `perf_mask_apt_timers=true` |
-| Desktop, or server with `--install-source installer` | `installer` | `perf_amd64_disk_interface=virtio-scsi` (amd64 only), `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_fstrim=true` |
+| Server or desktop | `cloudimg` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_cloudimg_upgrade=batch`, `perf_unsafe_dpkg_io=true`, `perf_batch_apt=true`, `perf_mask_apt_timers=true` |
+| Server or desktop with `--install-source installer` | `installer` | `perf_amd64_disk_interface=virtio-scsi` (amd64 only), `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_fstrim=true` |
 
 - `--install-source installer` or `--install-source cloudimg` always wins
-  over the default source. `build all` builds the server targets from the
-  cloud image; `--install-source cloudimg` still needs a single target.
+  over the default source. `build all` builds the Ubuntu server and desktop
+  targets from the cloud image; `--install-source cloudimg` still needs a single target.
 - Each exported `PKR_VAR_perf_*` variable overrides its default. With an
   exported discard mode other than `unmap`, sailwright also leaves
   `perf_disk_detect_zeroes` and `perf_fstrim` to the template.
@@ -190,7 +190,7 @@ Ubuntu with QEMU; see
 - The defaults are set by `sailwright build` only. The wrapper scripts and
   templates keep their own defaults, and macOS and Windows hosts are
   unchanged.
-- The cloud image server default builds locally, without the prebuilt offer,
+- The cloud image default builds locally, without the prebuilt offer,
   and rebuilds an existing installer image once.
 - A cached image is reused only if it was built from the requested install
   source and, for a cloud image, with the requested `perf_cloudimg_upgrade`
@@ -394,11 +394,10 @@ QEMU Ubuntu Server builds on amd64 and arm64 can start from Canonical's
 pinned Noble cloud image instead of the live-server installer. The installer
 template, seed and QEMU arguments are unchanged; see
 [ADR 0010](../../../../docs/adr/0010-ubuntu-cloud-image-install-source.md).
-`sailwright build` uses the cloud image by default for the server type on
-Linux hosts (see [Linux build defaults](#linux-build-defaults)); on macOS
-hosts and in the wrapper scripts the installer stays the default. On Linux
-hosts the desktop type can be built from the cloud image too (opt-in); see
-[Ubuntu Desktop from the cloud image](#ubuntu-desktop-from-the-cloud-image).
+`sailwright build` uses the cloud image by default for the server and
+desktop types on Linux hosts (see [Linux build defaults](#linux-build-defaults));
+on macOS hosts and in the wrapper scripts the installer stays the default.
+See [Ubuntu Desktop from the cloud image](#ubuntu-desktop-from-the-cloud-image).
 
 ```bash
 sailwright build ubuntu --type server --arch amd64 --install-source cloudimg
@@ -419,7 +418,7 @@ with its source recorded.
   It builds `--type server` and, on Linux hosts, `--type desktop`, and never
   offers a prebuilt image. The macOS wrapper builds only the server type. An
   explicit `--install-source cloudimg` needs a single target (not `all`);
-  the Linux default applies to each server target of `build all`.
+  the Linux default applies to each Ubuntu target of `build all`.
 - The wrapper checks the download against the pinned SHA-256 before it opens
   it, converts it to a standalone qcow2 at the staged artifact path and grows
   it to `PKR_VAR_cloud_disk_size_gib` GiB (default `64`, at least the image
@@ -453,9 +452,9 @@ phase; there is no `boot`, `install` or `export` phase.
 
 #### Ubuntu Desktop from the cloud image
 
-On Linux hosts, `--install-source cloudimg` with `--type desktop` builds the
-desktop from the same cloud image; without the flag the desktop keeps the
-installer. See
+On Linux hosts, `sailwright build` builds the desktop from the same cloud
+image by default; `--install-source installer` keeps the installer. The Linux
+wrapper builds it with `--install-source cloudimg --ubuntu-type desktop`. See
 [ADR 0011](../../../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md#ubuntu-desktop-from-the-cloud-image).
 
 - After `apt_base`, the `apt_desktop` step installs the installer desktop's

@@ -8,7 +8,7 @@ import (
 
 // LegacyBuildDefaultsEnvVar restores the build defaults from before the Linux
 // QEMU Ubuntu defaults (see docs/adr/0011-linux-qemu-ubuntu-build-defaults.md):
-// the installer for the server type and no PKR_VAR_perf_* set by sailwright. It
+// the installer for both Ubuntu types and no PKR_VAR_perf_* set by sailwright. It
 // is equivalent to `sailwright build --legacy-defaults`.
 const LegacyBuildDefaultsEnvVar = "SAILWRIGHT_LEGACY_BUILD_DEFAULTS"
 
@@ -43,9 +43,9 @@ func linuxQemuUbuntuDefaultsApply(config VirtualMachineConfig, lookupEnv func(st
 // linuxQemuUbuntuDefaults returns the install source and the ordered PKR_VAR_*
 // environment of a QEMU Ubuntu build on a Linux host. installSourceExplicit says
 // whether config.InstallSource was chosen by the user; then it always wins.
-// Otherwise the server type builds from the cloud image. Each PKR_VAR_perf_*
-// default is left out when lookupEnv already has that variable, so an exported
-// value, even the template default, overrides it.
+// Otherwise the server and desktop types build from the cloud image. Each
+// PKR_VAR_perf_* default is left out when lookupEnv already has that variable,
+// so an exported value, even the template default, overrides it.
 //
 // Other hosts and engines (macOS with UTM, Windows, Hyper-V) and the opt-out
 // (config.LegacyBuildDefaults or LegacyBuildDefaultsEnvVar) get the install
@@ -55,7 +55,7 @@ func linuxQemuUbuntuDefaults(config VirtualMachineConfig, installSourceExplicit 
 		return config.InstallSource, nil
 	}
 	installSource := config.InstallSource
-	if !installSourceExplicit && config.UbuntuType == "server" {
+	if !installSourceExplicit && (config.UbuntuType == "server" || config.UbuntuType == "desktop") {
 		installSource = InstallSourceCloudImage
 	}
 
@@ -119,9 +119,9 @@ func linuxQemuUbuntuDefaultSwitches(arch, installSource string, exported func(st
 }
 
 // ResolveInstallSource returns the install source a build of config uses. An
-// explicit choice (the --install-source flag) always wins. Otherwise an Ubuntu
-// server build with QEMU on a Linux host uses the cloud image, unless the old
-// defaults are requested (config.LegacyBuildDefaults or
+// explicit choice (the --install-source flag) always wins. Otherwise Ubuntu
+// server and desktop builds with QEMU on a Linux host use the cloud image,
+// unless the old defaults are requested (config.LegacyBuildDefaults or
 // LegacyBuildDefaultsEnvVar); every other build keeps config.InstallSource.
 // The result is what the artifact marker records and what the dependency and
 // artifact comparisons use.
