@@ -97,6 +97,9 @@ prepare_cloud_image() {
 				if curl --fail --no-buffer --retry 10 -L -# -o "$download_path" "$image_url"; then
 					echo "Verifying cloud image checksum..."
 					if actual_checksum=$(sha256sum "$download_path" | awk '{print $1}') && [[ "$actual_checksum" == "$checksum" ]]; then
+						# mktemp creates the file with mode 0600; the cache entry is a plain
+						# shared download, so give it the usual world-readable mode.
+						chmod 0644 "$download_path" || exit 1
 						mv -f "$download_path" "$iso_path" || exit 1
 						download_path=
 						exit 0

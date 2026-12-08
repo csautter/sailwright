@@ -1130,6 +1130,12 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 					assertFileContent(image+".part.other", "other download")
 					if tc.wantError == "" {
 						assertFileContent(image, "verified\n")
+						// The private mktemp file is 0600; the cache entry must
+						// end up world-readable like a plain download, whatever
+						// the umask.
+						if info, err := os.Stat(image); err != nil || info.Mode().Perm() != 0o644 {
+							t.Errorf("cached cloud image mode = %v, %v, want 0644", info, err)
+						}
 					} else if _, err := os.Stat(image); !os.IsNotExist(err) {
 						t.Errorf("cache entry present or inaccessible after download failures: %v", err)
 					}
