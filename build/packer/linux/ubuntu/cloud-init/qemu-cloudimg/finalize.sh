@@ -70,23 +70,40 @@ fi
 sudo -A install -m 600 /tmp/90-sailwright-network.yaml /etc/netplan/90-sailwright-network.yaml
 rm -f /tmp/90-sailwright-network.yaml
 sudo -A rm -f /etc/netplan/50-cloud-init.yaml
-# Only writes the backend configuration under /run; nothing is applied, so the
-# live SSH session keeps its systemd-networkd link until shutdown.
-sudo -A netplan generate
+if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
+	# Leave the live network alone: a live netplan generate would replace the
+	# link's systemd-networkd configuration under /run with NetworkManager's
+	# and reload systemd and udev while networkd and NetworkManager both run,
+	# and the build session lost name resolution that way. netplan's systemd
+	# generator renders the configuration on the next boot. Prove the handover
+	# now by rendering the persisted netplan files into an empty root: they
+	# must give NetworkManager a profile for the e* match and networkd nothing.
+	render_root=$(mktemp -d /tmp/sailwright-netplan.XXXXXX)
+	# shellcheck disable=SC2016
+	if ! sudo -A sh -c 'set -e; cd "$1"; mkdir -p etc lib; cp -a "$2" etc/netplan; if [ -d "$3" ]; then cp -a "$3" lib/netplan; fi; netplan generate --root-dir "$1"' \
+		sh "$render_root" /etc/netplan /usr/lib/netplan; then
+		echo 'SW_NETWORK_HANDOVER_FAILED netplan could not render the persisted configuration' >&2
+		sudo -A rm -rf "$render_root"
+		exit 1
+	fi
+	# shellcheck disable=SC2016
+	nm_profiles=$(sudo -A sh -c 'grep -lE "^interface-name=e\*;?\$" "$1"/run/NetworkManager/system-connections/netplan-*.nmconnection 2>/dev/null || true' sh "$render_root" | wc -l | tr -d ' ')
+	networkd_files=$(sudo -A find "$render_root/run/systemd/network" -type f 2>/dev/null | wc -l | tr -d ' ')
+	if [ "$nm_profiles" -eq 0 ] || [ "$networkd_files" -ne 0 ]; then
+		echo "SW_NETWORK_HANDOVER_FAILED rendered NetworkManager profiles for e*: $nm_profiles, networkd files: $networkd_files" >&2
+		sudo -A find "$render_root/run" -type f >&2 || true
+		sudo -A rm -rf "$render_root"
+		exit 1
+	fi
+	sudo -A rm -rf "$render_root"
+else
+	# Only writes the backend configuration under /run; nothing is applied, so the
+	# live SSH session keeps its systemd-networkd link until shutdown.
+	sudo -A netplan generate
+fi
 printf '%s\n' 'network: {config: disabled}' | sudo -A tee /etc/cloud/cloud.cfg.d/99-sailwright-disable-network-config.cfg >/dev/null
 
 if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
-	# netplan must have rendered the interface for NetworkManager only.
-	if ! sudo -A sh -c 'ls /run/NetworkManager/system-connections/netplan-*.nmconnection' >/dev/null 2>&1; then
-		echo 'SW_NETWORK_HANDOVER_FAILED netplan generated no NetworkManager connection under /run/NetworkManager/system-connections' >&2
-		sudo -A ls -la /run/NetworkManager/system-connections /run/systemd/network >&2 || true
-		exit 1
-	fi
-	networkd_files=$(sudo -A find /run/systemd/network -type f 2>/dev/null || true)
-	if [ -n "$networkd_files" ]; then
-		echo "SW_NETWORK_HANDOVER_FAILED systemd-networkd configuration remains: $(printf '%s' "$networkd_files" | tr '\n' ' ')" >&2
-		exit 1
-	fi
 	# Without --now: networkd keeps serving the live SSH session until shutdown.
 	# Disabling it also drops systemd-networkd-wait-online from
 	# network-online.target, so boot does not wait for an idle networkd.

@@ -557,7 +557,20 @@ esac
 			names = append(names, "apt_timers", "apt_proxy", "dpkg_io", "man_db", "initramfs")
 			format := regexp.MustCompile(`^SW_BENCH_CHECK ([a-z0-9_]+) (pass|fail) (.+)$`)
 			var got, failed []string
-			lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+			var lines []string
+			diagnostics := 0
+			for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+				// A failed network check appends a bounded state dump.
+				if strings.HasPrefix(line, "SW_NETWORK_DIAG ") {
+					diagnostics++
+					continue
+				}
+				lines = append(lines, line)
+			}
+			networkFailed := slices.Contains(tc.failed, "network") || slices.Contains(tc.failed, "dns")
+			if (diagnostics > 0) != networkFailed || diagnostics > 60 {
+				t.Errorf("%d network diagnostic lines with failed checks %v\n%s", diagnostics, tc.failed, output)
+			}
 			for _, line := range lines {
 				match := format.FindStringSubmatch(line)
 				if match == nil {

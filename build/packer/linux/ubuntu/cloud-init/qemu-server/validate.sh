@@ -13,6 +13,28 @@ check_result() {
 	fi
 }
 
+# Prints the guest's network state once, after the first failed network check,
+# so a build log shows why. Bounded output; never changes a check result.
+network_diagnostics_done=false
+network_diagnostics() {
+	[ "$network_diagnostics_done" = false ] || return 0
+	network_diagnostics_done=true
+	{
+		echo '$ resolvectl dns'
+		timeout 10 resolvectl dns 2>&1
+		echo '$ resolvectl status'
+		timeout 10 resolvectl status --no-pager 2>&1 | head -n 20
+		echo '$ networkctl list'
+		timeout 10 networkctl list --no-pager 2>&1
+		if command -v nmcli >/dev/null 2>&1; then
+			echo '$ nmcli device'
+			timeout 10 nmcli -t -f DEVICE,STATE,CONNECTION device 2>&1
+		fi
+		echo '$ ls /run/systemd/network /run/NetworkManager/system-connections'
+		timeout 10 sudo -A ls /run/systemd/network /run/NetworkManager/system-connections 2>&1
+	} 2>&1 | head -n 60 | sed 's/^/SW_NETWORK_DIAG /' || true
+}
+
 # Ubuntu's linux-virtual uses a -generic kernel. Compare the image selected by
 # GRUB with the virtual image metapackage instead of looking for a -virtual suffix.
 running_kernel=$(uname -r)
@@ -62,11 +84,13 @@ if route=$(ip -4 route show default) && [ -n "$route" ] &&
 	check_result network pass "IPv4 address and default route present"
 else
 	check_result network fail "IPv4 address or default route missing"
+	network_diagnostics
 fi
 mirror_host=$(apt-get indextargets --no-release-info --format "\$(SITE)" 'Created-By: Packages' |
 	sed -nE 's#^https?://([^/:]+).*#\1#p' | head -n 1)
 if [ -z "$mirror_host" ]; then
 	check_result dns fail "no HTTP(S) apt mirror configured"
+	network_diagnostics
 else
 	dns_attempt=1
 	while :; do
@@ -76,6 +100,7 @@ else
 		fi
 		if [ "$dns_attempt" -eq 3 ]; then
 			check_result dns fail "apt mirror lookup failed after $dns_attempt attempts"
+			network_diagnostics
 			break
 		fi
 		sleep "$((dns_attempt * 2))"
@@ -288,15 +313,33 @@ if [ "${SW_INSTALL_SOURCE:-installer}" = cloudimg ]; then
 			check_result network_manager pass "NetworkManager.service enabled"
 		else
 			check_result network_manager fail "NetworkManager.service ${network_manager_state:-unknown}"
+			network_diagnostics
 		fi
 
-		nm_connections=$(sudo -A sh -c 'ls /run/NetworkManager/system-connections/netplan-*.nmconnection 2>/dev/null' | wc -l | tr -d ' ')
-		networkd_files=$(sudo -A find /run/systemd/network -type f 2>/dev/null | wc -l | tr -d ' ')
-		if [ "$nm_connections" -gt 0 ] && [ "$networkd_files" = 0 ]; then
-			check_result nm_connection pass "netplan connections for NetworkManager: $nm_connections, networkd files: 0"
+		# The live /run still holds the build's systemd-networkd configuration:
+		# finalize.sh leaves the running network alone. Render the persisted
+		# netplan files into an empty root, as netplan's generator will on the
+		# next boot, and require a NetworkManager profile for the e* match and no
+		# systemd-networkd file.
+		nm_root=$(mktemp -d)
+		# shellcheck disable=SC2016
+		if sudo -A sh -c 'set -e; cd "$1"; mkdir -p etc lib; cp -a "$2" etc/netplan; if [ -d "$3" ]; then cp -a "$3" lib/netplan; fi; netplan generate --root-dir "$1"' \
+			sh "$nm_root" /etc/netplan /usr/lib/netplan >/dev/null 2>&1; then
+			# shellcheck disable=SC2016
+			nm_connections=$(sudo -A sh -c 'grep -lE "^interface-name=e\*;?\$" "$1"/run/NetworkManager/system-connections/netplan-*.nmconnection 2>/dev/null || true' sh "$nm_root" | wc -l | tr -d ' ')
+			networkd_files=$(sudo -A find "$nm_root/run/systemd/network" -type f 2>/dev/null | wc -l | tr -d ' ')
+			if [ "$nm_connections" -gt 0 ] && [ "$networkd_files" = 0 ]; then
+				check_result nm_connection pass "rendered NetworkManager profiles for e*: $nm_connections, networkd files: 0"
+			else
+				check_result nm_connection fail "rendered NetworkManager profiles for e*: $nm_connections, networkd files: $networkd_files"
+				sudo -A find "$nm_root/run" -type f 2>&1 | head -n 20 | sed 's/^/SW_NETWORK_DIAG rendered /'
+				network_diagnostics
+			fi
 		else
-			check_result nm_connection fail "netplan connections for NetworkManager: $nm_connections, networkd files: $networkd_files"
+			check_result nm_connection fail "netplan could not render /etc/netplan"
+			network_diagnostics
 		fi
+		sudo -A rm -rf "$nm_root"
 
 		networkd_enabled=
 		for unit in systemd-networkd.service systemd-networkd-wait-online.service; do
@@ -308,6 +351,7 @@ if [ "${SW_INSTALL_SOURCE:-installer}" = cloudimg ]; then
 			check_result networkd_disabled pass "systemd-networkd and its wait-online unit are not enabled"
 		else
 			check_result networkd_disabled fail "enabled:$networkd_enabled"
+			network_diagnostics
 		fi
 
 		if [ -e /etc/netplan/50-cloud-init.yaml ]; then

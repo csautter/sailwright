@@ -631,6 +631,143 @@ esac
 	}
 }
 
+// A desktop must not change the build's live network: finalize.sh proves the
+// NetworkManager handover by rendering the persisted netplan files into an
+// empty root and leaves /run to netplan's generator on the next boot. A server
+// still generates its networkd configuration in place.
+func TestUbuntuCloudImageFinalizeNetworkHandover(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("finalize.sh needs a Unix shell")
+	}
+
+	desktop := renderCloudImageTemplate(t, cloudImageTemplateVars("linux", "amd64", "amd64", map[string]string{
+		"ubuntu_type":          "desktop",
+		"build_output_dir":     "",
+		"artifact_output_path": "/cache/ubuntu/qemu-ubuntu-desktop-packer-amd64.qcow2",
+	})).Environment
+	server := renderCloudImageTemplate(t, cloudImageTemplateVars("linux", "amd64", "amd64", nil)).Environment
+
+	// sudo runs only commands on the test root and records the rest; netplan
+	// models its backends: an NM profile per NetworkManager file, a networkd
+	// file otherwise.
+	const shim = `#!/bin/sh
+printf '%s %s\n' "${0##*/}" "$*" >> "$TEST_CALLS"
+case "${0##*/}" in
+    sudo)
+        shift
+        case "$*" in *"$TEST_ROOT"*) exec "$@" ;; esac
+        cat >/dev/null ;;
+    netplan)
+        [ "$1 $2" = "generate --root-dir" ] || exit 0
+        [ -z "$TEST_NETPLAN_FAIL" ] || exit 1
+        for file in "$3"/etc/netplan/*.yaml; do
+            name=$(basename "$file" .yaml)
+            if grep -q 'renderer: NetworkManager' "$file"; then
+                mkdir -p "$3/run/NetworkManager/system-connections"
+                printf '[match]\ninterface-name=e*\n' > "$3/run/NetworkManager/system-connections/netplan-$name.nmconnection"
+            else
+                mkdir -p "$3/run/systemd/network"
+                printf '[Match]\nName=e*\n' > "$3/run/systemd/network/10-netplan-$name.network"
+            fi
+        done ;;
+    *) exit 99 ;;
+esac
+`
+	const handover = "sudo -A systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service"
+	for _, tc := range []struct {
+		name        string
+		environment []string
+		extra       bool
+		netplanFail bool
+		wantFail    string
+	}{
+		{name: "desktop", environment: desktop},
+		{name: "desktop netplan still renders networkd", environment: desktop, extra: true,
+			wantFail: "SW_NETWORK_HANDOVER_FAILED rendered NetworkManager profiles for e*: 1, networkd files: 1"},
+		{name: "desktop netplan render fails", environment: desktop, netplanFail: true,
+			wantFail: "SW_NETWORK_HANDOVER_FAILED netplan could not render the persisted configuration"},
+		{name: "server", environment: server},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			finalize := readRepoFile(t, ubuntuCloudImageSeedDir+"/finalize.sh")
+			for _, path := range []string{"/tmp/", "/etc/netplan", "/usr/lib/netplan"} {
+				finalize = strings.ReplaceAll(finalize, path, dir+path)
+			}
+			writeQemuTestFile(t, dir, "finalize.sh", finalize, 0o600)
+			writeQemuTestFile(t, dir, "tmp/sailwright-check-root-size.sh", "exit 0\n", 0o600)
+			writeQemuTestFile(t, dir, "etc/netplan/50-cloud-init.yaml", "network: {}\n", 0o600)
+			if tc.extra {
+				writeQemuTestFile(t, dir, "etc/netplan/60-extra.yaml", "network: {}\n", 0o600)
+			}
+			for _, command := range []string{"sudo", "netplan"} {
+				writeQemuTestFile(t, dir, "bin/"+command, shim, 0o700)
+			}
+			calls := filepath.Join(dir, "calls")
+			cmd := exec.Command("sh", filepath.Join(dir, "finalize.sh"))
+			for _, entry := range tc.environment {
+				if !strings.HasPrefix(entry, "SW_MASK_APT_TIMERS=") {
+					cmd.Env = append(cmd.Env, entry)
+				}
+			}
+			cmd.Env = append(cmd.Env,
+				"SW_MASK_APT_TIMERS=false",
+				"PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"TEST_CALLS="+calls,
+				"TEST_ROOT="+dir,
+			)
+			if tc.netplanFail {
+				cmd.Env = append(cmd.Env, "TEST_NETPLAN_FAIL=true")
+			}
+			output, err := cmd.CombinedOutput()
+			if (err != nil) != (tc.wantFail != "") || !strings.Contains(string(output), tc.wantFail) {
+				t.Fatalf("finalize.sh error = %v, want failure %q\n%s", err, tc.wantFail, output)
+			}
+			raw, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var netplanCalls []string
+			for _, call := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+				if strings.HasPrefix(call, "netplan ") || strings.HasPrefix(call, "sudo -A netplan ") {
+					netplanCalls = append(netplanCalls, call)
+				}
+			}
+			disabled := strings.Contains(string(raw), handover+"\n")
+
+			if tc.name == "server" {
+				if !slices.Equal(netplanCalls, []string{"sudo -A netplan generate"}) || disabled ||
+					strings.Contains(string(raw), "NetworkManager") {
+					t.Errorf("server netplan calls %q, networkd disabled %t\n%s", netplanCalls, disabled, raw)
+				}
+				return
+			}
+			// One offline render, nothing generated into the live /run.
+			renderRoot := regexp.MustCompile(`^netplan generate --root-dir ` + regexp.QuoteMeta(dir) + `/tmp/sailwright-netplan\.[A-Za-z0-9]+$`)
+			if len(netplanCalls) != 1 || !renderRoot.MatchString(netplanCalls[0]) {
+				t.Errorf("desktop netplan calls %q, want one render into a temporary root", netplanCalls)
+			}
+			if leftover, _ := filepath.Glob(filepath.Join(dir, "tmp", "sailwright-netplan.*")); len(leftover) > 0 {
+				t.Errorf("render root left behind: %v", leftover)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "etc/netplan/50-cloud-init.yaml")); !os.IsNotExist(err) {
+				t.Errorf("cloud-init netplan file not removed: %v", err)
+			}
+			if persisted, err := os.ReadFile(filepath.Join(dir, "etc/netplan/90-sailwright-network.yaml")); err != nil ||
+				!strings.Contains(string(persisted), "renderer: NetworkManager") {
+				t.Errorf("persisted netplan %q, %v lacks the NetworkManager renderer", persisted, err)
+			}
+			// The handover is enabled only once proven.
+			if disabled != (tc.wantFail == "") ||
+				strings.Contains(string(raw), "sudo -A systemctl enable NetworkManager.service\n") != (tc.wantFail == "") {
+				t.Errorf("handover units changed %t with failure %q\n%s", disabled, tc.wantFail, raw)
+			}
+		})
+	}
+}
+
 // packer console does not run variable validation blocks and packer validate needs
 // the QEMU plugin, so evaluate each validation condition directly.
 func TestUbuntuCloudImageTemplateRejectsUnsupportedSettings(t *testing.T) {
@@ -1591,9 +1728,10 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 		t.Skip("the guest validation script needs a Unix shell")
 	}
 	const diskBytes = "21474836480" // 20 GiB
+	const nmNetplan = "network:\n  version: 2\n  renderer: NetworkManager\n  ethernets:\n    default:\n      match:\n        name: \"e*\"\n      dhcp4: true\n"
 	desktopFiles := map[string]string{
-		"run/NetworkManager/system-connections/netplan-default.nmconnection": "[connection]\n",
-		"lib/systemd/system/gdm3.service":                                    "",
+		"etc/netplan/90-sailwright-network.yaml": nmNetplan,
+		"lib/systemd/system/gdm3.service":        "",
 	}
 	for _, tc := range []struct {
 		name    string
@@ -1604,18 +1742,28 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 	}{
 		{name: "sealed image with upstream boot partitions"},
 		{name: "desktop handed over to NetworkManager", desktop: true, files: desktopFiles},
-		{name: "desktop left on systemd-networkd", desktop: true, files: map[string]string{
+		// The live /run of the build keeps networkd's link configuration; only the
+		// persisted netplan files decide the handover.
+		{name: "desktop handed over with the build link still on networkd", desktop: true, files: map[string]string{
+			"etc/netplan/90-sailwright-network.yaml":         nmNetplan,
+			"lib/systemd/system/gdm3.service":                "",
 			"run/systemd/network/10-netplan-default.network": "[Match]\n",
-			"etc/netplan/50-cloud-init.yaml":                 "network: {}\n",
+		}},
+		{name: "desktop left on systemd-networkd", desktop: true, files: map[string]string{
+			"etc/netplan/50-cloud-init.yaml": "network: {}\n",
 		}, config: map[string]string{
 			"TEST_DEFAULT_TARGET": "multi-user.target", "TEST_NM_STATE": "disabled",
 			"TEST_NETWORKD_STATE": "enabled", "TEST_WAIT_ONLINE_STATE": "enabled",
 		}, failed: []string{"display_manager", "default_target", "network_manager", "nm_connection", "networkd_disabled", "cloud_init_netplan"}},
 		{name: "desktop with both network backends", desktop: true, files: map[string]string{
-			"run/NetworkManager/system-connections/netplan-default.nmconnection": "[connection]\n",
-			"run/systemd/network/10-netplan-default.network":                     "[Match]\n",
-			"lib/systemd/system/gdm3.service":                                    "",
+			"etc/netplan/90-sailwright-network.yaml": nmNetplan,
+			"etc/netplan/60-extra.yaml":              "network: {}\n",
+			"lib/systemd/system/gdm3.service":        "",
 		}, failed: []string{"nm_connection"}},
+		{name: "desktop profile without the NIC match", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_NM_MATCH": "lo"}, failed: []string{"nm_connection"}},
+		{name: "desktop netplan render fails", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_NETPLAN_FAIL": "true"}, failed: []string{"nm_connection"}},
 		{name: "degraded cloud-init", files: map[string]string{"tmp/sailwright-cloud-init-status": "2\n"}, failed: []string{"cloud_init"}},
 		{name: "cloud-init still enabled and keys left", files: map[string]string{
 			"etc/cloud/cloud-init.disabled": "", "etc/ssh/ssh_host_ed25519_key": "key",
@@ -1634,7 +1782,7 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 
 			dir := t.TempDir()
 			validator := readRepoFile(t, ubuntuQemuSeedDir+"/qemu-server/validate.sh")
-			for _, path := range []string{"/etc/", "/tmp/sailwright-", "/run/NetworkManager/", "/run/systemd/network"} {
+			for _, path := range []string{"/etc/", "/tmp/sailwright-", "/usr/lib/netplan"} {
 				validator = strings.ReplaceAll(validator, path, dir+path)
 			}
 			writeQemuTestFile(t, dir, "tmp/sailwright-check-root-size.sh", readRepoFile(t, ubuntuCloudImageSeedDir+"/check-root-size.sh"), 0o600)
@@ -1694,10 +1842,26 @@ case "${0##*/}" in
         esac ;;
     ssh-keygen) : > "$7"; : > "$7.pub" ;;
     sshd) [ "$1" = -T ] || exit 99; echo "passwordauthentication $TEST_PASSWORD_AUTH" ;;
+    netplan)
+        # Model netplan's backends: an NM profile per NetworkManager file, a
+        # networkd file otherwise. Only an offline render may run.
+        echo "netplan $*" >> "$TEST_NETPLAN_LOG"
+        [ "$1 $2" = "generate --root-dir" ] || exit 99
+        [ -z "$TEST_NETPLAN_FAIL" ] || exit 1
+        for file in "$3"/etc/netplan/*.yaml; do
+            name=$(basename "$file" .yaml)
+            if grep -q 'renderer: NetworkManager' "$file"; then
+                mkdir -p "$3/run/NetworkManager/system-connections"
+                printf '[match]\ninterface-name=%s\n' "${TEST_NM_MATCH:-e*}" > "$3/run/NetworkManager/system-connections/netplan-$name.nmconnection"
+            else
+                mkdir -p "$3/run/systemd/network"
+                printf '[Match]\nName=e*\n' > "$3/run/systemd/network/10-netplan-$name.network"
+            fi
+        done ;;
     *) exit 99 ;;
 esac
 `
-			for _, command := range []string{"sudo", "findmnt", "lsblk", "df", "systemctl", "ssh-keygen", "sshd"} {
+			for _, command := range []string{"sudo", "findmnt", "lsblk", "df", "systemctl", "ssh-keygen", "sshd", "netplan"} {
 				writeQemuTestFile(t, dir, "bin/"+command, shim, 0o700)
 			}
 			env := map[string]string{
@@ -1716,6 +1880,7 @@ esac
 				"TEST_NM_STATE":          "enabled",
 				"TEST_NETWORKD_STATE":    "disabled",
 				"TEST_WAIT_ONLINE_STATE": "disabled",
+				"TEST_NETPLAN_LOG":       filepath.Join(dir, "netplan.log"),
 			}
 			if tc.desktop {
 				env["SW_UBUNTU_TYPE"] = "desktop"
@@ -1733,7 +1898,12 @@ esac
 			}
 			format := regexp.MustCompile(`^SW_BENCH_CHECK ([a-z0-9_]+) (pass|fail) (.+)$`)
 			var got, failed []string
+			diagnostics := 0
 			for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+				if strings.HasPrefix(line, "SW_NETWORK_DIAG ") {
+					diagnostics++
+					continue
+				}
 				match := format.FindStringSubmatch(line)
 				if match == nil {
 					t.Errorf("unexpected validity check output %q", line)
@@ -1743,6 +1913,23 @@ esac
 				if match[2] == "fail" {
 					failed = append(failed, match[1])
 				}
+			}
+			// A failed desktop network check dumps the network state, bounded.
+			networkFailed := slices.ContainsFunc(tc.failed, func(check string) bool {
+				return slices.Contains([]string{"network_manager", "nm_connection", "networkd_disabled"}, check)
+			})
+			if (diagnostics > 0) != networkFailed || diagnostics > 80 {
+				t.Errorf("%d network diagnostic lines with failed checks %v\n%s", diagnostics, tc.failed, output)
+			}
+			// Validation renders netplan offline only, never into the live /run.
+			if calls, err := os.ReadFile(filepath.Join(dir, "netplan.log")); err == nil {
+				for _, call := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+					if !strings.HasPrefix(call, "netplan generate --root-dir ") {
+						t.Errorf("validate.sh ran %q", call)
+					}
+				}
+			} else if tc.desktop {
+				t.Errorf("desktop validation did not render netplan: %v", err)
 			}
 			want := []string{"cloud_init", "cloud_init_disabled", "rootfs", "ssh_host_key_unit", "ssh_host_keys", "ssh_password_auth"}
 			if tc.desktop {
