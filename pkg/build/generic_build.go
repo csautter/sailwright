@@ -481,6 +481,13 @@ func checkIfBuildArtifactsExistWithEnv(config VirtualMachineConfig, lookupEnv fu
 	// A Linux QEMU cloud image build also reuses an artifact only if it was built
 	// with the requested upgrade mode. Other same-source changes need --no-cache.
 	if requested, tracked := requestedCloudimgUpgrade(config, lookupEnv); tracked {
+		switch requested {
+		case defaultCloudimgUpgrade, "unattended", "off":
+		default:
+			// Let Packer validate the request even if a cached artifact matches.
+			log.Printf("Invalid cloud image upgrade mode %q; running the build to validate it.", requested)
+			return false, nil
+		}
 		if artifact, recorded, mismatch := cloudimgUpgradeMismatch(artifacts, requested); mismatch {
 			if recorded == "" {
 				log.Printf("Build artifact %s has no recorded cloud image upgrade mode, but %s is requested; rebuilding.", artifact, requested)

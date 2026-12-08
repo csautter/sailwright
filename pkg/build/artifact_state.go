@@ -246,7 +246,7 @@ func installSourceMismatch(artifacts []string, config VirtualMachineConfig) (art
 func cloudimgUpgradeMismatch(artifacts []string, requested string) (artifact, recorded string, mismatch bool) {
 	for _, artifact := range artifacts {
 		marker, err := readArtifactCompletionMarker(artifact)
-		if err != nil || marker.CloudimgUpgrade != requested {
+		if err != nil || marker.CloudimgUpgrade == "" || marker.CloudimgUpgrade != requested {
 			return artifact, marker.CloudimgUpgrade, true
 		}
 	}

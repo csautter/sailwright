@@ -76,6 +76,10 @@ func TestBuildReusesCloudImageOnlyWithRequestedUpgradeMode(t *testing.T) {
 			logLine: "was built with cloud image upgrade mode batch, but unattended is requested; rebuilding."},
 		{name: "unknown mode rebuilt", recorded: "",
 			logLine: "has no recorded cloud image upgrade mode, but batch is requested; rebuilding."},
+		{name: "empty override with a mode-less marker", recorded: "", requested: map[string]string{cloudimgUpgradeEnvVar: ""},
+			logLine: `Invalid cloud image upgrade mode ""; running the build to validate it.`},
+		{name: "invalid override with a matching marker", recorded: "invalid", requested: map[string]string{cloudimgUpgradeEnvVar: "invalid"},
+			logLine: `Invalid cloud image upgrade mode "invalid"; running the build to validate it.`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config, artifact := cloudimgReuseConfig(t, HostOsLinux, InstallSourceCloudImage)
@@ -92,7 +96,7 @@ func TestBuildReusesCloudImageOnlyWithRequestedUpgradeMode(t *testing.T) {
 			if reuse != tc.reuse {
 				t.Errorf("build reuses the artifact = %v, want %v", reuse, tc.reuse)
 			}
-			if tc.logLine != "" && !strings.Contains(output, artifact+" "+tc.logLine) {
+			if tc.logLine != "" && !strings.Contains(output, tc.logLine) {
 				t.Errorf("log lacks %q:\n%s", tc.logLine, output)
 			}
 		})
