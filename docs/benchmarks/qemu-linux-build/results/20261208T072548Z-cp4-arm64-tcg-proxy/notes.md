@@ -21,7 +21,10 @@ of the same variant right before.
 [Summary](summary.md)
 
 Before every build, including the warm-up build, the host passed the same
-preflight, free-disk, no-other-VM and free-port checks as on amd64. The cloud
+preflight, free-disk and no-other-VM checks as on amd64. Port 3142 had to be
+free before the benchmark started its own proxy. During the proxy builds,
+including the warm-up build, the only listener on that port had to be the
+benchmark-owned proxy. The cloud
 image was cached and checksum-verified before the session, so no timed run
 downloaded it.
 
@@ -52,12 +55,18 @@ the difference is in `apt_base` (2292 vs. 2405 s). This is consistent with
 the removed Hyper-V wait, but it is a single TCG run and not significant on
 its own: single runs have differed by a few hundred seconds before.
 
-The warm proxy saved only 13 s (0.5%), no measurable effect. Under TCG the
-build is CPU-bound in unpacking and configuring packages, so downloads are a
-negligible share of the time. The measured build pulled 4.5 KB from upstream.
+With the warm proxy, the build took 13 s (0.5%) less (2596 s → 2583 s).
+This comes from one run per variant and is too small to separate from
+single-run noise, which was several hundred seconds between earlier TCG
+runs. One hypothesis is that the build is CPU-bound in unpacking and
+configuring packages under TCG: `apt_base` dominates the total and the
+measured build pulled only 4.5 KB from upstream, but CPU use was not
+measured.
 
-The artifact size did not change: `c1-a2-batch-apt` allocated 2.743 GiB, the
-same as at checkpoint 3, and the proxy variant 2.747 GiB.
+`c1-a2-batch-apt` allocated 2.743 GiB, the same as at checkpoint 3. The
+proxy variant allocated 4263936 B (4.1 MiB, +0.14%) more and its apparent
+size was 40.5 MiB (+1.34%) larger. These are observations from one build per
+variant and do not establish a size effect of the proxy.
 
 ## Noise and limits
 

@@ -22,7 +22,10 @@ pins `perf_cloudimg_upgrade=batch`.
   before the measured build.
 
 Before every build, including the warm-up builds, the host passed the KVM
-preflight, free-disk, no-other-VM and free-port checks. The cloud image and
+preflight, free-disk and no-other-VM checks. Port 3142 had to be free before
+the benchmark started its own proxy. During each proxy build, including the
+warm-up builds, the only listener on that port had to be the benchmark-owned
+proxy. The cloud image and
 the ISO were cached and checksum-verified before the session, so no timed run
 downloaded them. The new guest check confirmed in every run that the Hyper-V
 guest tools were absent.
@@ -60,29 +63,39 @@ proxy cache (about 216 MiB), which lives in the run directory.
 
 **Hyper-V guest tools removed.** The installer baseline dropped from 585 s to
 500 s (-85 s, -14.5%) and `c1-a-batch-apt` from 238 s to 146 s (-92 s,
--38.7%). Both drops are in `apt_base`: 123 to 31 s for the baseline and 194
-to 99 s for `c1-a-batch-apt`. They match the roughly 90 s that the hv-*
-daemons of the Hyper-V guest tools used to wait before failing under KVM in
-every earlier build. The artifact size did not change: `c1-a-batch-apt`
+-38.7%). Most of the reduction is in `apt_base`, the largest phase change:
+its median fell by 92 s (123 to 31 s) for the baseline and by 95 s (194 to
+99 s) for `c1-a-batch-apt`, while the total medians fell by 85 s and 92 s.
+This matches the roughly 90 s that the hv-* daemons of the Hyper-V guest
+tools used to wait before failing under KVM in every earlier build. The artifact size did not change: `c1-a-batch-apt`
 allocated 2576 MiB, against 2579 MiB at checkpoint 3 (-0.1%). The baseline
 allocated 4660 MiB, against 4578 MiB at checkpoint 3 (+1.8%), within the
 spread of its three runs.
 
-**Cold proxy.** With an empty cache, the build took 157 s, 11 s (7.5%)
-longer than without the proxy; `apt_base` took 13 s longer. The proxy
-fetched about 224 MB from upstream and served the same amount to the guest.
-Downloads are not the bottleneck on this host, so the extra hop costs time.
+**Cold proxy.** With an empty cache, the median build took 157 s, 11 s
+(7.5%) longer than without the proxy (146 s); `apt_base` took 13 s longer.
+The proxy fetched about 224 MB from upstream and served the same amount to
+the guest. A likely explanation is the extra proxy hop, since downloads from
+the mirror were fast on this host, but these runs do not isolate it as the
+cause.
 
-**Warm proxy.** With a filled cache, the build took 124 s, 22 s (15.1%)
-faster than without the proxy and 33 s (21.0%) faster than cold; `apt_base`
-took 20 s less than without the proxy. The measured build pulled only 6–16 KB
+**Warm proxy.** With a filled cache, the median build took 124 s. Measured
+build time was 22 s (15.1%) lower than without the proxy (146 s → 124 s) and
+33 s (21.0%) lower than cold (157 s → 124 s); `apt_base` took 20 s less than
+without the proxy. The measured build pulled only 6–16 KB
 from upstream, for index revalidation.
 
-**Artifact size.** The proxy had no effect: the three cloud variants
-allocated 2563–2576 MiB, within 0.5% of each other.
+**Artifact size.** Against `c1-a-batch-apt` without the proxy (allocated
+median 2701647872 B), the cold proxy median was 2687475712 B (-13.5 MiB,
+-0.52%) and the warm proxy median 2695938048 B (-5.4 MiB, -0.21%). The warm
+difference is smaller than the run-to-run spread of the variant without the
+proxy (2692399104–2702307328 B, 9.4 MiB). The cold difference is slightly
+larger than that spread, but the cold runs overlap its range. With three
+runs per variant, this does not show a size effect of the proxy.
 
 **Recommendation.** The warm proxy variant was the fastest amd64 build at
-124 s, 75.2% faster than the baseline. The gain needs a cache that is already
+124 s; its measured build time was 75.2% lower than the baseline
+(500 s → 124 s). The gain needs a cache that is already
 filled, so it pays off only for repeated builds. Without a warm cache,
 `c1-a-batch-apt` at 146 s remains the default recommendation.
 
