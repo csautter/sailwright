@@ -51,7 +51,7 @@ cache, background load) does not line up with one variant.
 |---------------|-----------|
 | `arch` (`amd64`, `arm64`; required) | `--arch` |
 | `ubuntu_type` (`server`, `desktop`; default `server`) | `--ubuntu-type` |
-| `install_source` (`installer`, `cloudimg`; default `installer`) | `--install-source cloudimg` for `cloudimg`, nothing otherwise. `cloudimg` supports only servers and rejects the installer-only switches `perf_amd64_disk_interface`, `perf_export_method`, `perf_minimal_source`, `perf_autoinstall_virtual_kernel`, `perf_keep_installer_kernel` and `perf_skip_optional_software`. Every result row records the source |
+| `install_source` (`installer`, `cloudimg`; default `installer`) | `--install-source installer` or `--install-source cloudimg`, passed explicitly for every run. `cloudimg` supports server and desktop and rejects the installer-only switches `perf_amd64_disk_interface`, `perf_export_method`, `perf_minimal_source`, `perf_autoinstall_virtual_kernel`, `perf_keep_installer_kernel` and `perf_skip_optional_software`. Every result row records the source |
 | `accelerator` (`kvm`, `tcg`, `auto`; default `auto`) | `tcg`: `DEV_ALCHEMY_QEMU_FORCE_SOFTWARE_EMULATION=1`. `kvm` and `tcg` are also the expected accelerator: a run on another one is invalid |
 | `cpus`, `memory` (whole numbers) | `--cpus`, `--memory` |
 | `apt_proxy` (`off`, `cold`, `warm`; default `off`) | Starts a benchmark-owned apt-cacher-ng for `cold` and `warm` and sets `PKR_VAR_perf_apt_proxy=http://10.0.2.2:3142` |
