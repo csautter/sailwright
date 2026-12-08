@@ -994,7 +994,12 @@ def _reparse_line(line, lineno, session_dir, adapter_override, adapters, sanitiz
 def load_results(path: Path) -> list[dict[str, Any]]:
     """Read and validate ``results.jsonl``. The extension point for plotting and reports."""
     records = []
-    for lineno, line in enumerate(_read_log(path).splitlines(), start=1):
+    # JSON Lines records end at LF (CRLF accepted). splitlines() would also break at U+2028, vertical tab
+    # and other characters that may sit inside a JSON string, and so misreport the file's line numbers.
+    with path.open(encoding="utf-8", errors="replace", newline="") as fh:
+        text = fh.read()
+    for lineno, line in enumerate(text.split("\n"), start=1):
+        line = line.removesuffix("\r")
         if not line.strip():
             continue
         try:

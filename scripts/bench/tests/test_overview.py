@@ -475,11 +475,17 @@ class MarkdownTest(unittest.TestCase):
         login = "".join(("bench", "user", "x"))
         with Fixture() as f:
             session = sorted(f.results.iterdir())[0]
-            lines = (session / "results.jsonl").read_text(encoding="utf-8").splitlines()
+            lines = (session / "results.jsonl").read_text(encoding="utf-8").split("\n")
+            # A valid first record may hold a literal line separator inside a JSON string. Records end at LF
+            # only, so neither it nor a vertical tab may shift the reported line.
+            first = json.loads(lines[0])
+            first["subject"]["os_version"] = "1.0\u2028\u2029\x85 build"
+            lines[0] = json.dumps(first, ensure_ascii=False)
             # A record per line: break line 3 and leave a value after the break that must not be echoed.
-            (session / "results.jsonl").write_text(
-                "\n".join([*lines[:2], '{"raw_log": "/home/' + login + '/x.log", broken', *lines[3:]]) + "\n",
-                encoding="utf-8",
+            (session / "results.jsonl").write_bytes(
+                "\n".join(
+                    [lines[0], lines[1] + "\r", '\x0b{"raw_log": "/home/' + login + '/x.log", broken', *lines[3:]]
+                ).encode("utf-8")
             )
             with self.assertRaises(BenchError) as raised:
                 overview.discover_sessions(f.results)
