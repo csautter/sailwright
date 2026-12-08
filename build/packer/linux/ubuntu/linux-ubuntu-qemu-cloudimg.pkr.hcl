@@ -556,8 +556,10 @@ locals {
     "cloud_init_rc=0; sudo -A cloud-init status --wait >/dev/null || cloud_init_rc=$?; echo \"$cloud_init_rc\" > /tmp/sailwright-cloud-init-status",
     "if [ \"$cloud_init_rc\" -ne 0 ]; then echo \"cloud-init finished with exit code $cloud_init_rc\" >&2; sudo -A cloud-init status --long || true; sudo -A tail -n 60 /var/log/cloud-init.log /var/log/cloud-init-output.log || true; exit 1; fi",
     ], var.perf_mask_apt_timers ? [
-    "sudo -A systemctl mask --runtime ${local.apt_units}",
+    # Stop the timers before masking: the mask reloads systemd, and a running
+    # timer whose service is now masked fails ("Unit to trigger vanished").
     "sudo -A systemctl stop apt-daily.timer apt-daily-upgrade.timer",
+    "sudo -A systemctl mask --runtime ${local.apt_units}",
     "while systemctl is-active --quiet apt-daily.service apt-daily-upgrade.service; do sleep 2; done",
     ] : [], var.perf_unsafe_dpkg_io ? [
     "printf '%s\n' 'force-unsafe-io' | sudo -A tee ${local.dpkg_io_config} >/dev/null",

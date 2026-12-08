@@ -255,7 +255,7 @@ Both image variants use the Ubuntu Server installer.
 | B2b | `perf_keep_installer_kernel` | Omits `linux-virtual` and `linux-tools-virtual` from the provisioner's package list. This can be combined with B2a. |
 | B3 | `perf_skip_optional_software` | Disables installer drivers, codecs and OEM package installation. |
 | B4 | `perf_disable_dhcp6` | Sets `dhcp6: false` in the seed's netplan configuration. |
-| B5 | `perf_mask_apt_timers` | Applies runtime masks to both apt-daily timers and their services, and to `unattended-upgrades.service`. Lets any apt-daily process already running finish. Before sealing, a cloud image build unmasks the units, logs the state of each failed unit as `SW_APT_UNIT_FAILED` with its recent journal lines, clears that failed state, and fails the build if an apt timer is not enabled. |
+| B5 | `perf_mask_apt_timers` | Stops both apt-daily timers, then applies runtime masks to them, their services and `unattended-upgrades.service`. Lets any apt-daily process already running finish. Before sealing, a cloud image build unmasks the units, logs the state of each failed unit as `SW_APT_UNIT_FAILED` with its recent journal lines, clears that failed state, and fails the build if an apt timer is not enabled. |
 | B6 | `perf_unsafe_dpkg_io` | Sets dpkg's `force-unsafe-io` and disables `man-db/auto-update` and its trigger marker. |
 | B7 | `perf_batch_apt` | Uses a single `apt-get install` for base and any desktop packages, with `--no-install-recommends`. Both update and install use `Acquire::Languages=none`. A combined desktop install runs in the desktop phase. |
 | B8 | `perf_initramfs_lz4` | Sets `COMPRESS=lz4` while provisioning and includes the `lz4` compressor in the package install. |
@@ -267,10 +267,11 @@ and configuration overrides used by the build, restores the Ubuntu default
 `fstrim -av`. With `perf_fstrim=true`, the final provisioner runs that trim
 after any guest validation. If it exceeds 10 minutes, Packer logs
 `Cancelling provisioner after a timeout...` and fails the build.
-Apt timers resume on the next boot. If a cloud image upgrade updates the
-`apt` package while B5 is enabled, its attempt to restart the masked timers
-leaves them failed; the cloud image finalization clears the failed state of
-the masked apt units only, so other failed units still fail guest validation.
+Apt timers resume on the next boot. Masking a running timer reloads systemd
+and fails the timer because its service vanished, so the cloud image build
+stops the timers before masking them. Its finalization still clears any
+failed state of the masked apt units only, so other failed units still fail
+guest validation.
 Initramfs
 archives generated during provisioning keep their compression, and future
 updates use the guest's usual compression configuration.

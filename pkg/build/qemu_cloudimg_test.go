@@ -381,9 +381,10 @@ func TestUbuntuCloudImageUpgradeModes(t *testing.T) {
 	}
 }
 
-// With masked apt timers, an apt upgrade leaves the timers failed. The default
-// batch mode upgrades apt, so finalization must log the failed state, clear it
-// and refuse to seal timers that are not enabled.
+// Masking running apt timers makes them fail, so the cloud-init phase must stop
+// them before masking and wait for running apt-daily jobs afterwards. Any timer
+// still failed is logged and cleared by finalization, which also refuses to
+// seal timers that are not enabled.
 func TestUbuntuCloudImageMaskedAptTimersRecoverAfterDefaultUpgrade(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
@@ -394,7 +395,13 @@ func TestUbuntuCloudImageMaskedAptTimersRecoverAfterDefaultUpgrade(t *testing.T)
 		"perf_mask_apt_timers": "true",
 	}))
 	const units = "apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service"
-	assertContainsAll(t, "cloudinit", strings.Join(r.Cloudinit, "\n"), "sudo -A systemctl mask --runtime "+units)
+	stopIndex := slices.Index(r.Cloudinit, "sudo -A systemctl stop apt-daily.timer apt-daily-upgrade.timer")
+	maskIndex := slices.Index(r.Cloudinit, "sudo -A systemctl mask --runtime "+units)
+	waitIndex := slices.Index(r.Cloudinit, "while systemctl is-active --quiet apt-daily.service apt-daily-upgrade.service; do sleep 2; done")
+	if stopIndex < 0 || maskIndex != stopIndex+1 || waitIndex != maskIndex+1 {
+		t.Fatalf("cloudinit must stop the apt timers, then mask the apt units, then wait (stop %d, mask %d, wait %d): %q",
+			stopIndex, maskIndex, waitIndex, r.Cloudinit)
+	}
 	assertContainsAll(t, "apt_base", strings.Join(r.AptBase, "\n"), "echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'", " full-upgrade -y ", " autoremove --purge -y ")
 	for _, want := range []string{"SW_MASK_APT_TIMERS=true", "SW_APT_UNITS=" + units} {
 		if !slices.Contains(r.Environment, want) {

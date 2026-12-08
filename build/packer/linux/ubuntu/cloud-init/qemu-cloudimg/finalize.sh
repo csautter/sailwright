@@ -18,10 +18,11 @@ if [ "${SW_MASK_APT_TIMERS:-}" = true ]; then
 	# SW_APT_UNITS is a space-separated unit list.
 	# shellcheck disable=SC2086
 	sudo -A systemctl unmask --runtime $SW_APT_UNITS
-	# An apt package upgrade (batch or unattended mode) has left these timers
-	# in the failed state in earlier builds, and guest validation then sees a
-	# degraded system. Log the state of each failed unit so the build log shows
-	# the cause, then clear the failed state of only these units. Leave the
+	# Masking still-running timers made them fail ("Unit to trigger vanished")
+	# in earlier builds, and guest validation then saw a degraded system. The
+	# mask step now stops the timers first, so this is only a safeguard: log
+	# the state of any failed unit so the build log shows the cause, then
+	# clear the failed state of only these units. Leave the
 	# timers stopped, as in a build without an apt upgrade: starting a
 	# persistent timer now could run apt-daily before sealing. They start again
 	# on the next boot, so they must be enabled in the sealed image.
