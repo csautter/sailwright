@@ -176,12 +176,13 @@ Ubuntu with QEMU; see
 
 | Build | Install source | `PKR_VAR_perf_*` set by sailwright |
 |-------|----------------|------------------------------------|
-| Server or desktop | `cloudimg` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_cloudimg_upgrade=batch`, `perf_unsafe_dpkg_io=true`, `perf_batch_apt=true`, `perf_mask_apt_timers=true` |
-| Server or desktop with `--install-source installer` | `installer` | `perf_amd64_disk_interface=virtio-scsi` (amd64 only), `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_fstrim=true` |
+| Server, arm64 desktop, or amd64 desktop with `--install-source cloudimg` | `cloudimg` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_cloudimg_upgrade=batch`, `perf_unsafe_dpkg_io=true`, `perf_batch_apt=true`, `perf_mask_apt_timers=true` |
+| amd64 desktop, or any Ubuntu build with `--install-source installer` | `installer` | `perf_amd64_disk_interface=virtio-scsi` (amd64 only), `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_fstrim=true` |
 
 - `--install-source installer` or `--install-source cloudimg` always wins
-  over the default source. `build all` builds the Ubuntu server and desktop
-  targets from the cloud image; `--install-source cloudimg` still needs a single target.
+  over the default source. With `build all`, Ubuntu server and arm64 desktop
+  targets use the cloud image, and amd64 desktop uses the installer. An
+  explicit `--install-source cloudimg` still needs a single target.
 - Each exported `PKR_VAR_perf_*` variable overrides its default. With an
   exported discard mode other than `unmap`, sailwright also leaves
   `perf_disk_detect_zeroes` and `perf_fstrim` to the template.
@@ -394,9 +395,10 @@ QEMU Ubuntu Server builds on amd64 and arm64 can start from Canonical's
 pinned Noble cloud image instead of the live-server installer. The installer
 template, seed and QEMU arguments are unchanged; see
 [ADR 0010](../../../../docs/adr/0010-ubuntu-cloud-image-install-source.md).
-`sailwright build` uses the cloud image by default for the server and
-desktop types on Linux hosts (see [Linux build defaults](#linux-build-defaults));
-on macOS hosts and in the wrapper scripts the installer stays the default.
+`sailwright build` uses the cloud image by default for server and arm64
+desktop builds with QEMU on Linux hosts. The installer remains the default
+for amd64 desktop, on macOS hosts, and in the wrapper scripts.
+See [Linux build defaults](#linux-build-defaults).
 See [Ubuntu Desktop from the cloud image](#ubuntu-desktop-from-the-cloud-image).
 
 ```bash
@@ -418,7 +420,7 @@ with its source recorded.
   It builds `--type server` and, on Linux hosts, `--type desktop`, and never
   offers a prebuilt image. The macOS wrapper builds only the server type. An
   explicit `--install-source cloudimg` needs a single target (not `all`);
-  the Linux default applies to each Ubuntu target of `build all`.
+  `build all` selects the Linux default for each Ubuntu target.
 - The wrapper checks the download against the pinned SHA-256 before it opens
   it, converts it to a standalone qcow2 at the staged artifact path and grows
   it to `PKR_VAR_cloud_disk_size_gib` GiB (default `64`, at least the image
@@ -452,9 +454,10 @@ phase; there is no `boot`, `install` or `export` phase.
 
 #### Ubuntu Desktop from the cloud image
 
-On Linux hosts, `sailwright build` builds the desktop from the same cloud
-image by default; `--install-source installer` keeps the installer. The Linux
-wrapper builds it with `--install-source cloudimg --ubuntu-type desktop`. See
+On Linux hosts, `sailwright build` defaults to the cloud image for arm64
+desktop and to the installer for amd64 desktop. Either source can be selected
+explicitly. The Linux wrapper builds the cloud-image desktop with
+`--install-source cloudimg --ubuntu-type desktop`. See
 [ADR 0011](../../../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md#ubuntu-desktop-from-the-cloud-image).
 
 - After `apt_base`, the `apt_desktop` step installs the installer desktop's
@@ -491,8 +494,9 @@ wrapper builds it with `--install-source cloudimg --ubuntu-type desktop`. See
   `default_target`, `network_manager`, `nm_connection`, `networkd_disabled`
   and `cloud_init_netplan` to the desktop checks `gdm3` and `renderer`;
   `nm_connection` repeats the offline netplan rendering and requires the live
-  link on a NetworkManager `netplan-*` profile, a successful unmanaged status
-  from networkd and DNS servers in resolved for that link.
+  link on the NetworkManager `netplan-default` profile, a successful unmanaged
+  status from networkd, and valid IPv4 or IPv6 DNS server addresses in resolved
+  for that link.
   `networkd_disabled` also verifies
   that `network-online.target` depends on NetworkManager's wait-online unit.
   A failed network, DNS or desktop

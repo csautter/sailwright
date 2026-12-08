@@ -63,8 +63,8 @@ const (
 	// InstallSourceInstaller installs Ubuntu from the live-server ISO with autoinstall.
 	InstallSourceInstaller = "installer"
 	// InstallSourceCloudImage starts from the pinned Ubuntu cloud image: the default
-	// for Ubuntu server and desktop builds with QEMU on Linux hosts, opt-in for the
-	// server elsewhere.
+	// for Ubuntu server and arm64 desktop builds with QEMU on Linux hosts.
+	// Linux amd64 desktop and macOS server builds can select it explicitly.
 	InstallSourceCloudImage = "cloudimg"
 )
 

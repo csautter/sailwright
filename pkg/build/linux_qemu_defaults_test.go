@@ -88,8 +88,7 @@ func TestLinuxQemuUbuntuDefaultsPerArchAndType(t *testing.T) {
 		{"server amd64 explicit cloud image", "server", "amd64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuServerCloudImageAmd64Env},
 		{"server amd64 explicit installer", "server", "amd64", InstallSourceInstaller, true, InstallSourceInstaller, linuxQemuInstallerAmd64Env},
 		{"server arm64 explicit installer", "server", "arm64", InstallSourceInstaller, true, InstallSourceInstaller, linuxQemuInstallerArm64Env},
-		// The desktop defaults to the cloud image too, with the server's switches.
-		{"desktop amd64", "desktop", "amd64", "", false, InstallSourceCloudImage, linuxQemuServerCloudImageAmd64Env},
+		{"desktop amd64", "desktop", "amd64", "", false, "", linuxQemuInstallerAmd64Env},
 		{"desktop arm64", "desktop", "arm64", "", false, InstallSourceCloudImage, linuxQemuServerCloudImageArm64Env},
 		{"desktop amd64 explicit cloud image", "desktop", "amd64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuServerCloudImageAmd64Env},
 		{"desktop arm64 explicit cloud image", "desktop", "arm64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuServerCloudImageArm64Env},
@@ -362,9 +361,9 @@ func TestLinuxQemuUbuntuDefaultsMatchGolden(t *testing.T) {
 	for _, tc := range []struct{ name, ubuntuType, arch, source string }{
 		{"server-cloudimg-amd64", "server", "amd64", ""},
 		{"server-cloudimg-arm64", "server", "arm64", ""},
-		{"desktop-amd64", "desktop", "amd64", InstallSourceInstaller},
+		{"desktop-amd64", "desktop", "amd64", ""},
 		{"desktop-arm64", "desktop", "arm64", InstallSourceInstaller},
-		{"desktop-cloudimg-amd64", "desktop", "amd64", ""},
+		{"desktop-cloudimg-amd64", "desktop", "amd64", InstallSourceCloudImage},
 		{"desktop-cloudimg-arm64", "desktop", "arm64", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -448,8 +447,7 @@ func TestBuildDefaultsMatrixMatchesTheResolver(t *testing.T) {
 		t.Run(variant.Name, func(t *testing.T) {
 			config := defaultsTestConfig(variant.Switches["ubuntu_type"].(string), variant.Switches["arch"].(string))
 			config.LegacyBuildDefaults = legacy
-			// The matrix measured the installer desktop, the desktop default
-			// before the cloud image; it is now --install-source installer.
+			// The matrix measures the installer desktop explicitly.
 			if variant.Name == "defaults-desktop" {
 				config.InstallSource = InstallSourceInstaller
 			}
