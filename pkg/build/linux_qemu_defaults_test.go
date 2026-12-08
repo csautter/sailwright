@@ -1,0 +1,369 @@
+package build
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// noEnv is a lookupEnv with nothing exported.
+func noEnv(string) (string, bool) { return "", false }
+
+// envOf returns a lookupEnv that sees only values.
+func envOf(values map[string]string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		value, ok := values[name]
+		return value, ok
+	}
+}
+
+func defaultsTestConfig(ubuntuType, arch string) VirtualMachineConfig {
+	return VirtualMachineConfig{
+		OS: "ubuntu", UbuntuType: ubuntuType, Arch: arch,
+		HostOs: HostOsLinux, VirtualizationEngine: VirtualizationEngineQemu,
+		VncPort: 5901, Cpus: 2, MemoryMB: 2048,
+	}
+}
+
+// The default switches per arch and type. Keep this table in step with the
+// ADR (docs/adr/0011-linux-qemu-ubuntu-build-defaults.md) and the
+// defaults-* variants of docs/benchmarks/qemu-linux-build/matrix-cp4-defaults.json.
+var (
+	linuxQemuServerCloudImageAmd64Env = []string{
+		"PKR_VAR_perf_disk_cache=unsafe",
+		"PKR_VAR_perf_disk_discard=unmap",
+		"PKR_VAR_perf_disk_detect_zeroes=unmap",
+		"PKR_VAR_perf_amd64_net_device=virtio-net-pci",
+		"PKR_VAR_perf_cloudimg_upgrade=batch",
+		"PKR_VAR_perf_unsafe_dpkg_io=true",
+		"PKR_VAR_perf_batch_apt=true",
+		"PKR_VAR_perf_mask_apt_timers=true",
+	}
+	linuxQemuServerCloudImageArm64Env = []string{
+		"PKR_VAR_perf_disk_cache=unsafe",
+		"PKR_VAR_perf_disk_discard=unmap",
+		"PKR_VAR_perf_disk_detect_zeroes=unmap",
+		"PKR_VAR_perf_cloudimg_upgrade=batch",
+		"PKR_VAR_perf_unsafe_dpkg_io=true",
+		"PKR_VAR_perf_batch_apt=true",
+		"PKR_VAR_perf_mask_apt_timers=true",
+	}
+	linuxQemuInstallerAmd64Env = []string{
+		"PKR_VAR_perf_amd64_disk_interface=virtio-scsi",
+		"PKR_VAR_perf_disk_cache=unsafe",
+		"PKR_VAR_perf_disk_discard=unmap",
+		"PKR_VAR_perf_disk_detect_zeroes=unmap",
+		"PKR_VAR_perf_amd64_net_device=virtio-net-pci",
+		"PKR_VAR_perf_fstrim=true",
+	}
+	linuxQemuInstallerArm64Env = []string{
+		"PKR_VAR_perf_disk_cache=unsafe",
+		"PKR_VAR_perf_disk_discard=unmap",
+		"PKR_VAR_perf_disk_detect_zeroes=unmap",
+		"PKR_VAR_perf_fstrim=true",
+	}
+)
+
+func TestLinuxQemuUbuntuDefaultsPerArchAndType(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		ubuntuType string
+		arch       string
+		source     string
+		explicit   bool
+		wantSource string
+		wantEnv    []string
+	}{
+		{"server amd64", "server", "amd64", "", false, InstallSourceCloudImage, linuxQemuServerCloudImageAmd64Env},
+		{"server arm64", "server", "arm64", "", false, InstallSourceCloudImage, linuxQemuServerCloudImageArm64Env},
+		{"server amd64 explicit cloud image", "server", "amd64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuServerCloudImageAmd64Env},
+		{"server amd64 explicit installer", "server", "amd64", InstallSourceInstaller, true, InstallSourceInstaller, linuxQemuInstallerAmd64Env},
+		{"server arm64 explicit installer", "server", "arm64", InstallSourceInstaller, true, InstallSourceInstaller, linuxQemuInstallerArm64Env},
+		{"desktop amd64", "desktop", "amd64", "", false, "", linuxQemuInstallerAmd64Env},
+		{"desktop arm64", "desktop", "arm64", "", false, "", linuxQemuInstallerArm64Env},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			config := defaultsTestConfig(tc.ubuntuType, tc.arch)
+			config.InstallSource = tc.source
+			source, env := linuxQemuUbuntuDefaults(config, tc.explicit, noEnv)
+			if source != tc.wantSource {
+				t.Errorf("install source %q, want %q", source, tc.wantSource)
+			}
+			if !reflect.DeepEqual(env, tc.wantEnv) {
+				t.Errorf("env\n got %q\nwant %q", env, tc.wantEnv)
+			}
+			// The build resolves the source first, then asks for the env with it.
+			config.InstallSource = source
+			if _, again := linuxQemuUbuntuDefaults(config, true, noEnv); !reflect.DeepEqual(again, env) {
+				t.Errorf("env for the resolved source %q differs: %q", source, again)
+			}
+		})
+	}
+}
+
+// Cloud image builds never get an installer-only switch (cloud-image-build.sh
+// rejects them) and installer builds never get perf_cloudimg_upgrade
+// (linux-ubuntu-qemu.sh rejects it); installer builds get no apt accelerators.
+func TestLinuxQemuUbuntuDefaultsRespectTheWrapperRules(t *testing.T) {
+	t.Parallel()
+
+	installerOnly := []string{"perf_amd64_disk_interface", "perf_export_method", "perf_minimal_source",
+		"perf_autoinstall_virtual_kernel", "perf_keep_installer_kernel", "perf_skip_optional_software"}
+	cloudOnly := []string{"perf_cloudimg_upgrade"}
+	aptAccelerators := []string{"perf_unsafe_dpkg_io", "perf_batch_apt", "perf_mask_apt_timers", "perf_initramfs_lz4", "perf_apt_proxy"}
+	for _, arch := range []string{"amd64", "arm64"} {
+		for _, source := range []string{InstallSourceInstaller, InstallSourceCloudImage} {
+			for _, d := range linuxQemuUbuntuDefaultSwitches(arch, source, noEnv) {
+				if source == InstallSourceCloudImage && slices.Contains(installerOnly, d.name) {
+					t.Errorf("%s cloud image default sets the installer-only %s", arch, d.name)
+				}
+				if source == InstallSourceInstaller && (slices.Contains(cloudOnly, d.name) || slices.Contains(aptAccelerators, d.name)) {
+					t.Errorf("%s installer default sets %s", arch, d.name)
+				}
+			}
+		}
+	}
+}
+
+func TestLinuxQemuUbuntuDefaultsKeepExportedSwitches(t *testing.T) {
+	t.Parallel()
+
+	without := func(env []string, names ...string) []string {
+		return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+			for _, name := range names {
+				if strings.HasPrefix(entry, "PKR_VAR_"+name+"=") {
+					return true
+				}
+			}
+			return false
+		})
+	}
+	for _, tc := range []struct {
+		name       string
+		ubuntuType string
+		arch       string
+		exported   map[string]string
+		want       []string
+	}{
+		{"exported cache", "server", "amd64", map[string]string{"PKR_VAR_perf_disk_cache": "none"},
+			without(linuxQemuServerCloudImageAmd64Env, "perf_disk_cache")},
+		{"exported template default", "server", "arm64", map[string]string{"PKR_VAR_perf_batch_apt": "false"},
+			without(linuxQemuServerCloudImageArm64Env, "perf_batch_apt")},
+		{"exported upgrade mode", "server", "amd64", map[string]string{"PKR_VAR_perf_cloudimg_upgrade": "unattended"},
+			without(linuxQemuServerCloudImageAmd64Env, "perf_cloudimg_upgrade")},
+		{"exported discard unmap", "desktop", "amd64", map[string]string{"PKR_VAR_perf_disk_discard": "unmap"},
+			without(linuxQemuInstallerAmd64Env, "perf_disk_discard")},
+		// detect-zeroes=unmap and fstrim need discard=unmap: another exported
+		// discard mode drops both instead of failing the template.
+		{"exported discard ignore", "desktop", "amd64", map[string]string{"PKR_VAR_perf_disk_discard": "ignore"},
+			without(linuxQemuInstallerAmd64Env, "perf_disk_discard", "perf_disk_detect_zeroes", "perf_fstrim")},
+		{"exported empty discard on amd64", "desktop", "amd64", map[string]string{"PKR_VAR_perf_disk_discard": ""},
+			without(linuxQemuInstallerAmd64Env, "perf_disk_discard", "perf_disk_detect_zeroes", "perf_fstrim")},
+		{"exported empty discard on arm64", "desktop", "arm64", map[string]string{"PKR_VAR_perf_disk_discard": ""},
+			without(linuxQemuInstallerArm64Env, "perf_disk_discard")},
+		{"exported discard ignore on the cloud image", "server", "arm64", map[string]string{"PKR_VAR_perf_disk_discard": "ignore"},
+			without(linuxQemuServerCloudImageArm64Env, "perf_disk_discard", "perf_disk_detect_zeroes")},
+		{"exported fstrim off", "desktop", "arm64", map[string]string{"PKR_VAR_perf_fstrim": "false"},
+			without(linuxQemuInstallerArm64Env, "perf_fstrim")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, env := linuxQemuUbuntuDefaults(defaultsTestConfig(tc.ubuntuType, tc.arch), false, envOf(tc.exported))
+			if !reflect.DeepEqual(env, tc.want) {
+				t.Errorf("env\n got %q\nwant %q", env, tc.want)
+			}
+		})
+	}
+}
+
+// The opt-out and every other host or engine get the install source they asked
+// for and no environment, so the wrapper sees exactly what it saw before.
+func TestLinuxQemuUbuntuDefaultsLeaveOtherBuildsUnchanged(t *testing.T) {
+	t.Parallel()
+
+	legacyFlag := func(c *VirtualMachineConfig) { c.LegacyBuildDefaults = true }
+	for _, tc := range []struct {
+		name   string
+		modify func(*VirtualMachineConfig)
+		env    map[string]string
+	}{
+		{"legacy defaults flag", legacyFlag, nil},
+		{"legacy defaults environment", nil, map[string]string{LegacyBuildDefaultsEnvVar: "1"}},
+		{"legacy defaults environment true", nil, map[string]string{LegacyBuildDefaultsEnvVar: "TRUE"}},
+		{"macOS with UTM", func(c *VirtualMachineConfig) {
+			c.HostOs, c.VirtualizationEngine = HostOsDarwin, VirtualizationEngineUtm
+		}, nil},
+		{"macOS with QEMU", func(c *VirtualMachineConfig) { c.HostOs = HostOsDarwin }, nil},
+		{"Windows with Hyper-V", func(c *VirtualMachineConfig) {
+			c.HostOs, c.VirtualizationEngine = HostOsWindows, VirtualizationEngineHyperv
+		}, nil},
+		{"Windows with QEMU", func(c *VirtualMachineConfig) { c.HostOs = HostOsWindows }, nil},
+		{"Linux with VirtualBox", func(c *VirtualMachineConfig) { c.VirtualizationEngine = VirtualizationEngineVirtualBox }, nil},
+		{"Windows 11 guest", func(c *VirtualMachineConfig) { c.OS, c.UbuntuType = "windows11", "" }, nil},
+	} {
+		for _, ubuntuType := range []string{"server", "desktop"} {
+			for _, arch := range []string{"amd64", "arm64"} {
+				t.Run(tc.name+"/"+ubuntuType+"/"+arch, func(t *testing.T) {
+					t.Parallel()
+
+					config := defaultsTestConfig(ubuntuType, arch)
+					if tc.modify != nil {
+						tc.modify(&config)
+					}
+					legacyArgs := qemuUbuntuBuildArgs(config, "/wrapper.sh")
+					source, env := linuxQemuUbuntuDefaults(config, false, envOf(tc.env))
+					if source != "" || env != nil {
+						t.Fatalf("got source %q and env %q, want the installer and no env", source, env)
+					}
+					config.InstallSource = source
+					if args := qemuUbuntuBuildArgs(config, "/wrapper.sh"); !reflect.DeepEqual(args, legacyArgs) || slices.Contains(args, "--install-source") {
+						t.Errorf("wrapper argv changed: %v, want %v", args, legacyArgs)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestLegacyBuildDefaultsRequested(t *testing.T) {
+	t.Parallel()
+
+	for value, want := range map[string]bool{"1": true, "true": true, "Yes": true, " on ": true, "": false, "0": false, "false": false, "no": false} {
+		if got := LegacyBuildDefaultsRequested(envOf(map[string]string{LegacyBuildDefaultsEnvVar: value})); got != want {
+			t.Errorf("%s=%q: got %v, want %v", LegacyBuildDefaultsEnvVar, value, got, want)
+		}
+	}
+	if LegacyBuildDefaultsRequested(noEnv) {
+		t.Error("an unset variable requests the legacy defaults")
+	}
+}
+
+// The resolved source is the one the dependency downloads, the artifact reuse
+// check and the wrapper argv use.
+func TestResolvedInstallSourceDrivesDependenciesAndArtifacts(t *testing.T) {
+	t.Setenv(LegacyBuildDefaultsEnvVar, "")
+
+	config := defaultsTestConfig("server", "amd64")
+	config.InstallSource = ResolveInstallSource(config, false)
+	if config.InstallSource != InstallSourceCloudImage {
+		t.Fatalf("resolved %q, want %q", config.InstallSource, InstallSourceCloudImage)
+	}
+	if args := qemuUbuntuBuildArgs(config, "/wrapper.sh"); !slices.Contains(args, "--install-source") {
+		t.Errorf("the wrapper argv lacks the resolved cloud image source: %v", args)
+	}
+	serial, _, err := ubuntuCloudImagePin(config.Arch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloudImage := ubuntuCloudImageCacheName(config.Arch, serial)
+	found := false
+	for _, dep := range getWebFileDependencies() {
+		if webFileDependencyMatchesVMConfig(dep, config) && filepath.Base(dep.LocalPath) == cloudImage {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the default server build does not download the cloud image %s", cloudImage)
+	}
+
+	// An installer artifact from before the new default is rebuilt, not reused.
+	artifact := filepath.Join(t.TempDir(), "qemu-ubuntu-server-packer-amd64.qcow2")
+	config.ExpectedBuildArtifacts = []string{artifact}
+	writeTestFile(t, artifact, "image")
+	if err := markBuildArtifactsCompleteWithInstallSource([]string{artifact}, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if reuse, err := checkIfBuildArtifactsExist(config); err != nil || reuse {
+		t.Errorf("reuse of the installer artifact for the cloud image default = %v, %v; want false", reuse, err)
+	}
+
+	t.Setenv(LegacyBuildDefaultsEnvVar, "1")
+	if source := ResolveInstallSource(defaultsTestConfig("server", "amd64"), false); source != "" {
+		t.Errorf("with %s=1 resolved %q, want the installer", LegacyBuildDefaultsEnvVar, source)
+	}
+}
+
+// Golden renderings of the new defaults: the templates evaluated with the
+// environment the resolver gives the wrapper. Regenerate with
+// SAILWRIGHT_UPDATE_DEFAULTS_GOLDEN=1 after a deliberate change of the defaults
+// or of the templates; see testdata/qemu-argv/README.md.
+const (
+	linuxQemuDefaultsFixtureDir    = qemuArgvFixtureDir + "/linux-defaults"
+	linuxQemuDefaultsGoldenEnvVar  = "SAILWRIGHT_UPDATE_DEFAULTS_GOLDEN"
+	linuxQemuDefaultsInstallerExpr = "jsonencode({inputs = %s, cloudinit = local.cloudinit_commands, apt_base = local.apt_base_commands, finalize = local.finalize_commands, fstrim_provisioner = var.perf_fstrim})"
+	// meta_data is left out: its instance-id is new for every rendering.
+	linuxQemuDefaultsCloudImageExpr = "jsonencode({qemu_args = local.qemu_args[var.arch], source = local.qemu_source, user_data = local.user_data, network_config = local.network_config, cloudinit = local.cloudinit_commands, apt_base = local.apt_base_commands, apt_upgrade = local.apt_upgrade_commands, packages = local.base_packages, environment = local.finalize_environment, fstrim_provisioner = var.perf_fstrim})"
+)
+
+func envMap(env []string) map[string]string {
+	values := map[string]string{}
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		values[name] = value
+	}
+	return values
+}
+
+func TestLinuxQemuUbuntuDefaultsMatchGolden(t *testing.T) {
+	t.Parallel()
+	requirePacker(t)
+
+	cases := loadQemuArgvCases(t)
+	inputs := strings.TrimSuffix(strings.TrimPrefix(ubuntuQemuInputsExpression, "jsonencode("), ")")
+	for _, tc := range []struct{ name, ubuntuType, arch string }{
+		{"server-cloudimg-amd64", "server", "amd64"},
+		{"server-cloudimg-arm64", "server", "arm64"},
+		{"desktop-amd64", "desktop", "amd64"},
+		{"desktop-arm64", "desktop", "arm64"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			source, env := linuxQemuUbuntuDefaults(defaultsTestConfig(tc.ubuntuType, tc.arch), false, noEnv)
+			var raw string
+			var err error
+			if NormalizedInstallSource(source) == InstallSourceCloudImage {
+				raw, err = evalCloudImageTemplateWithEnv(t, cloudImageTemplateVars("linux", tc.arch, tc.arch, nil), envMap(env), linuxQemuDefaultsCloudImageExpr)
+			} else {
+				golden := cases.find(t, "linux-"+tc.arch+"-kvm-"+tc.ubuntuType)
+				raw, err = evalUbuntuQemuExpression(t, cases, golden, nil, envMap(env), strings.Replace(linuxQemuDefaultsInstallerExpr, "%s", inputs, 1))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rendering any
+			if err := json.Unmarshal([]byte(raw), &rendering); err != nil {
+				t.Fatalf("decode %q: %v", raw, err)
+			}
+			got, err := json.MarshalIndent(map[string]any{
+				"install_source": NormalizedInstallSource(source),
+				"env":            env,
+				"rendering":      rendering,
+			}, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, '\n')
+
+			path := linuxQemuDefaultsFixtureDir + "/" + tc.name + ".json"
+			if os.Getenv(linuxQemuDefaultsGoldenEnvVar) == "1" {
+				if err := os.WriteFile(repoPath(t, path), got, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if want := readRepoFile(t, path); string(got) != want {
+				t.Errorf("rendering with the Linux QEMU defaults differs from %s (regenerate with %s=1 after a deliberate change)\n got: %s", path, linuxQemuDefaultsGoldenEnvVar, got)
+			}
+		})
+	}
+}

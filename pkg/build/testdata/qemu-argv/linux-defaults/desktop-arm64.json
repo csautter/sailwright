@@ -1,0 +1,146 @@
+{
+  "env": [
+    "PKR_VAR_perf_disk_cache=unsafe",
+    "PKR_VAR_perf_disk_discard=unmap",
+    "PKR_VAR_perf_disk_detect_zeroes=unmap",
+    "PKR_VAR_perf_fstrim=true"
+  ],
+  "install_source": "installer",
+  "rendering": {
+    "apt_base": [
+      "echo 'SW_BENCH_PHASE apt_base start'",
+      "echo 'Updating package lists...'",
+      "sudo -A apt-get update -q",
+      "echo 'Installing base packages...'",
+      "sudo -A apt-get install -y openssh-server linux-virtual linux-tools-virtual net-tools qemu-guest-agent spice-vdagent",
+      "echo 'SW_BENCH_PHASE apt_base end'"
+    ],
+    "cloudinit": [
+      "echo 'SW_BENCH_PHASE cloudinit start'",
+      "printf '#!/bin/sh\necho '\"'\"'P@ssw0rd!'\"'\"'\n' \u003e /tmp/askpass.sh \u0026\u0026 chmod +x /tmp/askpass.sh",
+      "echo 'Waiting for cloud-init to finish...'",
+      "sudo -A cloud-init status --wait || true",
+      "echo 'SW_BENCH_PHASE cloudinit end'"
+    ],
+    "finalize": [
+      "echo 'SW_BENCH_PHASE finalize start'",
+      "echo 'Configuring desktop netplan to use NetworkManager on future boots...'",
+      "printf 'network:\\n  version: 2\\n  renderer: NetworkManager\\n' \u003e /tmp/90-dev-alchemy-networkmanager.yaml",
+      "sudo -A install -m 600 /tmp/90-dev-alchemy-networkmanager.yaml /etc/netplan/90-dev-alchemy-networkmanager.yaml",
+      "sudo -A systemctl enable NetworkManager.service",
+      "echo 'SW_BENCH_PHASE finalize end'"
+    ],
+    "fstrim_provisioner": true,
+    "inputs": {
+      "export_commands": [
+        "echo 'No export needed for arm64 architecture.'"
+      ],
+      "qemuargs": [
+        [
+          "-accel",
+          "kvm"
+        ],
+        [
+          "-netdev",
+          "user,id=user.0,hostfwd=tcp:127.0.0.1:{{ .SSHHostPort }}-:22"
+        ],
+        [
+          "-machine",
+          "virt,highmem=on"
+        ],
+        [
+          "-cpu",
+          "host"
+        ],
+        [
+          "-drive",
+          "file=/cache/qemu-uefi/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd,if=pflash,unit=0,format=raw,readonly=on"
+        ],
+        [
+          "-drive",
+          "file={{ .OutputDir }}/efivars.fd,if=pflash,unit=1,format=raw"
+        ],
+        [
+          "-device",
+          "ramfb"
+        ],
+        [
+          "-smp",
+          "cpus=4,cores=4,sockets=1,threads=1"
+        ],
+        [
+          "-device",
+          "qemu-xhci"
+        ],
+        [
+          "-device",
+          "usb-kbd"
+        ],
+        [
+          "-device",
+          "usb-tablet"
+        ],
+        [
+          "-device",
+          "usb-mouse"
+        ],
+        [
+          "-device",
+          "virtio-blk-pci,drive=cdrom,bootindex=1"
+        ],
+        [
+          "-drive",
+          "if=none,id=cdrom,media=cdrom,file=/iso/ubuntu.iso,readonly=true"
+        ],
+        [
+          "-device",
+          "virtio-blk-pci,drive=disk,serial=deadbeef,bootindex=0"
+        ],
+        [
+          "-drive",
+          "if=none,media=disk,id=disk,format=qcow2,file.filename=/cache/ubuntu/qemu-ubuntu-desktop-packer-arm64.qcow2,discard=unmap,detect-zeroes=unmap,cache=unsafe"
+        ],
+        [
+          "-drive",
+          "if=none,id=cidata,format=raw,file=build/packer/linux/ubuntu/cloud-init/qemu-desktop/cidata.iso,readonly=true"
+        ],
+        [
+          "-device",
+          "virtio-blk-pci,drive=cidata"
+        ]
+      ],
+      "source": {
+        "cd_files": [
+          "build/packer/linux/ubuntu/cloud-init/qemu-desktop/meta-data",
+          "build/packer/linux/ubuntu/cloud-init/qemu-desktop/user-data"
+        ],
+        "cd_label": "cidata",
+        "cpu_model": "host",
+        "disk_cache": "writeback",
+        "disk_detect_zeroes": "off",
+        "disk_discard": "ignore",
+        "disk_interface": "ide",
+        "disk_size": "64G",
+        "display": "none",
+        "efi_boot": true,
+        "efi_drop_efivars": true,
+        "efi_firmware_code": "/cache/qemu-uefi/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd",
+        "efi_firmware_vars": "/cache/qemu-uefi/usr/share/AAVMF/AAVMF_VARS.fd",
+        "format": "qcow2",
+        "headless": true,
+        "iso_checksum": "none",
+        "iso_url": "/iso/ubuntu.iso",
+        "memory": 4096,
+        "net_device": "virtio-net-pci",
+        "output_directory": "/out",
+        "qemu_binary": "qemu-system-aarch64",
+        "qmp_socket_path": "/qmp.sock",
+        "vm_name": "linux-ubuntu-desktop-packer-arm64",
+        "vnc_bind_address": "127.0.0.1",
+        "vnc_port_max": 5959,
+        "vnc_port_min": 5959,
+        "vnc_use_password": true
+      }
+    }
+  }
+}

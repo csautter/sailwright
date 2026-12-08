@@ -54,6 +54,14 @@ func cloudImageTemplateVars(hostOS, hostArch, arch string, extra map[string]stri
 func evalCloudImageTemplate(t *testing.T, vars map[string]string, expression string) (string, error) {
 	t.Helper()
 
+	return evalCloudImageTemplateWithEnv(t, vars, nil, expression)
+}
+
+// evalCloudImageTemplateWithEnv is evalCloudImageTemplate with extra environment,
+// such as the PKR_VAR_* defaults the build passes to the wrapper.
+func evalCloudImageTemplateWithEnv(t *testing.T, vars, env map[string]string, expression string) (string, error) {
+	t.Helper()
+
 	packer := requirePacker(t)
 	keys := make([]string, 0, len(vars))
 	for key := range vars {
@@ -69,7 +77,7 @@ func evalCloudImageTemplate(t *testing.T, vars map[string]string, expression str
 	// #nosec G204 -- fixed packer subcommand with test-controlled arguments.
 	cmd := exec.Command(packer, args...)
 	cmd.Dir = repoPath(t, ".")
-	cmd.Env = packerConsoleEnv(t, nil)
+	cmd.Env = packerConsoleEnv(t, env)
 	cmd.Stdin = strings.NewReader(expression + "\n")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

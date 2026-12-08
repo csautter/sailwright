@@ -16,7 +16,10 @@ func runQemuUbuntuBuild(ctx context.Context, config VirtualMachineConfig, relati
 	}
 
 	scriptPath := filepath.Join(GetDirectoriesInstance().GetDirectories().ProjectDir, relativeScriptPath)
-	return RunBuildScript(ctx, config, "bash", qemuUbuntuBuildArgs(config, scriptPath), arm64QemuMachineEnv(config)...)
+	// The Linux QEMU defaults go to the wrapper as environment, so the argv stays as
+	// before; other hosts get none (see linuxQemuUbuntuDefaults).
+	env := append(arm64QemuMachineEnv(config), linuxQemuUbuntuDefaultEnv(config)...)
+	return RunBuildScript(ctx, config, "bash", qemuUbuntuBuildArgs(config, scriptPath), env...)
 }
 
 // qemuUbuntuBuildArgs returns the wrapper arguments of a staged QEMU Ubuntu build.
