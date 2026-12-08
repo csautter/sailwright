@@ -81,7 +81,13 @@ switch, which the wrappers reject.
 
 `docs/benchmarks/qemu-linux-build/matrix-cp4-defaults.json` spells the
 defaults out for the benchmark adapter (`defaults-server`, `legacy-server`,
-`defaults-desktop`), and a Go test keeps it in step with the resolver.
+`defaults-desktop`), and a Go test keeps it in step with the resolver. The
+`legacy-server` baseline pins every perf switch that applies to an amd64/KVM
+installer build to its historical template default; tests keep the pins equal
+to the template defaults and the rendering equal to the historical installer
+configuration. The variants compare the install source and perf settings of
+the CLI at the harness's fixed VM size (the wrapper defaults of 4 CPUs and
+4096 MiB), not the 8192 MiB that `sailwright build` passes.
 
 ### Opt-out
 
@@ -94,24 +100,39 @@ exported `PKR_VAR_perf_*` variables still apply, as they always did.
 ## Consequences
 
 - **Disk cache `unsafe` applies only during the build.** QEMU ignores guest
-  flushes while Packer runs. A host crash or power loss during the build can
-  leave a broken build output, never a broken published image: the build
-  writes to a staged path, the guest shuts down cleanly and the image is
-  flushed and published only after Packer succeeds. Deployed VMs do not use
-  the build's QEMU arguments.
+  flushes while Packer runs. The build writes to a staged path that is
+  renamed to the final path only after Packer succeeds, so a failed,
+  interrupted or crashed build never replaces the cached image. sailwright
+  does not sync the image to disk before it publishes it: until the host has
+  written the image back, a host crash or power loss, including during or
+  shortly after the rename, can leave a damaged image at the final path, and
+  the size check of the completion marker does not detect every such damage.
+  Rebuild with `--no-cache` after such a failure. To avoid this window,
+  export `PKR_VAR_perf_disk_cache=writeback` (the former amd64 behaviour,
+  which keeps QEMU honouring guest flushes) or use `--legacy-defaults`.
+  Deployed VMs do not use the build's QEMU arguments.
 - **dpkg `force-unsafe-io` applies only during the build.** The build removes
   the dpkg drop-in and restores the `man-db` trigger before sealing the
   image, so the deployed system uses safe dpkg I/O.
 - **The `batch` upgrade applies all pending updates,** security and
-  non-security, including phased updates, not only the security updates of
-  `unattended`. Two builds from the same cloud image pin can ship different
-  package versions as the archive changes. Set
-  `PKR_VAR_perf_cloudimg_upgrade=unattended` to keep security-only updates.
+  non-security, including phased updates. `unattended` instead applies the
+  updates that the guest's configured unattended-upgrades origins allow
+  (Ubuntu's stock configuration selects the security pocket). Two builds from
+  the same cloud image pin can ship different package versions as the archive
+  changes. Set `PKR_VAR_perf_cloudimg_upgrade=unattended` to use the
+  unattended-upgrades policy instead.
 - **Apt timers are masked only at runtime** (`systemctl mask --runtime`) and
   unmasked in finalization; the cloud image build fails if an apt timer is
   not enabled in the sealed image.
 - **Existing installer images are rebuilt** on the first default server
   build, because the artifact marker records a different install source.
+- **Cloud images are reused only with the requested upgrade mode.** A Linux
+  QEMU cloud image build records its effective `perf_cloudimg_upgrade` mode
+  (the exported value, else the default `batch`) in the artifact marker and
+  rebuilds when the recorded mode differs or is missing, e.g. for a cloud
+  image built before this change. Installer markers and other hosts are
+  unchanged. Other switch changes with the same source and mode reuse the
+  cached image; pass `--no-cache` to rebuild with them.
 - **Exported installer-only switches now fail a default server build:** the
   cloud image wrapper rejects `perf_amd64_disk_interface`,
   `perf_export_method`, `perf_minimal_source`,

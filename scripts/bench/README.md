@@ -63,7 +63,11 @@ chooses a host-dependent default. The adapter runs the wrapper directly and
 never applies the build defaults of `sailwright build`:
 [`matrix-cp4-defaults.json`](../../docs/benchmarks/qemu-linux-build/matrix-cp4-defaults.json)
 spells them out (`defaults-server`, `legacy-server`, `defaults-desktop`), and a
-Go test keeps its `defaults-*` variants in step with the resolver. See
+Go test keeps its `defaults-*` variants in step with the resolver. Its
+`legacy-server` baseline pins the historical installer perf settings
+explicitly. The matrix sets no `cpus` or `memory`, so its variants compare the
+CLI's install source and perf settings at the harness's fixed VM size (4 CPUs
+and 4096 MiB), not the 8192 MiB that `sailwright build` passes. See
 [ADR 0011](../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md).
 
 For `packer_qemu_ubuntu` variants with `install_source=cloudimg`, set

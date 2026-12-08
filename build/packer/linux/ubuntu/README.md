@@ -192,6 +192,19 @@ Ubuntu with QEMU; see
   unchanged.
 - The cloud image server default builds locally, without the prebuilt offer,
   and rebuilds an existing installer image once.
+- A cached image is reused only if it was built from the requested install
+  source and, for a cloud image, with the requested `perf_cloudimg_upgrade`
+  mode; a cloud image without a recorded mode is rebuilt once. Other switch
+  changes with the same source and mode reuse the cached image: pass
+  `--no-cache` to rebuild with them.
+- `perf_disk_cache=unsafe` lets QEMU ignore guest flushes during the build.
+  A failed or interrupted build never replaces the cached image, but a host
+  crash or power loss before the host has written the image back to disk,
+  including while or shortly after it is published, can leave a damaged image
+  that the completion marker does not detect. Export
+  `PKR_VAR_perf_disk_cache=writeback` (or use `--legacy-defaults`) to keep
+  QEMU honouring guest flushes; see
+  [ADR 0011](../../../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md).
 
 ```bash
 sailwright build ubuntu --type server --arch amd64                            # cloud image with the defaults
@@ -227,7 +240,7 @@ and the `pkg/build` tests check that byte for byte.
 | `perf_disk_discard` | empty, `unmap`, `ignore` | Disk `discard=`. Empty: `ignore` on amd64, `unmap` on arm64. |
 | `perf_disk_detect_zeroes` | empty, `off`, `on`, `unmap` | Disk `detect-zeroes=`. Empty: `off` on amd64; on arm64 `unmap` while the effective discard is `unmap`, `on` otherwise. `unmap` needs `perf_disk_discard=unmap` on amd64 and `perf_disk_discard` empty or `unmap` on arm64. |
 | `perf_fstrim` | `false`, `true` | Runs `fstrim -av` after provisioning and any guest validation, before shutdown, with a 10-minute timeout. Both installer and cloud-image builds require effective `discard=unmap`. Set `perf_disk_discard=unmap` explicitly for amd64 installer builds. The arm64 installer and both cloud-image architectures default to `unmap`. |
-| `perf_disk_aio` | empty, `threads`, `native`, `io_uring` | arm64 disk `aio=`; the QEMU plugin has no aio setting, so amd64 ignores it. `native` and `io_uring` are Linux-only (`threads` or empty on macOS); `native` needs `perf_disk_cache=none` or `directsync`; `io_uring` needs host kernel support. |
+| `perf_disk_aio` | empty, `threads`, `native`, `io_uring` | Disk `aio=` for arm64 installer builds and cloud image builds on both architectures; the QEMU plugin has no aio setting, so amd64 installer builds ignore it. `native` and `io_uring` are Linux-only (`threads` or empty on macOS); `io_uring` needs host kernel support. `native` needs `perf_disk_cache=none` or `directsync`: with the `unsafe` cache of the [Linux build defaults](#linux-build-defaults), an amd64 cloud image build (and every arm64 build) rejects `native` unless `PKR_VAR_perf_disk_cache` is exported as well. |
 | `perf_amd64_net_device` | `e1000`, `virtio-net`, `virtio-net-pci` | amd64 network device. |
 | `perf_amd64_tcg_cpu_model` | `Skylake-Client`, any QEMU CPU model | amd64 CPU model under TCG; KVM keeps `host`. |
 | `perf_arm64_tcg_cpu_model` | `max,sve=off,sme=off,pauth-impdef=on`, any QEMU CPU model | arm64 CPU model under TCG; KVM and HVF keep `host`. |
@@ -401,8 +414,9 @@ with its source recorded.
 
 - The cloud path uses [linux-ubuntu-qemu-cloudimg.pkr.hcl](linux-ubuntu-qemu-cloudimg.pkr.hcl)
   and the seed files in [cloud-init/qemu-cloudimg](cloud-init/qemu-cloudimg/).
-  It supports only `--type server`, needs a single target (not `all`) and
-  never offers a prebuilt image.
+  It supports only `--type server` and never offers a prebuilt image. An
+  explicit `--install-source cloudimg` needs a single target (not `all`);
+  the Linux default applies to each server target of `build all`.
 - The wrapper checks the download against the pinned SHA-256 before it opens
   it, converts it to a standalone qcow2 at the staged artifact path and grows
   it to `PKR_VAR_cloud_disk_size_gib` GiB (default `64`, at least the image
