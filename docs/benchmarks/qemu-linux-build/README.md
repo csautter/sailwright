@@ -315,6 +315,8 @@ above; `--markdown-only` skips the charts and needs no matplotlib):
 | Checkpoint 2 arm64/TCG night session | arm64/TCG server, one valid variant with disk metrics | 1 | [Summary](results/20261206T232457Z-cp2-arm64-tcg/summary.md), [Results note](results/20261206T232457Z-cp2-arm64-tcg/notes.md) |
 | Checkpoint 3 amd64/KVM cloud image | amd64/KVM server, installer baseline and six cloud image variants with disk metrics | 3 | [Summary](results/20261207T093349Z-cp3-amd64-kvm-cloudimg/summary.md), [Results note](results/20261207T093349Z-cp3-amd64-kvm-cloudimg/notes.md) |
 | Checkpoint 3 arm64/TCG re-runs | arm64/TCG server, baseline, A2+D1, C1+A2+D1 and C1 with the upgrade mode and apt accelerators of the fastest amd64/KVM variant that applies updates, with disk metrics | 1 | [Summary](results/20261207T121248Z-cp3-arm64-tcg/summary.md), [Results note](results/20261207T121248Z-cp3-arm64-tcg/notes.md) |
+| Checkpoint 4 amd64/KVM apt proxy | amd64/KVM server without the Hyper-V guest tools, installer baseline and `c1-a-batch-apt` without, cold and warm apt proxy, with disk metrics | 3 | [Summary](results/20261208T062909Z-cp4-amd64-kvm-proxy/summary.md), [Results note](results/20261208T062909Z-cp4-amd64-kvm-proxy/notes.md) |
+| Checkpoint 4 arm64/TCG apt proxy | arm64/TCG server without the Hyper-V guest tools, `c1-a2-batch-apt` without and with warm apt proxy, with disk metrics | 1 | [Summary](results/20261208T072548Z-cp4-arm64-tcg-proxy/summary.md), [Results note](results/20261208T072548Z-cp4-arm64-tcg-proxy/notes.md) |
 
 The cloud image upgrade default changed from `unattended` to `batch` on
 2026-12-07. Cloud image rows in sessions published before then that set no
