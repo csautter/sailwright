@@ -256,9 +256,14 @@ func TestUbuntuCloudImageTemplateRendersBothArchitectures(t *testing.T) {
 				timerWait = r.AptBase[7]
 			}
 			assertContainsAll(t, "APT timer wait", timerWait, "apt-daily.service apt-daily-upgrade.service")
+			var dpkgRecovery string
+			if len(r.AptBase) > 1 {
+				dpkgRecovery = r.AptBase[1]
+			}
+			assertContainsAll(t, "dpkg recovery", dpkgRecovery, ubuntuQemuDpkgRecovery)
 			wantApt := []string{
 				"echo 'SW_BENCH_PHASE apt_base start'",
-				ubuntuQemuDpkgRecovery,
+				dpkgRecovery,
 				"echo 'Updating package lists...'",
 				"sudo -A apt-get update -q --error-on=any",
 				"echo 'Installing base packages...'",

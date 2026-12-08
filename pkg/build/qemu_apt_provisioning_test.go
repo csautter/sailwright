@@ -1,6 +1,7 @@
 package build
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -35,11 +36,120 @@ func TestUbuntuQemuAptBaseRepairsInterruptedDpkgBeforeApt(t *testing.T) {
 	for name, commands := range ubuntuQemuAptBaseCommands(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			repair := slices.Index(commands, ubuntuQemuDpkgRecovery)
+			repair := slices.IndexFunc(commands, func(command string) bool { return strings.Contains(command, ubuntuQemuDpkgRecovery) })
 			firstApt := slices.IndexFunc(commands, func(command string) bool { return strings.Contains(command, "apt-get") })
 			if repair != 1 || firstApt < 0 || repair > firstApt {
 				t.Errorf("dpkg --configure -a must follow the phase marker and precede the first apt-get (repair %d, apt-get %d): %q",
 					repair, firstApt, commands)
+			}
+		})
+	}
+}
+
+// dpkgRecoveryShims installs sudo, dpkg, date and sleep stand-ins driven by a
+// fake clock. dpkg reports the frontend lock as held until the clock reaches
+// lockedUntil; with fail set it fails with an unrelated error instead.
+func dpkgRecoveryShims(t *testing.T, start, lockedUntil int, fail bool) (dir string, env []string) {
+	t.Helper()
+
+	dir = t.TempDir()
+	writeQemuTestFile(t, dir, "clock", fmt.Sprintf("%d\n", start), 0o600)
+	writeQemuTestFile(t, dir, "bin/sudo", "#!/bin/sh\n[ \"$1\" = -A ] || exit 99\nshift\nexec \"$@\"\n", 0o700)
+	writeQemuTestFile(t, dir, "bin/dpkg", `#!/bin/sh
+printf '%s %s\n' "$DEBIAN_FRONTEND" "$*" >> "$TEST_DPKG_CALLS"
+if [ -n "$TEST_DPKG_FAIL" ]; then
+    echo "dpkg: error: parsing file '/var/lib/dpkg/status' near line 1: corrupt" >&2
+    exit 2
+fi
+if [ "$(cat "$TEST_CLOCK")" -lt "$TEST_LOCKED_UNTIL" ]; then
+    echo "dpkg: error: dpkg frontend lock was locked by another process with pid 4242" >&2
+    echo "Note: removing the lock file is always wrong, and can end up damaging the" >&2
+    exit 2
+fi
+echo "configured"
+`, 0o700)
+	writeQemuTestFile(t, dir, "bin/date", "#!/bin/sh\n[ \"$1\" = +%s ] && cat \"$TEST_CLOCK\"\n", 0o700)
+	writeQemuTestFile(t, dir, "bin/sleep", "#!/bin/sh\necho $(($(cat \"$TEST_CLOCK\") + $1)) > \"$TEST_CLOCK\"\n", 0o700)
+	failValue := ""
+	if fail {
+		failValue = "1"
+	}
+	return dir, []string{
+		"PATH=" + filepath.Join(dir, "bin") + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"HOME=" + dir,
+		"TEST_CLOCK=" + filepath.Join(dir, "clock"),
+		"TEST_DPKG_CALLS=" + filepath.Join(dir, "dpkg-calls"),
+		"TEST_DPKG_FAIL=" + failValue,
+		fmt.Sprintf("TEST_LOCKED_UNTIL=%d", lockedUntil),
+	}
+}
+
+// The apt timers can hold the dpkg lock when apt_base starts. The dpkg repair
+// waits for the lock within the same attempt, logging at a bounded rate, and
+// fails at once on any other dpkg error.
+func TestUbuntuQemuDpkgRecoveryRetriesOnlyWhileLocked(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("the dpkg repair runs in a Unix shell")
+	}
+
+	const waiting = "Waiting for another process to release the dpkg lock..."
+	const call = "noninteractive --configure -a --force-confdef --force-confold"
+	for name, commands := range ubuntuQemuAptBaseCommands(t) {
+		index := slices.IndexFunc(commands, func(command string) bool { return strings.Contains(command, ubuntuQemuDpkgRecovery) })
+		if index < 0 {
+			t.Fatalf("%s: no dpkg repair command in %q", name, commands)
+		}
+		script := commands[index]
+		run := func(t *testing.T, lockedUntil int, fail bool) (stdout, stderr, clock string, calls []string, err error) {
+			t.Helper()
+			dir, env := dpkgRecoveryShims(t, 1000, lockedUntil, fail)
+			// The provisioner runs the commands with sh -e; the marker proves the
+			// script continues to the next command after a successful repair.
+			cmd := exec.Command("sh", "-e")
+			cmd.Dir = dir
+			cmd.Stdin = strings.NewReader(script + "\necho next-command\n")
+			cmd.Env = env
+			var out, errOut strings.Builder
+			cmd.Stdout, cmd.Stderr = &out, &errOut
+			err = cmd.Run()
+			data, _ := os.ReadFile(filepath.Join(dir, "clock"))
+			callData, _ := os.ReadFile(filepath.Join(dir, "dpkg-calls"))
+			return out.String(), errOut.String(), strings.TrimSpace(string(data)),
+				strings.Split(strings.TrimSpace(string(callData)), "\n"), err
+		}
+		t.Run(name+"/free lock", func(t *testing.T) {
+			t.Parallel()
+			stdout, stderr, clock, calls, err := run(t, 0, false)
+			if err != nil || stdout != "configured\nnext-command\n" || stderr != "" || clock != "1000" || !slices.Equal(calls, []string{call}) {
+				t.Errorf("free lock: err %v, stdout %q, stderr %q, clock %s, calls %q", err, stdout, stderr, clock, calls)
+			}
+		})
+		t.Run(name+"/transient contention", func(t *testing.T) {
+			t.Parallel()
+			// Locked for 100 fake seconds, retried every 2 seconds: 51 calls.
+			stdout, stderr, clock, calls, err := run(t, 1100, false)
+			want := strings.Repeat(waiting+"\n", 4) + "configured\nnext-command\n"
+			if err != nil || stdout != want || stderr != "" || clock != "1100" || len(calls) != 51 {
+				t.Errorf("transient contention: err %v, stdout %q, stderr %q, clock %s, %d calls", err, stdout, stderr, clock, len(calls))
+			}
+		})
+		t.Run(name+"/lock never released", func(t *testing.T) {
+			t.Parallel()
+			stdout, stderr, clock, _, err := run(t, 1<<30, false)
+			if err == nil || strings.Contains(stdout, "next-command") || clock != "1600" ||
+				!strings.Contains(stderr, "The dpkg lock is still held after 600 seconds.") ||
+				strings.Count(stdout, waiting) != 20 {
+				t.Errorf("held lock: err %v, stdout %q, stderr %q, clock %s", err, stdout, stderr, clock)
+			}
+		})
+		t.Run(name+"/other dpkg error", func(t *testing.T) {
+			t.Parallel()
+			stdout, stderr, clock, calls, err := run(t, 0, true)
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 || stdout != "" || clock != "1000" || len(calls) != 1 ||
+				!strings.Contains(stderr, "parsing file '/var/lib/dpkg/status'") {
+				t.Errorf("other error: err %v, stdout %q, stderr %q, clock %s, calls %q", err, stdout, stderr, clock, calls)
 			}
 		})
 	}
@@ -131,7 +241,7 @@ func TestUbuntuQemuAptWaitLoopsLogAtBoundedRate(t *testing.T) {
 	for _, tc := range []struct{ name, script string }{
 		{"installer mask wait", loop(installerCommands, "while systemctl is-active --quiet")},
 		{"cloudimg mask wait", loop(cloudimg.Cloudinit, "while systemctl is-active --quiet")},
-		{"cloudimg batch wait", loop(cloudimg.AptBase, "while :;")},
+		{"cloudimg batch wait", loop(cloudimg.AptBase, "systemctl show --property=ActiveState")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

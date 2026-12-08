@@ -295,7 +295,10 @@ Guest provisioners emit `SW_BENCH_PHASE <name> start` and
 emits a new start. Servers emit a pair around the desktop skip.
 
 Each `apt_base` attempt starts with `dpkg --configure -a`, so a retry after an
-interrupted dpkg run can continue. It does nothing on a clean system.
+interrupted dpkg run can continue. It does nothing on a clean system. While
+another process, such as an apt timer job, holds the dpkg lock, the attempt
+retries for up to 600 seconds and logs at most every 30 seconds. Any other
+dpkg error fails the attempt at once.
 
 Use the timestamps of the following `packer build -machine-readable`
 `ui,say` messages for the surrounding phases. The boundaries below use
