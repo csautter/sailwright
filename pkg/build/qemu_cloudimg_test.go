@@ -252,18 +252,12 @@ func TestUbuntuCloudImageTemplateRendersBothArchitectures(t *testing.T) {
 			// The default upgrade mode is batch: wait for the APT timer jobs, then
 			// one full-upgrade with phased updates.
 			var timerWait string
-			if len(r.AptBase) > 7 {
-				timerWait = r.AptBase[7]
+			if len(r.AptBase) > 6 {
+				timerWait = r.AptBase[6]
 			}
 			assertContainsAll(t, "APT timer wait", timerWait, "apt-daily.service apt-daily-upgrade.service")
-			var dpkgRecovery string
-			if len(r.AptBase) > 1 {
-				dpkgRecovery = r.AptBase[1]
-			}
-			assertContainsAll(t, "dpkg recovery", dpkgRecovery, ubuntuQemuDpkgRecovery)
 			wantApt := []string{
 				"echo 'SW_BENCH_PHASE apt_base start'",
-				dpkgRecovery,
 				"echo 'Updating package lists...'",
 				"sudo -A apt-get update -q --error-on=any",
 				"echo 'Installing base packages...'",
@@ -338,7 +332,7 @@ func TestUbuntuCloudImageUpgradeModes(t *testing.T) {
 	if !reflect.DeepEqual(implicit, batch) {
 		t.Errorf("implicit and explicit batch renderings differ:\n%#v\n%#v", implicit, batch)
 	}
-	base := implicit.AptBase[:6]
+	base := implicit.AptBase[:5]
 	end := implicit.AptBase[len(implicit.AptBase)-1]
 
 	unattended := render(map[string]string{"perf_cloudimg_upgrade": "unattended"})

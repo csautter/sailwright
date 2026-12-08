@@ -294,14 +294,6 @@ Guest provisioners emit `SW_BENCH_PHASE <name> start` and
 `finalize`. An attempt that fails can emit a start without an end. A retry
 emits a new start. Servers emit a pair around the desktop skip.
 
-Each `apt_base` attempt starts by running `dpkg --configure -a` when dpkg left
-unfinished work in `/var/lib/dpkg/updates`, so a retry after an interrupted
-dpkg run can continue. Otherwise it skips the repair. When dpkg reports its
-frontend or database lock error because another process, such as an apt timer
-job, holds the lock, the attempt retries for up to 600 seconds and logs at
-most every 30 seconds. Any other dpkg failure, such as a failing maintainer
-script, fails the attempt at once with dpkg's exit status and output.
-
 Use the timestamps of the following `packer build -machine-readable`
 `ui,say` messages for the surrounding phases. The boundaries below use
 decoded text. Packer escapes literal commas as `%!(PACKER_COMMA)`.
