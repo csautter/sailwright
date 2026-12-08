@@ -82,12 +82,12 @@ switch, which the wrappers reject.
 `docs/benchmarks/qemu-linux-build/matrix-cp4-defaults.json` spells the
 defaults out for the benchmark adapter (`defaults-server`, `legacy-server`,
 `defaults-desktop`), and a Go test keeps it in step with the resolver. The
-`legacy-server` baseline pins every perf switch that applies to an amd64/KVM
-installer build to its historical template default; tests keep the pins equal
-to the template defaults and the rendering equal to the historical installer
-configuration. The variants compare the install source and perf settings of
-the CLI at the harness's fixed VM size (the wrapper defaults of 4 CPUs and
-4096 MiB), not the 8192 MiB that `sailwright build` passes.
+adapter pins omitted, applicable performance switches to their historical
+template defaults, including for the `legacy-server` baseline. Tests check
+the pins against the template defaults and compare the rendering with the
+historical configuration. The variants compare the CLI's install source and
+perf settings at the wrapper defaults of 4 CPUs and 4096 MiB.
+`sailwright build` passes 8192 MiB.
 
 ### Opt-out
 
@@ -100,16 +100,15 @@ exported `PKR_VAR_perf_*` variables still apply, as they always did.
 ## Consequences
 
 - **Disk cache `unsafe` applies only during the build.** QEMU ignores guest
-  flushes while Packer runs. The build writes to a staged path that is
-  renamed to the final path only after Packer succeeds, so a failed,
-  interrupted or crashed build never replaces the cached image. sailwright
-  does not sync the image to disk before it publishes it: until the host has
-  written the image back, a host crash or power loss, including during or
-  shortly after the rename, can leave a damaged image at the final path, and
-  the size check of the completion marker does not detect every such damage.
-  Rebuild with `--no-cache` after such a failure. To avoid this window,
-  export `PKR_VAR_perf_disk_cache=writeback` (the former amd64 behaviour,
-  which keeps QEMU honouring guest flushes) or use `--legacy-defaults`.
+  flushes while Packer runs. Staging preserves the previous cached image
+  when the build fails before promotion. Export
+  `PKR_VAR_perf_disk_cache=writeback` (the former amd64 behaviour) or use
+  `--legacy-defaults` to restore guest flush handling and reduce the risk
+  from `unsafe` caching. Publication durability still depends on host
+  writeback because sailwright does not fsync the image and completion
+  marker renames. A host crash or power loss during or shortly after
+  publication can leave damage that the completion marker's size check
+  misses. Rebuild with `--no-cache` after such a failure.
   Deployed VMs do not use the build's QEMU arguments.
 - **dpkg `force-unsafe-io` applies only during the build.** The build removes
   the dpkg drop-in and restores the `man-db` trigger before sealing the

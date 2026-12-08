@@ -198,12 +198,11 @@ Ubuntu with QEMU; see
   changes with the same source and mode reuse the cached image: pass
   `--no-cache` to rebuild with them.
 - `perf_disk_cache=unsafe` lets QEMU ignore guest flushes during the build.
-  A failed or interrupted build never replaces the cached image, but a host
-  crash or power loss before the host has written the image back to disk,
-  including while or shortly after it is published, can leave a damaged image
-  that the completion marker does not detect. Export
-  `PKR_VAR_perf_disk_cache=writeback` (or use `--legacy-defaults`) to keep
-  QEMU honouring guest flushes; see
+  Staging preserves the cached image if the build fails before promotion.
+  A host crash or power loss during publication or before host writeback
+  can leave damage that the completion marker's size check misses. Export
+  `PKR_VAR_perf_disk_cache=writeback` (or use `--legacy-defaults`) to restore
+  QEMU's handling of guest flushes and reduce the risk from `unsafe` caching.
   [ADR 0011](../../../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md).
 
 ```bash
@@ -457,7 +456,7 @@ installs the base packages first.
 | Mode | Package updates |
 |------|-----------------|
 | `batch` (default) | Runs one non-interactive `apt-get full-upgrade` with pending security and non-security updates from the configured pockets, then `apt-get autoremove --purge` to remove packages the upgrade made unneeded. |
-| `unattended` | Runs `unattended-upgrade --verbose` with Ubuntu's security update policy. |
+| `unattended` | Runs `unattended-upgrade --verbose` for updates allowed by the guest's configured unattended-upgrades origins. |
 | `off` | Skips the upgrade step. Security fixes outside the base package install stay unapplied until the first upgrade after deployment. |
 
 The default changed from `unattended` to `batch` on 2026-12-07; set
