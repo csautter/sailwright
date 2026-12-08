@@ -6,7 +6,7 @@ toolchain go1.27.4
 
 require (
 	github.com/KarpelesLab/vncpasswd v1.0.1
-	github.com/charmbracelet/huh v1.0.0
+	github.com/charmbracelet/huh v1.0.1
 	github.com/hashicorp/go-getter v1.8.10
 	github.com/hashicorp/hcl/v2 v2.25.0
 	github.com/klauspost/compress v1.20.5
