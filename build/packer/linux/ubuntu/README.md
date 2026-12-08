@@ -245,6 +245,11 @@ It configures DHCP for Ethernet interfaces matching `e*` and extends the live
 installer's `busctl` timeout before Subiquity applies netplan under slow arm64
 emulation. The default renders the original seed bytes.
 
+Guest provisioner commands run with `LANG=C.UTF-8`, `LC_ALL=C.UTF-8` and an
+empty `LANGUAGE` (`validate.sh` keeps `LC_ALL=C`), so guest apt output in
+build logs is English even though the seed sets `locale: de_DE.UTF-8`. The
+image's locale is unchanged.
+
 Set a switch with `PKR_VAR_<name>`. Boolean switches default to `false`.
 Both image variants use the Ubuntu Server installer.
 

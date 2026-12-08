@@ -283,7 +283,7 @@ func TestUbuntuQemuPerfFstrim(t *testing.T) {
 						}
 						if !slices.Equal(got["except"].([]any), wantExcept) ||
 							!slices.Equal(got["inline"].([]any), []any{trim}) ||
-							!slices.Equal(got["env"].([]any), []any{"SUDO_ASKPASS=/tmp/askpass.sh"}) {
+							!slices.Equal(got["env"].([]any), []any{"LANG=C.UTF-8", "LC_ALL=C.UTF-8", "LANGUAGE=", "SUDO_ASKPASS=/tmp/askpass.sh"}) {
 							t.Fatalf("unexpected final provisioner (except %v, inline %v, environment %v)", got["except"], got["inline"], got["env"])
 						}
 
@@ -580,6 +580,72 @@ esac
 				if err != nil || string(calls) != tc.dnsLog {
 					t.Errorf("DNS calls = %q, %v, want %q", calls, err, tc.dnsLog)
 				}
+			}
+		})
+	}
+}
+
+// TestUbuntuQemuShellProvisionersUseFixedLocale keeps guest build logs
+// reproducible: the seeds configure de_DE.UTF-8 for the image, and sshd would
+// hand that locale to every provisioner command.
+func TestUbuntuQemuShellProvisionersUseFixedLocale(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		template string
+		eval     func(t *testing.T, expression string) map[string]any
+	}{
+		{"installer", ubuntuQemuTemplatePath, func(t *testing.T, expression string) map[string]any {
+			return evalUbuntuQemuJSON(t, "linux-amd64-tcg-server", nil, nil, expression)
+		}},
+		{"cloudimg", ubuntuCloudImageTemplatePath, func(t *testing.T, expression string) map[string]any {
+			raw, err := evalCloudImageTemplate(t, cloudImageTemplateVars("linux", "amd64", "amd64", nil), "jsonencode("+expression+")")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return decodeQemuInputs(t, raw)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			template, provisioners := ubuntuQemuProvisioners(t, tc.template)
+			shells := 0
+			for _, provisioner := range provisioners {
+				if len(provisioner.Labels) != 1 || provisioner.Labels[0] != "shell" {
+					continue
+				}
+				shells++
+				// Every shell provisioner, including future ones, must set the
+				// locale through environment_vars; a missing attribute fails here.
+				expression := qemuProvisionerExpression(t, template, provisioner, "environment_vars")
+				// Packer console takes one line, so drop comment lines first.
+				expression = regexp.MustCompile(`(?m)^\s*#.*$`).ReplaceAllString(expression, "")
+				got := tc.eval(t, "{env = "+strings.Join(strings.Fields(expression), " ")+"}")
+				values := map[string]string{}
+				for _, entry := range got["env"].([]any) {
+					key, value, _ := strings.Cut(fmt.Sprint(entry), "=")
+					values[key] = value // Packer exports in order, so the last entry wins.
+				}
+				where := fmt.Sprintf("shell provisioner at %s", provisioner.Range())
+				if values["LANG"] != "C.UTF-8" {
+					t.Errorf("%s: LANG = %q, want C.UTF-8", where, values["LANG"])
+				}
+				if value, ok := values["LANGUAGE"]; !ok || value != "" {
+					t.Errorf("%s: LANGUAGE = %q (set %v), want it set empty", where, value, ok)
+				}
+				allowed := []string{"C.UTF-8"}
+				if script := provisioner.Body.Attributes["script"]; script != nil &&
+					strings.Contains(qemuProvisionerExpression(t, template, provisioner, "script"), "validate.sh") {
+					allowed = append(allowed, "C") // validate.sh has always run with LC_ALL=C.
+				}
+				if !slices.Contains(allowed, values["LC_ALL"]) {
+					t.Errorf("%s: LC_ALL = %q, want one of %v", where, values["LC_ALL"], allowed)
+				}
+			}
+			if shells < 5 {
+				t.Errorf("expected at least five shell provisioners, found %d", shells)
 			}
 		})
 	}

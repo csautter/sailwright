@@ -357,6 +357,13 @@ locals {
   host_is_darwin      = var.host_os == "darwin"
   host_same_arch      = var.host_arch == var.arch
 
+  # Guest provisioning commands run with a fixed locale so build logs are
+  # reproducible. Packer exports these after the login environment, which
+  # overrides the PAM-provided locale (the seed configures de_DE.UTF-8), and
+  # sudo keeps LANG, LANGUAGE and LC_* by default. The image's own locale is
+  # not touched.
+  provisioner_locale_env = ["LANG=C.UTF-8", "LC_ALL=C.UTF-8", "LANGUAGE="]
+
   tcg_cpus = var.perf_tcg_cpus > 0 ? var.perf_tcg_cpus : var.cpus
 
   amd64_can_use_native_acceleration = local.host_is_linux && local.host_same_arch && var.use_hardware_acceleration
@@ -678,14 +685,14 @@ build {
   sources = ["source.qemu.ubuntu"]
 
   provisioner "shell" {
-    environment_vars = ["SUDO_ASKPASS=/tmp/askpass.sh"]
+    environment_vars = concat(local.provisioner_locale_env, ["SUDO_ASKPASS=/tmp/askpass.sh"])
     inline           = local.cloudinit_commands
     pause_before     = "10s"
     timeout          = "30m"
   }
 
   provisioner "shell" {
-    environment_vars = ["DEBIAN_FRONTEND=noninteractive", "SUDO_ASKPASS=/tmp/askpass.sh"]
+    environment_vars = concat(local.provisioner_locale_env, ["DEBIAN_FRONTEND=noninteractive", "SUDO_ASKPASS=/tmp/askpass.sh"])
     inline           = local.apt_base_commands
     max_retries      = 3
     pause_before     = "10s"
@@ -693,7 +700,7 @@ build {
   }
 
   provisioner "shell" {
-    environment_vars = ["DEBIAN_FRONTEND=noninteractive", "SUDO_ASKPASS=/tmp/askpass.sh"]
+    environment_vars = concat(local.provisioner_locale_env, ["DEBIAN_FRONTEND=noninteractive", "SUDO_ASKPASS=/tmp/askpass.sh"])
     inline           = local.apt_desktop_commands
     max_retries      = 2
     pause_before     = "10s"
@@ -701,19 +708,23 @@ build {
   }
 
   provisioner "shell" {
-    environment_vars = ["SUDO_ASKPASS=/tmp/askpass.sh"]
+    environment_vars = concat(local.provisioner_locale_env, ["SUDO_ASKPASS=/tmp/askpass.sh"])
     inline           = local.finalize_commands
 
     pause_before = "5s"
     timeout      = "10m"
   }
 
+  # validate.sh keeps its historical LC_ALL=C; LANG and LANGUAGE match
+  # local.provisioner_locale_env.
   provisioner "shell" {
     except = var.perf_validate ? [] : ["qemu.ubuntu"]
     script = "${path.root}/cloud-init/qemu-server/validate.sh"
     environment_vars = [
       "SUDO_ASKPASS=/tmp/askpass.sh",
+      "LANG=C.UTF-8",
       "LC_ALL=C",
+      "LANGUAGE=",
       "SW_UBUNTU_TYPE=${var.ubuntu_type}",
       "SW_KEEP_INSTALLER_KERNEL=${var.perf_keep_installer_kernel}",
       "SW_AUTOINSTALL_VIRTUAL_KERNEL=${var.perf_autoinstall_virtual_kernel}",
@@ -727,7 +738,7 @@ build {
   provisioner "shell" {
     except           = var.perf_fstrim ? [] : ["qemu.ubuntu"]
     timeout          = "10m"
-    environment_vars = ["SUDO_ASKPASS=/tmp/askpass.sh"]
+    environment_vars = concat(local.provisioner_locale_env, ["SUDO_ASKPASS=/tmp/askpass.sh"])
     inline           = ["sudo -A fstrim -av"]
   }
 
