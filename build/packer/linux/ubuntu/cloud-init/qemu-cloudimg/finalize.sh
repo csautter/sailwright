@@ -102,11 +102,16 @@ sudo -A install -m 600 /tmp/90-sailwright-network.yaml /etc/netplan/90-sailwrigh
 rm -f /tmp/90-sailwright-network.yaml
 sudo -A rm -f /etc/netplan/50-cloud-init.yaml
 if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
+	root_network_diagnostic() {
+		# sudo may run the command in its own process group. Bound both groups.
+		timeout --signal=KILL 12 sudo -A timeout --signal=KILL 10 "$@"
+	}
+
 	wait_online_diagnostics() {
 		echo '$ systemctl --failed'
 		timeout --signal=KILL 10 systemctl --failed --no-pager --plain --no-legend 2>&1 | head -n 10
 		echo '$ journalctl -u systemd-networkd-wait-online.service'
-		sudo -A timeout --signal=KILL 10 journalctl -b -u systemd-networkd-wait-online.service --no-pager -n 10 -o short-monotonic || true
+		root_network_diagnostic journalctl -b -u systemd-networkd-wait-online.service --no-pager -n 10 -o short-monotonic || true
 	}
 
 	# Bounded, on failure only.
@@ -114,10 +119,10 @@ if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
 		{
 			wait_online_diagnostics
 			echo '$ ip -4 -o addr; ip -4 route'
-			ip -4 -o addr 2>&1
-			ip -4 route 2>&1
+			timeout --signal=KILL 10 ip -4 -o addr 2>&1
+			timeout --signal=KILL 10 ip -4 route 2>&1
 			echo '$ ls -l /etc/resolv.conf'
-			ls -l /etc/resolv.conf 2>&1
+			timeout --signal=KILL 10 ls -l /etc/resolv.conf 2>&1
 			echo '$ resolvectl status'
 			timeout --signal=KILL 10 resolvectl status --no-pager 2>&1 | head -n 20
 			echo '$ networkctl list'
@@ -127,9 +132,9 @@ if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
 			echo "\$ nmcli -t -f IP4.DNS device show ${network_link:-}"
 			timeout --signal=KILL 10 nmcli -t -f IP4.DNS device show ${network_link:+"$network_link"} 2>&1
 			echo '$ NetworkManager --print-config (dns, rc-manager, plugins)'
-			sudo -A timeout --signal=KILL 10 NetworkManager --print-config 2>&1 | grep -E '^[[:space:]]*(#[[:space:]]*)?(dns|rc-manager|plugins)=' || true
+			root_network_diagnostic NetworkManager --print-config 2>&1 | grep -E '^[[:space:]]*(#[[:space:]]*)?(dns|rc-manager|plugins)=' || true
 			echo '$ journalctl -u NetworkManager (dns, dhcp, state)'
-			sudo -A timeout --signal=KILL 10 journalctl -b -u NetworkManager.service --no-pager -o cat 2>&1 |
+			root_network_diagnostic journalctl -b -u NetworkManager.service --no-pager -o cat 2>&1 |
 				grep -Ei 'dns|dhcp|state|send-updates' | tail -n 20
 		} 2>&1 | head -n 80 | sed 's/^/SW_NETWORK_DIAG /' >&2 || true
 	}
@@ -158,7 +163,7 @@ if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
 		section == "[match]" && /^interface-name=e\*;?$/ { match_name = 1 }
 		END { exit !(profile && match_name) }' "$render_root/run/NetworkManager/system-connections/$nm_profile.nmconnection" ||
 		[ "$networkd_files" -ne 0 ]; then
-		sudo -A find "$render_root/run" -type f >&2 || true
+		root_network_diagnostic find "$render_root/run" -type f 2>&1 | head -n 20 >&2 || true
 		sudo -A rm -rf "$render_root"
 		handover_failed "expected rendered $nm_profile profile for e* and no networkd files; networkd files: $networkd_files"
 	fi

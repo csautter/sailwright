@@ -15,7 +15,17 @@ check_result() {
 
 # The interface carrying the IPv4 default route, empty without one.
 default_route_link() {
-	ip -4 route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }'
+	routes=$(timeout --signal=KILL 10 ip -4 route show default 2>/dev/null) || return 1
+	printf '%s\n' "$routes" | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }'
+}
+
+network_diagnostic() {
+	timeout --signal=KILL 10 "$@"
+}
+
+root_network_diagnostic() {
+	# sudo may run the command in its own process group. Bound both groups.
+	timeout --signal=KILL 12 sudo -A timeout --signal=KILL 10 "$@"
 }
 
 # Prints the guest's network state once, after the first failed network check,
@@ -24,31 +34,31 @@ network_diagnostics_done=false
 network_diagnostics() {
 	[ "$network_diagnostics_done" = false ] || return 0
 	network_diagnostics_done=true
-	diag_link=$(default_route_link)
+	diag_link=$(default_route_link) || diag_link=
 	{
 		echo '$ ls -l /etc/resolv.conf'
-		ls -l /etc/resolv.conf 2>&1
+		network_diagnostic ls -l /etc/resolv.conf 2>&1
 		echo '$ resolvectl dns'
-		timeout 10 resolvectl dns 2>&1
+		network_diagnostic resolvectl dns 2>&1
 		echo '$ resolvectl status'
-		timeout 10 resolvectl status --no-pager 2>&1 | head -n 20
+		network_diagnostic resolvectl status --no-pager 2>&1 | head -n 20
 		echo '$ networkctl list'
-		timeout 10 networkctl list --no-pager 2>&1
+		network_diagnostic networkctl list --no-pager 2>&1
 		if command -v nmcli >/dev/null 2>&1; then
 			echo '$ nmcli device'
-			timeout 10 nmcli -t -f DEVICE,STATE,CONNECTION device 2>&1
+			network_diagnostic nmcli -t -f DEVICE,STATE,CONNECTION device 2>&1
 			if [ -n "$diag_link" ]; then
 				echo "\$ nmcli -t -f IP4.DNS device show $diag_link"
-				timeout 10 nmcli -t -f IP4.DNS device show "$diag_link" 2>&1
+				network_diagnostic nmcli -t -f IP4.DNS device show "$diag_link" 2>&1
 			fi
 			echo '$ NetworkManager --print-config (dns, rc-manager, plugins)'
-			timeout 10 sudo -A NetworkManager --print-config 2>&1 | grep -E '^[[:space:]]*(#[[:space:]]*)?(dns|rc-manager|plugins)=' || true
+			root_network_diagnostic NetworkManager --print-config 2>&1 | grep -E '^[[:space:]]*(#[[:space:]]*)?(dns|rc-manager|plugins)=' || true
 			echo '$ journalctl -u NetworkManager (dns, dhcp, state)'
-			timeout 10 sudo -A journalctl -b -u NetworkManager.service --no-pager -o cat 2>&1 |
+			root_network_diagnostic journalctl -b -u NetworkManager.service --no-pager -o cat 2>&1 |
 				grep -Ei 'dns|dhcp|state|send-updates' | tail -n 20
 		fi
 		echo '$ ls /run/systemd/network /run/NetworkManager/system-connections'
-		timeout 10 sudo -A ls /run/systemd/network /run/NetworkManager/system-connections 2>&1
+		root_network_diagnostic ls /run/systemd/network /run/NetworkManager/system-connections 2>&1
 	} 2>&1 | head -n 80 | sed 's/^/SW_NETWORK_DIAG /' || true
 }
 
@@ -339,7 +349,7 @@ if [ "${SW_INSTALL_SOURCE:-installer}" = cloudimg ]; then
 		# NetworkManager the netplan-default profile for the e* match and
 		# networkd nothing. The live link is on that profile, is
 		# unmanaged by networkd, and still has DNS servers in resolved.
-		nm_link=$(default_route_link)
+		nm_link=$(default_route_link) || nm_link=
 		nm_live=
 		nm_networkd=unverified
 		nm_dns=unverified
@@ -379,7 +389,7 @@ if [ "${SW_INSTALL_SOURCE:-installer}" = cloudimg ]; then
 				check_result nm_connection pass "$nm_detail"
 			else
 				check_result nm_connection fail "$nm_detail"
-				sudo -A find "$nm_root/run" -type f 2>&1 | head -n 20 | sed 's/^/SW_NETWORK_DIAG rendered /'
+				root_network_diagnostic find "$nm_root/run" -type f 2>&1 | head -n 20 | sed 's/^/SW_NETWORK_DIAG rendered /'
 				network_diagnostics
 			fi
 		else

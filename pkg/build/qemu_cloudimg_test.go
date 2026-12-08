@@ -2,6 +2,7 @@ package build
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -2002,6 +2003,8 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 			config: map[string]string{"TEST_DNS_RC": "1"}, failed: []string{"nm_connection"}},
 		{name: "desktop resolved query has no current DNS", desktop: true, files: desktopFiles,
 			config: map[string]string{"TEST_DNS": ""}, failed: []string{"nm_connection"}},
+		{name: "desktop diagnostic resolver ignores TERM", desktop: true, files: desktopFiles,
+			config: map[string]string{"TEST_DNS": "", "TEST_SLOW_DIAG_DNS": "true"}, failed: []string{"nm_connection"}},
 		{name: "desktop resolved query has malformed DNS", desktop: true, files: desktopFiles,
 			config: map[string]string{"TEST_DNS": "not-a-dns-address"}, failed: []string{"nm_connection"}},
 		{name: "desktop resolved query has valid and malformed DNS", desktop: true, files: desktopFiles,
@@ -2143,6 +2146,12 @@ case "${0##*/}" in
         [ "$1" != list ] || echo "2 ${TEST_NETWORKD_LINK:-ens3} ether routable $TEST_NETWORKD_SETUP"
         exit "${TEST_NETWORKD_RC:-0}" ;;
     resolvectl)
+        if [ "$*" = "dns" ] && [ -n "$TEST_SLOW_DIAG_DNS" ]; then
+            echo 'diagnostic resolver started'
+            trap '' TERM
+            sleep 13
+            echo 'diagnostic resolver finished'
+        fi
         [ "$*" = "dns ens3" ] || exit 0
         printf 'Link 2 (ens3): %s\n' "$TEST_DNS"
         exit "${TEST_DNS_RC:-0}" ;;
@@ -2182,13 +2191,27 @@ esac
 			for key, value := range tc.config {
 				env[key] = value
 			}
-			cmd := exec.Command("sh", filepath.Join(dir, "validate.sh"))
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "sh", filepath.Join(dir, "validate.sh"))
+			cmd.WaitDelay = time.Second
 			for key, value := range env {
 				cmd.Env = append(cmd.Env, key+"="+value)
 			}
+			started := time.Now()
 			output, err := cmd.CombinedOutput()
 			if (err != nil) != (len(tc.failed) > 0) {
 				t.Errorf("strict validity check error %v with failures %v\n%s", err, tc.failed, output)
+			}
+			if tc.config["TEST_SLOW_DIAG_DNS"] != "" {
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+					t.Errorf("strict validator should exit 1 after the timed-out diagnostic, got %v\n%s", err, output)
+				}
+				if elapsed := time.Since(started); elapsed >= 13*time.Second ||
+					!strings.Contains(string(output), "SW_NETWORK_DIAG diagnostic resolver started") ||
+					strings.Contains(string(output), "diagnostic resolver finished") {
+					t.Errorf("diagnostic resolver was not stopped at its ten-second deadline (elapsed %s)\n%s", elapsed, output)
+				}
 			}
 			format := regexp.MustCompile(`^SW_BENCH_CHECK ([a-z0-9_]+) (pass|fail) (.+)$`)
 			var got, failed []string
