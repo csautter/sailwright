@@ -2,6 +2,7 @@ package build
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -365,5 +366,54 @@ func TestLinuxQemuUbuntuDefaultsMatchGolden(t *testing.T) {
 				t.Errorf("rendering with the Linux QEMU defaults differs from %s (regenerate with %s=1 after a deliberate change)\n got: %s", path, linuxQemuDefaultsGoldenEnvVar, got)
 			}
 		})
+	}
+}
+
+// The benchmark adapter runs the Packer wrapper directly, so the build defaults
+// matrix spells out every switch sailwright build sets. Keep its defaults-*
+// variants equal to the resolver and its legacy-* variants equal to the opt-out.
+func TestBuildDefaultsMatrixMatchesTheResolver(t *testing.T) {
+	t.Parallel()
+
+	var matrix struct {
+		Variants []struct {
+			Name     string         `json:"name"`
+			Switches map[string]any `json:"switches"`
+		} `json:"variants"`
+	}
+	if err := json.Unmarshal([]byte(readRepoFile(t, "docs/benchmarks/qemu-linux-build/matrix-cp4-defaults.json")), &matrix); err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, variant := range matrix.Variants {
+		legacy := strings.HasPrefix(variant.Name, "legacy-")
+		if !legacy && !strings.HasPrefix(variant.Name, "defaults-") {
+			continue
+		}
+		checked++
+		t.Run(variant.Name, func(t *testing.T) {
+			config := defaultsTestConfig(variant.Switches["ubuntu_type"].(string), variant.Switches["arch"].(string))
+			config.LegacyBuildDefaults = legacy
+			source, env := linuxQemuUbuntuDefaults(config, false, noEnv)
+
+			if got := variant.Switches["install_source"]; got != NormalizedInstallSource(source) {
+				t.Errorf("install_source %v, the resolver uses %q", got, NormalizedInstallSource(source))
+			}
+			var switches []string
+			for name, value := range variant.Switches {
+				if strings.HasPrefix(name, "perf_") {
+					switches = append(switches, "PKR_VAR_"+name+"="+fmt.Sprint(value))
+				}
+			}
+			want := slices.Clone(env)
+			slices.Sort(switches)
+			slices.Sort(want)
+			if !slices.Equal(switches, want) {
+				t.Errorf("perf switches\n matrix   %q\n resolver %q", switches, want)
+			}
+		})
+	}
+	if checked != 3 {
+		t.Errorf("checked %d defaults-* and legacy-* variants, want 3", checked)
 	}
 }
