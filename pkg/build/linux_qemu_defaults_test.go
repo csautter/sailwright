@@ -399,6 +399,14 @@ func TestBuildDefaultsMatrixMatchesTheResolver(t *testing.T) {
 			if got := variant.Switches["install_source"]; got != NormalizedInstallSource(source) {
 				t.Errorf("install_source %v, the resolver uses %q", got, NormalizedInstallSource(source))
 			}
+			if legacy {
+				// The opt-out sets no switch; the legacy baseline pins the
+				// historical template defaults instead (see the next test).
+				if len(env) != 0 {
+					t.Errorf("--legacy-defaults sets %q, want no switches", env)
+				}
+				return
+			}
 			var switches []string
 			for name, value := range variant.Switches {
 				if strings.HasPrefix(name, "perf_") {
@@ -416,4 +424,41 @@ func TestBuildDefaultsMatrixMatchesTheResolver(t *testing.T) {
 	if checked != 3 {
 		t.Errorf("checked %d defaults-* and legacy-* variants, want 3", checked)
 	}
+}
+
+// The legacy-server baseline of the build defaults matrix pins the historical
+// perf_* values explicitly. With those pins the installer template must still
+// render the historical installer configuration of the golden fixtures.
+func TestBuildDefaultsMatrixLegacyServerRendersTheHistoricalInstaller(t *testing.T) {
+	t.Parallel()
+
+	var matrix struct {
+		Variants []struct {
+			Name     string         `json:"name"`
+			Switches map[string]any `json:"switches"`
+		} `json:"variants"`
+	}
+	if err := json.Unmarshal([]byte(readRepoFile(t, "docs/benchmarks/qemu-linux-build/matrix-cp4-defaults.json")), &matrix); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{}
+	for _, variant := range matrix.Variants {
+		if variant.Name != "legacy-server" {
+			continue
+		}
+		if variant.Switches["install_source"] != "installer" || variant.Switches["arch"] != "amd64" || variant.Switches["ubuntu_type"] != "server" {
+			t.Fatalf("legacy-server is not an amd64 server installer build: %v", variant.Switches)
+		}
+		for name, value := range variant.Switches {
+			if strings.HasPrefix(name, "perf_") {
+				env["PKR_VAR_"+name] = fmt.Sprint(value)
+			}
+		}
+	}
+	if len(env) == 0 {
+		t.Fatal("legacy-server pins no perf_* switch")
+	}
+	assertQemuSwitches(t, []qemuSwitchCase{
+		{name: "legacy-server pins", golden: "linux-amd64-kvm-server", env: env},
+	})
 }
