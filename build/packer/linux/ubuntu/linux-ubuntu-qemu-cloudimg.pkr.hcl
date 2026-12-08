@@ -72,10 +72,10 @@ variable "is_ci" {
 variable "ubuntu_type" {
   type        = string
   default     = "server"
-  description = "The cloud image install source builds only the server type."
+  description = "The Ubuntu type to build from the cloud image: server or desktop."
   validation {
-    condition     = var.ubuntu_type == "server"
-    error_message = "The cloud image install source supports only ubuntu_type=server; build desktop images with the installer."
+    condition     = contains(["server", "desktop"], var.ubuntu_type)
+    error_message = "The ubuntu_type must be server or desktop."
   }
 }
 
@@ -505,6 +505,7 @@ locals {
   })
   meta_data = templatefile("cloud-init/qemu-cloudimg/meta-data.pkrtpl", {
     instance_id = "sailwright-cloudimg-${uuidv4()}"
+    hostname    = "ubuntu-${var.ubuntu_type}"
   })
   network_config = templatefile("cloud-init/qemu-cloudimg/network-config.pkrtpl", {
     disable_dhcp6 = var.perf_disable_dhcp6
@@ -519,11 +520,22 @@ locals {
     var.perf_initramfs_lz4 ? ["lz4"] : []
   ))
 
+  # Keep in step with desktop_packages in linux-ubuntu-qemu.pkr.hcl, the
+  # installer template; a Go test compares both lists.
+  desktop = var.ubuntu_type == "desktop"
+  desktop_packages = compact(concat(
+    ["ubuntu-desktop-minimal", "gdm3", "network-manager"],
+    var.arch == "amd64" ? ["xserver-xorg-video-qxl"] : []
+  ))
+  # With perf_batch_apt a desktop installs the base and desktop packages in one
+  # transaction in the apt_desktop provisioner, after the upgrade.
+  combined_desktop = var.perf_batch_apt && local.desktop
+
   qemu_source = {
     qemu_binary       = var.arch == "amd64" ? "qemu-system-x86_64" : "qemu-system-aarch64"
-    vm_name           = "linux-ubuntu-server-cloudimg-packer-${var.arch}"
+    vm_name           = "linux-ubuntu-${var.ubuntu_type}-cloudimg-packer-${var.arch}"
     headless          = var.headless
-    output_directory  = var.build_output_dir != "" ? var.build_output_dir : "${local.cache_directory}/ubuntu/qemu-out-ubuntu-server-cloudimg-${var.arch}"
+    output_directory  = var.build_output_dir != "" ? var.build_output_dir : "${local.cache_directory}/ubuntu/qemu-out-ubuntu-${var.ubuntu_type}-cloudimg-${var.arch}"
     qmp_socket_path   = var.qmp_socket_path
     iso_url           = var.iso_url
     iso_checksum      = var.iso_checksum
@@ -626,11 +638,21 @@ locals {
     "echo 'SW_BENCH_PHASE apt_base start'",
     "echo 'Updating package lists...'",
     "sudo -A apt-get${local.apt_options} update -q --error-on=any",
+    ], local.combined_desktop ? [] : [
     "echo 'Installing base packages...'",
     "sudo -A apt-get${local.apt_options} install -y${var.perf_batch_apt ? " --no-install-recommends" : ""} ${join(" ", local.base_packages)}",
   ], local.apt_upgrade_commands, ["echo 'SW_BENCH_PHASE apt_base end'"])
 
-  finalize_environment = [
+  # Runs for desktops only, after apt_base has upgraded the image, so the
+  # desktop packages install at their current versions.
+  apt_desktop_commands = [
+    "echo 'SW_BENCH_PHASE apt_desktop start'",
+    "echo 'Installing desktop environment and graphics integration packages without recommended packages...'",
+    "sudo -A apt-get${local.apt_options} install -y --no-install-recommends ${join(" ", local.combined_desktop ? concat(local.base_packages, local.desktop_packages) : local.desktop_packages)}",
+    "echo 'SW_BENCH_PHASE apt_desktop end'",
+  ]
+
+  finalize_environment = concat([
     "SUDO_ASKPASS=/tmp/askpass.sh",
     "SW_APT_PROXY=${var.perf_apt_proxy != ""}",
     "SW_MASK_APT_TIMERS=${var.perf_mask_apt_timers}",
@@ -644,7 +666,7 @@ locals {
     "SW_RESTORE_BUILD=${local.restore_build && !var.perf_fstrim}",
     "SW_DISABLE_DHCP6=${var.perf_disable_dhcp6}",
     "SW_DISK_SIZE_BYTES=${local.disk_size_bytes}",
-  ]
+  ], local.desktop ? ["SW_UBUNTU_TYPE=desktop"] : [])
 }
 
 source "qemu" "ubuntu" {
@@ -703,6 +725,15 @@ build {
     timeout          = "90m"
   }
 
+  provisioner "shell" {
+    except           = local.desktop ? [] : ["qemu.ubuntu"]
+    environment_vars = concat(local.provisioner_locale_env, ["DEBIAN_FRONTEND=noninteractive", "SUDO_ASKPASS=/tmp/askpass.sh"])
+    inline           = local.apt_desktop_commands
+    max_retries      = 2
+    pause_before     = "10s"
+    timeout          = "120m"
+  }
+
   provisioner "file" {
     source      = "${path.root}/cloud-init/qemu-cloudimg/check-root-size.sh"
     destination = "/tmp/sailwright-check-root-size.sh"
@@ -725,7 +756,7 @@ build {
       "LANG=C.UTF-8",
       "LC_ALL=C",
       "LANGUAGE=",
-      "SW_UBUNTU_TYPE=server",
+      "SW_UBUNTU_TYPE=${var.ubuntu_type}",
       "SW_KEEP_INSTALLER_KERNEL=false",
       "SW_AUTOINSTALL_VIRTUAL_KERNEL=false",
       "SW_VALIDATE_STRICT=${var.perf_validate_strict}",

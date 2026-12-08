@@ -326,6 +326,115 @@ func TestUbuntuCloudImageTemplateAppliesPerfSwitches(t *testing.T) {
 	}
 }
 
+// The cloud image desktop installs the installer desktop's packages with the same
+// apt command, after the server provisioning, and hands the network to
+// NetworkManager in finalize.sh.
+func TestUbuntuCloudImageTemplateRendersDesktop(t *testing.T) {
+	t.Parallel()
+
+	for _, arch := range []string{"amd64", "arm64"} {
+		for _, batch := range []string{"false", "true"} {
+			t.Run(arch+"/perf_batch_apt="+batch, func(t *testing.T) {
+				t.Parallel()
+
+				vars := cloudImageTemplateVars("linux", arch, arch, map[string]string{
+					"ubuntu_type":          "desktop",
+					"perf_batch_apt":       batch,
+					"build_output_dir":     "",
+					"artifact_output_path": "/cache/ubuntu/qemu-ubuntu-desktop-packer-" + arch + ".qcow2",
+				})
+				raw, err := evalCloudImageTemplate(t, vars, `jsonencode({source = local.qemu_source, meta_data = local.meta_data, apt_base = local.apt_base_commands, apt_desktop = local.apt_desktop_commands, base_packages = local.base_packages, desktop_packages = local.desktop_packages, environment = local.finalize_environment})`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var r struct {
+					Source          map[string]any `json:"source"`
+					MetaData        string         `json:"meta_data"`
+					AptBase         []string       `json:"apt_base"`
+					AptDesktop      []string       `json:"apt_desktop"`
+					BasePackages    []string       `json:"base_packages"`
+					DesktopPackages []string       `json:"desktop_packages"`
+					Environment     []string       `json:"environment"`
+				}
+				if err := json.Unmarshal([]byte(raw), &r); err != nil {
+					t.Fatalf("decode %q: %v", raw, err)
+				}
+
+				if got := r.Source["vm_name"]; got != "linux-ubuntu-desktop-cloudimg-packer-"+arch {
+					t.Errorf("vm_name = %v", got)
+				}
+				if got := r.Source["output_directory"]; got != "/cache/ubuntu/qemu-out-ubuntu-desktop-cloudimg-"+arch {
+					t.Errorf("output_directory = %v", got)
+				}
+				if !regexp.MustCompile(`^instance-id: sailwright-cloudimg-[0-9a-f-]{36}\nlocal-hostname: ubuntu-desktop\n$`).MatchString(r.MetaData) {
+					t.Errorf("unexpected meta-data %q", r.MetaData)
+				}
+
+				// Keep the desktop package list in step with the installer template.
+				installer := evalUbuntuQemuJSON(t, "linux-"+arch+"-tcg-desktop", map[string]string{"perf_batch_apt": batch}, nil,
+					`{packages = local.desktop_packages, apt_desktop = local.apt_desktop_commands}`)
+				if fmt.Sprint(r.DesktopPackages) != fmt.Sprint(installer["packages"]) {
+					t.Errorf("desktop packages %v, want the installer list %v", r.DesktopPackages, installer["packages"])
+				}
+				if want := arch == "amd64"; slices.Contains(r.DesktopPackages, "xserver-xorg-video-qxl") != want {
+					t.Errorf("%s desktop packages %v: xserver-xorg-video-qxl expected %t", arch, r.DesktopPackages, want)
+				}
+
+				aptBase := strings.Join(r.AptBase, "\n")
+				assertContainsAll(t, "apt_base", aptBase, "echo 'SW_BENCH_PHASE apt_base start'", "update -q --error-on=any",
+					"SW_BENCH_CLOUDIMG_UPGRADE batch", "full-upgrade -y", "echo 'SW_BENCH_PHASE apt_base end'")
+				if strings.Contains(aptBase, "Installing base packages") == (batch == "true") {
+					t.Errorf("apt_base with perf_batch_apt=%s:\n%s", batch, aptBase)
+				}
+
+				want := r.DesktopPackages
+				if batch == "true" {
+					want = append(slices.Clone(r.BasePackages), r.DesktopPackages...)
+				}
+				install := "sudo -A apt-get" + map[string]string{"true": " -o Acquire::Languages=none", "false": ""}[batch] +
+					" install -y --no-install-recommends " + strings.Join(want, " ")
+				if len(r.AptDesktop) != 4 || r.AptDesktop[0] != "echo 'SW_BENCH_PHASE apt_desktop start'" ||
+					r.AptDesktop[2] != install || r.AptDesktop[3] != "echo 'SW_BENCH_PHASE apt_desktop end'" {
+					t.Errorf("apt_desktop = %q, want the install %q between the phase markers", r.AptDesktop, install)
+				}
+				installerInstall := ""
+				for _, command := range installer["apt_desktop"].([]any) {
+					if strings.Contains(command.(string), " install ") {
+						installerInstall = command.(string)
+					}
+				}
+				// The base list of the combined install has its own parity test.
+				if batch == "false" && installerInstall != install {
+					t.Errorf("desktop install %q differs from the installer's %q", install, installerInstall)
+				}
+
+				if !slices.Contains(r.Environment, "SW_UBUNTU_TYPE=desktop") {
+					t.Errorf("finalize environment %v lacks SW_UBUNTU_TYPE=desktop", r.Environment)
+				}
+			})
+		}
+	}
+
+	server := renderCloudImageTemplate(t, cloudImageTemplateVars("linux", "amd64", "amd64", nil))
+	for _, value := range server.Environment {
+		if strings.HasPrefix(value, "SW_UBUNTU_TYPE=") {
+			t.Errorf("server finalize environment sets %s", value)
+		}
+	}
+
+	// The desktop provisioner runs for desktops only, with the installer's retry
+	// and timeout; validate.sh learns the type from the template.
+	template := readRepoFile(t, ubuntuCloudImageTemplatePath)
+	assertContainsAll(t, "cloud image template", template,
+		"    except           = local.desktop ? [] : [\"qemu.ubuntu\"]\n    environment_vars = concat(local.provisioner_locale_env, [\"DEBIAN_FRONTEND=noninteractive\", \"SUDO_ASKPASS=/tmp/askpass.sh\"])\n    inline           = local.apt_desktop_commands\n    max_retries      = 2\n    pause_before     = \"10s\"\n    timeout          = \"120m\"\n",
+		"\"SW_UBUNTU_TYPE=${var.ubuntu_type}\",",
+	)
+	if apt, finalize := strings.Index(template, "local.apt_desktop_commands"), strings.Index(template, "qemu-cloudimg/finalize.sh\""); apt < 0 || apt > finalize ||
+		strings.Index(template, "local.apt_base_commands\n") > apt {
+		t.Error("the apt_desktop provisioner must run between apt_base and finalize")
+	}
+}
+
 func TestUbuntuCloudImageUpgradeModes(t *testing.T) {
 	t.Parallel()
 
@@ -531,7 +640,7 @@ func TestUbuntuCloudImageTemplateRejectsUnsupportedSettings(t *testing.T) {
 	for _, tc := range []struct {
 		name, invalid, message string
 	}{
-		{"ubuntu_type", "desktop", "supports only ubuntu_type=server"},
+		{"ubuntu_type", "minimal", "must be server or desktop"},
 		{"cidata_iso_path", "", "must name the CIDATA ISO"},
 		{"cloud_disk_size_gib", "3", "whole number of at least 4"},
 		{"cloud_disk_size_gib", "10.5", "whole number of at least 4"},
@@ -612,10 +721,20 @@ func TestValidateInstallSource(t *testing.T) {
 			c.VirtualizationEngine = VirtualizationEngineUtm
 		}},
 		{name: "unknown source", modify: func(c *VirtualMachineConfig) { c.InstallSource = "netboot" }, want: `invalid install source "netboot"`},
-		{name: "desktop", modify: func(c *VirtualMachineConfig) {
+		{name: "desktop on Linux QEMU", modify: func(c *VirtualMachineConfig) {
 			c.InstallSource = InstallSourceCloudImage
 			c.UbuntuType = "desktop"
-		}, want: "only available for the server type"},
+		}},
+		{name: "desktop on macOS UTM", modify: func(c *VirtualMachineConfig) {
+			c.InstallSource = InstallSourceCloudImage
+			c.UbuntuType = "desktop"
+			c.HostOs = HostOsDarwin
+			c.VirtualizationEngine = VirtualizationEngineUtm
+		}, want: "desktop type only on Linux hosts with QEMU"},
+		{name: "unknown type", modify: func(c *VirtualMachineConfig) {
+			c.InstallSource = InstallSourceCloudImage
+			c.UbuntuType = "minimal"
+		}, want: "only available for the server and desktop types"},
 		{name: "other OS", modify: func(c *VirtualMachineConfig) {
 			c.InstallSource = InstallSourceCloudImage
 			c.OS = "windows11"
@@ -777,8 +896,8 @@ func TestRenovateUpdatesUbuntuCloudImagePins(t *testing.T) {
 func TestUbuntuCloudImageDependenciesFollowInstallSource(t *testing.T) {
 	t.Parallel()
 
-	config := func(arch, source string) VirtualMachineConfig {
-		return VirtualMachineConfig{OS: "ubuntu", UbuntuType: "server", Arch: arch, HostOs: HostOsLinux,
+	config := func(ubuntuType, arch, source string) VirtualMachineConfig {
+		return VirtualMachineConfig{OS: "ubuntu", UbuntuType: ubuntuType, Arch: arch, HostOs: HostOsLinux,
 			VirtualizationEngine: VirtualizationEngineQemu, InstallSource: source}
 	}
 	matching := func(vm VirtualMachineConfig) []string {
@@ -790,28 +909,39 @@ func TestUbuntuCloudImageDependenciesFollowInstallSource(t *testing.T) {
 		}
 		return names
 	}
-	for _, arch := range []string{"amd64", "arm64"} {
-		serial, _, err := ubuntuCloudImagePin(arch)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cloudImage := ubuntuCloudImageCacheName(arch, serial)
-		cloud := matching(config(arch, InstallSourceCloudImage))
-		if !slices.Contains(cloud, cloudImage) {
-			t.Errorf("%s cloud image build does not download %s: %v", arch, cloudImage, cloud)
-		}
-		for _, name := range cloud {
-			if strings.Contains(name, "live-server") {
-				t.Errorf("%s cloud image build downloads the installer ISO %s", arch, name)
+	for _, buildType := range []string{"server", "desktop"} {
+		for _, arch := range []string{"amd64", "arm64"} {
+			serial, _, err := ubuntuCloudImagePin(arch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cloudImage := ubuntuCloudImageCacheName(arch, serial)
+			cloud := matching(config(buildType, arch, InstallSourceCloudImage))
+			if !slices.Contains(cloud, cloudImage) {
+				t.Errorf("%s %s cloud image build does not download %s: %v", buildType, arch, cloudImage, cloud)
+			}
+			for _, name := range cloud {
+				if strings.Contains(name, "live-server") {
+					t.Errorf("%s cloud image build downloads the installer ISO %s", arch, name)
+				}
+			}
+			for _, source := range []string{"", InstallSourceInstaller} {
+				if slices.Contains(matching(config(buildType, arch, source)), cloudImage) {
+					t.Errorf("%s installer build downloads the cloud image", arch)
+				}
+			}
+			if arch == "arm64" && !slices.ContainsFunc(cloud, func(name string) bool { return strings.HasPrefix(name, "qemu-efi-aarch64") }) {
+				t.Errorf("arm64 %s cloud image build does not download the AAVMF firmware: %v", buildType, cloud)
 			}
 		}
-		for _, source := range []string{"", InstallSourceInstaller} {
-			if slices.Contains(matching(config(arch, source)), cloudImage) {
-				t.Errorf("%s installer build downloads the cloud image", arch)
-			}
-		}
-		if arch == "arm64" && !slices.ContainsFunc(cloud, func(name string) bool { return strings.HasPrefix(name, "qemu-efi-aarch64") }) {
-			t.Errorf("arm64 cloud image build does not download the AAVMF firmware: %v", cloud)
+	}
+
+	// macOS keeps the cloud image for the server type only.
+	utmDesktop := VirtualMachineConfig{OS: "ubuntu", UbuntuType: "desktop", Arch: "arm64", HostOs: HostOsDarwin,
+		VirtualizationEngine: VirtualizationEngineUtm, InstallSource: InstallSourceCloudImage}
+	for _, name := range matching(utmDesktop) {
+		if strings.Contains(name, "cloudimg") {
+			t.Errorf("macOS desktop downloads the cloud image %s", name)
 		}
 	}
 }
@@ -819,9 +949,9 @@ func TestUbuntuCloudImageDependenciesFollowInstallSource(t *testing.T) {
 func TestBuildReusesArtifactOnlyFromRequestedInstallSource(t *testing.T) {
 	t.Parallel()
 
-	newConfig := func(t *testing.T, source string) (VirtualMachineConfig, string) {
-		artifact := filepath.Join(t.TempDir(), "qemu-ubuntu-server-packer-amd64.qcow2")
-		return VirtualMachineConfig{OS: "ubuntu", UbuntuType: "server", Arch: "amd64", HostOs: HostOsLinux,
+	newConfig := func(t *testing.T, ubuntuType, source string) (VirtualMachineConfig, string) {
+		artifact := filepath.Join(t.TempDir(), "qemu-ubuntu-"+ubuntuType+"-packer-amd64.qcow2")
+		return VirtualMachineConfig{OS: "ubuntu", UbuntuType: ubuntuType, Arch: "amd64", HostOs: HostOsLinux,
 			VirtualizationEngine: VirtualizationEngineQemu, InstallSource: source,
 			ExpectedBuildArtifacts: []string{artifact}}, artifact
 	}
@@ -839,31 +969,34 @@ func TestBuildReusesArtifactOnlyFromRequestedInstallSource(t *testing.T) {
 		{name: "cloud image reused by cloud image", recorded: InstallSourceCloudImage, requested: InstallSourceCloudImage, reuse: true},
 		{name: "cloud image rebuilt for installer", recorded: InstallSourceCloudImage, requested: ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		// The desktop records and compares its install source like the server.
+		for _, ubuntuType := range []string{"server", "desktop"} {
+			t.Run(ubuntuType+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
 
-			config, artifact := newConfig(t, tc.requested)
-			writeTestFile(t, artifact, "image")
-			if !tc.unmarked {
-				// A cloud image marker of this version records the upgrade mode
-				// (see TestBuildReusesCloudImageOnlyWithRequestedUpgradeMode).
-				if err := markBuildArtifactsCompleteWithBuildInputs([]string{artifact}, false, tc.recorded, "batch"); err != nil {
+				config, artifact := newConfig(t, ubuntuType, tc.requested)
+				writeTestFile(t, artifact, "image")
+				if !tc.unmarked {
+					// A cloud image marker of this version records the upgrade mode
+					// (see TestBuildReusesCloudImageOnlyWithRequestedUpgradeMode).
+					if err := markBuildArtifactsCompleteWithBuildInputs([]string{artifact}, false, tc.recorded, "batch"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				reuse, err := checkIfBuildArtifactsExistWithEnv(config, noEnv)
+				if err != nil {
 					t.Fatal(err)
 				}
-			}
-			reuse, err := checkIfBuildArtifactsExistWithEnv(config, noEnv)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if reuse != tc.reuse {
-				t.Errorf("build reuses the artifact = %v, want %v", reuse, tc.reuse)
-			}
-			// Deploys use any usable artifact, whatever it was built from.
-			exists, err := BuildArtifactsExistQuiet(config)
-			if err != nil || !exists {
-				t.Errorf("deploy existence check = %v, %v; want true", exists, err)
-			}
-		})
+				if reuse != tc.reuse {
+					t.Errorf("build reuses the artifact = %v, want %v", reuse, tc.reuse)
+				}
+				// Deploys use any usable artifact, whatever it was built from.
+				exists, err := BuildArtifactsExistQuiet(config)
+				if err != nil || !exists {
+					t.Errorf("deploy existence check = %v, %v; want true", exists, err)
+				}
+			})
+		}
 	}
 }
 
@@ -984,6 +1117,7 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 			name, arch, ubuntuType, diskSize, checksum string
 			virtualSize                                int64
 			wantError, failTool                        string
+			darwinError                                string
 			downloads                                  []string
 			option, optionValue                        string
 			managedPath, managedAlias, omitOutput      bool
@@ -1007,7 +1141,10 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 			{name: "exhaust partial transfers", arch: "amd64", ubuntuType: "server", downloads: []string{"partial", "partial", "partial"}, wantError: "Failed to download the Ubuntu cloud image"},
 			{name: "disk smaller than image", arch: "amd64", ubuntuType: "server", diskSize: "4", virtualSize: 5 << 30, wantError: "smaller than the cloud image"},
 			{name: "invalid disk size", arch: "amd64", ubuntuType: "server", diskSize: "3", wantError: "Invalid cloud disk size"},
-			{name: "desktop", arch: "amd64", ubuntuType: "desktop", wantError: "builds only the server type"},
+			// Only the Linux wrapper builds the desktop from the cloud image.
+			{name: "desktop", arch: "amd64", ubuntuType: "desktop", darwinError: "builds only the server type"},
+			{name: "arm64 desktop", arch: "arm64", ubuntuType: "desktop", darwinError: "builds only the server type"},
+			{name: "managed desktop staged publication", arch: "amd64", ubuntuType: "desktop", managedBuild: true, darwinError: "builds only the server type"},
 		}
 		for _, option := range []struct{ name, value string }{
 			{"perf_amd64_disk_interface", "ide"}, {"perf_export_method", "cp"}, {"perf_minimal_source", "false"},
@@ -1021,6 +1158,9 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 			t.Run(host+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
+				if host == "Darwin" && tc.darwinError != "" {
+					tc.wantError = tc.darwinError
+				}
 				root := cloudImageWrapperFixture(t, script)
 				serial, sha, err := ubuntuCloudImagePin(tc.arch)
 				if err != nil {
@@ -1043,7 +1183,7 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 				buildArgs := filepath.Join(dir, "build.args")
 				artifact := filepath.Join(dir, "output.qcow2")
 				if tc.managedPath || tc.managedBuild {
-					artifact = filepath.Join(root, "cache/ubuntu/qemu-ubuntu-server-packer-amd64.qcow2")
+					artifact = filepath.Join(root, "cache/ubuntu/qemu-ubuntu-"+tc.ubuntuType+"-packer-"+tc.arch+".qcow2")
 				}
 				writeQemuTestFile(t, filepath.Dir(artifact), filepath.Base(artifact), "previous disk", 0o600)
 				outputPath := artifact
@@ -1060,7 +1200,7 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 						t.Fatal(err)
 					}
 					config, err := withStagedBuildArtifacts(VirtualMachineConfig{
-						OS: "ubuntu", UbuntuType: "server", Arch: tc.arch, VirtualizationEngine: VirtualizationEngineQemu,
+						OS: "ubuntu", UbuntuType: tc.ubuntuType, Arch: tc.arch, VirtualizationEngine: VirtualizationEngineQemu,
 						InstallSource: InstallSourceCloudImage, ExpectedBuildArtifacts: []string{artifact},
 					})
 					if err != nil {
@@ -1246,7 +1386,7 @@ func TestUbuntuQemuWrappersPrepareCloudImage(t *testing.T) {
 				assertContainsAll(t, "packer build args", string(data),
 					"iso_url="+image+"\n",
 					"iso_checksum=sha256:"+sha+"\n",
-					"ubuntu_type=server\n",
+					"ubuntu_type="+tc.ubuntuType+"\n",
 					"cloud_disk_size_gib="+strings.TrimSuffix(size, "G")+"\n",
 				)
 				if cidata == "" || strings.HasPrefix(cidata, root) {
@@ -1451,13 +1591,31 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 		t.Skip("the guest validation script needs a Unix shell")
 	}
 	const diskBytes = "21474836480" // 20 GiB
+	desktopFiles := map[string]string{
+		"run/NetworkManager/system-connections/netplan-default.nmconnection": "[connection]\n",
+		"lib/systemd/system/gdm3.service":                                    "",
+	}
 	for _, tc := range []struct {
-		name   string
-		config map[string]string
-		files  map[string]string
-		failed []string
+		name    string
+		desktop bool
+		config  map[string]string
+		files   map[string]string
+		failed  []string
 	}{
 		{name: "sealed image with upstream boot partitions"},
+		{name: "desktop handed over to NetworkManager", desktop: true, files: desktopFiles},
+		{name: "desktop left on systemd-networkd", desktop: true, files: map[string]string{
+			"run/systemd/network/10-netplan-default.network": "[Match]\n",
+			"etc/netplan/50-cloud-init.yaml":                 "network: {}\n",
+		}, config: map[string]string{
+			"TEST_DEFAULT_TARGET": "multi-user.target", "TEST_NM_STATE": "disabled",
+			"TEST_NETWORKD_STATE": "enabled", "TEST_WAIT_ONLINE_STATE": "enabled",
+		}, failed: []string{"display_manager", "default_target", "network_manager", "nm_connection", "networkd_disabled", "cloud_init_netplan"}},
+		{name: "desktop with both network backends", desktop: true, files: map[string]string{
+			"run/NetworkManager/system-connections/netplan-default.nmconnection": "[connection]\n",
+			"run/systemd/network/10-netplan-default.network":                     "[Match]\n",
+			"lib/systemd/system/gdm3.service":                                    "",
+		}, failed: []string{"nm_connection"}},
 		{name: "degraded cloud-init", files: map[string]string{"tmp/sailwright-cloud-init-status": "2\n"}, failed: []string{"cloud_init"}},
 		{name: "cloud-init still enabled and keys left", files: map[string]string{
 			"etc/cloud/cloud-init.disabled": "", "etc/ssh/ssh_host_ed25519_key": "key",
@@ -1476,7 +1634,7 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 
 			dir := t.TempDir()
 			validator := readRepoFile(t, ubuntuQemuSeedDir+"/qemu-server/validate.sh")
-			for _, path := range []string{"/etc/", "/tmp/sailwright-"} {
+			for _, path := range []string{"/etc/", "/tmp/sailwright-", "/run/NetworkManager/", "/run/systemd/network"} {
 				validator = strings.ReplaceAll(validator, path, dir+path)
 			}
 			writeQemuTestFile(t, dir, "tmp/sailwright-check-root-size.sh", readRepoFile(t, ubuntuCloudImageSeedDir+"/check-root-size.sh"), 0o600)
@@ -1501,6 +1659,15 @@ func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 			for name, content := range files {
 				writeQemuTestFile(t, dir, name, content, 0o600)
 			}
+			if _, ok := files["lib/systemd/system/gdm3.service"]; ok {
+				link := filepath.Join(dir, "etc/systemd/system/display-manager.service")
+				if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(dir, "lib/systemd/system/gdm3.service"), link); err != nil {
+					t.Fatal(err)
+				}
+			}
 			const shim = `#!/bin/sh
 case "${0##*/}" in
     sudo) shift; exec "$@" ;;
@@ -1519,6 +1686,10 @@ case "${0##*/}" in
             "show -p LoadState --value sailwright-ssh-host-keys.service") echo "$TEST_HOST_KEY_LOAD" ;;
             "show -p Requires --value ssh.service") echo "$TEST_HOST_KEY_REQUIRES" ;;
             "show -p After --value ssh.service") echo "$TEST_HOST_KEY_AFTER" ;;
+            get-default) echo "$TEST_DEFAULT_TARGET" ;;
+            "is-enabled NetworkManager.service") echo "$TEST_NM_STATE" ;;
+            "is-enabled systemd-networkd.service") echo "$TEST_NETWORKD_STATE" ;;
+            "is-enabled systemd-networkd-wait-online.service") echo "$TEST_WAIT_ONLINE_STATE" ;;
             *) exit 99 ;;
         esac ;;
     ssh-keygen) : > "$7"; : > "$7.pub" ;;
@@ -1541,6 +1712,13 @@ esac
 				"TEST_HOST_KEY_REQUIRES": "sysinit.target sailwright-ssh-host-keys.service",
 				"TEST_HOST_KEY_AFTER":    "network.target sailwright-ssh-host-keys.service ssh.socket",
 				"TEST_PASSWORD_AUTH":     "yes",
+				"TEST_DEFAULT_TARGET":    "graphical.target",
+				"TEST_NM_STATE":          "enabled",
+				"TEST_NETWORKD_STATE":    "disabled",
+				"TEST_WAIT_ONLINE_STATE": "disabled",
+			}
+			if tc.desktop {
+				env["SW_UBUNTU_TYPE"] = "desktop"
 			}
 			for key, value := range tc.config {
 				env[key] = value
@@ -1567,6 +1745,9 @@ esac
 				}
 			}
 			want := []string{"cloud_init", "cloud_init_disabled", "rootfs", "ssh_host_key_unit", "ssh_host_keys", "ssh_password_auth"}
+			if tc.desktop {
+				want = append(want, "display_manager", "default_target", "network_manager", "nm_connection", "networkd_disabled", "cloud_init_netplan")
+			}
 			if !slices.Equal(got, want) || !slices.Equal(failed, tc.failed) {
 				t.Errorf("checks %v failed %v, want checks %v failed %v\n%s", got, failed, want, tc.failed, output)
 			}

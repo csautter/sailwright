@@ -570,6 +570,8 @@ locals {
     "echo 'No export needed for arm64 architecture.'"
   ]
 
+  # Keep in step with desktop_packages in linux-ubuntu-qemu-cloudimg.pkr.hcl;
+  # a Go test compares both lists.
   desktop_packages = compact(concat(
     ["ubuntu-desktop-minimal", "gdm3", "network-manager"],
     var.arch == "amd64" ? ["xserver-xorg-video-qxl"] : []

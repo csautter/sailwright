@@ -4,7 +4,9 @@ The adapter always passes --install-source, the installer too. These tests pin
 the full wrapper invocation of the recorded checkpoint 4 variants, so a change
 of the adapter cannot silently change what an existing matrix runs. The Go
 test TestBuildDefaultsMatrixMatchesTheResolver in pkg/build keeps the
-defaults-* variants of matrix-cp4-defaults.json in step with sailwright build.
+defaults-* variants of matrix-cp4-defaults.json in step with sailwright build,
+and TestDesktopInstallSourceMatricesMatchTheResolver does the same for the
+desktop install source matrices.
 """
 
 from __future__ import annotations
@@ -22,6 +24,10 @@ from scripts.bench.core import load_matrix
 MATRIX_DIR = Path(__file__).resolve().parents[3] / "docs" / "benchmarks" / "qemu-linux-build"
 CP4_AMD64_MATRIX = MATRIX_DIR / "matrix-cp4-amd64.json"
 DEFAULTS_MATRIX = MATRIX_DIR / "matrix-cp4-defaults.json"
+DESKTOP_MATRICES = {
+    "amd64": MATRIX_DIR / "matrix-cp4-desktop-cloudimg.json",
+    "arm64": MATRIX_DIR / "matrix-cp4-desktop-cloudimg-arm64.json",
+}
 
 AMD64_KVM_SWITCHES = {
     "perf_disk_cache",
@@ -132,6 +138,35 @@ class BuildDefaultsMatrixTest(unittest.TestCase):
         self.assertIn("PKR_VAR_perf_disk_cache= ", legacy)
         self.assertIn("PKR_VAR_perf_export_method=cp ", legacy)
         self.assertIn("PKR_VAR_perf_validate_strict=false ", legacy)
+
+
+class DesktopInstallSourceMatrixTest(unittest.TestCase):
+    def test_variants(self) -> None:
+        for arch, accelerator in (("amd64", "kvm"), ("arm64", "tcg")):
+            with self.subTest(arch=arch):
+                matrix = load_matrix(DESKTOP_MATRICES[arch])
+                self.assertEqual((matrix.adapter, matrix.study), ("packer_qemu_ubuntu", "qemu-linux-build"))
+                self.assertEqual([v.name for v in matrix.variants], ["cloudimg-desktop", "installer-desktop"])
+                for variant in matrix.variants:
+                    self.assertEqual(
+                        (variant.switches["arch"], variant.switches["accelerator"], variant.switches["ubuntu_type"]),
+                        (arch, accelerator, "desktop"),
+                    )
+
+    def test_translation(self) -> None:
+        for arch in ("amd64", "arm64"):
+            with self.subTest(arch=arch):
+                cloud = translate(DESKTOP_MATRICES[arch], "cloudimg-desktop")
+                self.assertEqual(list(cloud.args), ["--arch", arch, "--ubuntu-type", "desktop", "--install-source", "cloudimg"])
+                self.assertEqual(cloud.env["PKR_VAR_perf_cloudimg_upgrade"], "batch")
+                for name in ("perf_unsafe_dpkg_io", "perf_batch_apt", "perf_mask_apt_timers"):
+                    self.assertEqual(cloud.env[f"PKR_VAR_{name}"], "true")
+                self.assertTrue(INSTALLER_SWITCHES.isdisjoint(n.removeprefix("PKR_VAR_") for n in cloud.env))
+
+                installer = translate(DESKTOP_MATRICES[arch], "installer-desktop")
+                self.assertEqual(list(installer.args), ["--arch", arch, "--ubuntu-type", "desktop", "--install-source", "installer"])
+                self.assertEqual(installer.env["PKR_VAR_perf_fstrim"], "true")
+        self.assertEqual(translate(DESKTOP_MATRICES["amd64"], "installer-desktop"), translate(DEFAULTS_MATRIX, "defaults-desktop"))
 
 
 if __name__ == "__main__":

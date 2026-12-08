@@ -260,16 +260,22 @@ func ubuntuCloudImageDependency(arch string) WebFileDependency {
 	}
 	path := ubuntuCloudImagePath(arch, serial)
 	related := []VirtualMachineConfig{}
-	for _, host := range []struct {
-		os     HostOsType
-		engine VirtualizationEngine
-	}{{HostOsDarwin, VirtualizationEngineUtm}, {HostOsLinux, VirtualizationEngineQemu}} {
+	// The desktop type builds from the cloud image on Linux hosts only.
+	for _, build := range []struct {
+		os         HostOsType
+		engine     VirtualizationEngine
+		ubuntuType string
+	}{
+		{HostOsDarwin, VirtualizationEngineUtm, "server"},
+		{HostOsLinux, VirtualizationEngineQemu, "server"},
+		{HostOsLinux, VirtualizationEngineQemu, "desktop"},
+	} {
 		related = append(related, VirtualMachineConfig{
 			OS:                   "ubuntu",
-			UbuntuType:           "server",
+			UbuntuType:           build.ubuntuType,
 			Arch:                 arch,
-			HostOs:               host.os,
-			VirtualizationEngine: host.engine,
+			HostOs:               build.os,
+			VirtualizationEngine: build.engine,
 			InstallSource:        InstallSourceCloudImage,
 		})
 	}
@@ -1285,6 +1291,14 @@ func getWebFileDependencies() []WebFileDependency {
 			VirtualMachineConfig{
 				OS:                   "ubuntu",
 				UbuntuType:           "server",
+				Arch:                 "arm64",
+				HostOs:               HostOsLinux,
+				VirtualizationEngine: VirtualizationEngineQemu,
+				InstallSource:        InstallSourceCloudImage,
+			},
+			VirtualMachineConfig{
+				OS:                   "ubuntu",
+				UbuntuType:           "desktop",
 				Arch:                 "arm64",
 				HostOs:               HostOsLinux,
 				VirtualizationEngine: VirtualizationEngineQemu,

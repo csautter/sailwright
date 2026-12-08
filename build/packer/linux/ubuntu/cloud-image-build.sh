@@ -11,7 +11,7 @@ check_cloud_build_options() {
 		fi
 	done
 	if [[ -z "$output" ]]; then
-		echo 'Direct cloudimg builds require --artifact-output-path outside the managed cache. To publish into the cache, use sailwright build ubuntu --type server --install-source cloudimg.' >&2
+		echo "Direct cloudimg builds require --artifact-output-path outside the managed cache. To publish into the cache, use sailwright build ubuntu --type ${ubuntu_type:-server} --install-source cloudimg." >&2
 		return 1
 	fi
 }
@@ -34,7 +34,7 @@ stage_cloud_build() {
 		# The managed filename may be addressed in another case on macOS.
 		case "$(printf '%s' "$artifact_name" | LC_ALL=C tr '[:upper:]' '[:lower:]')" in
 			qemu-ubuntu-*-packer-amd64.qcow2|qemu-ubuntu-*-packer-arm64.qcow2)
-				echo 'To publish a managed cloud artifact, use sailwright build ubuntu --type server --install-source cloudimg.' >&2
+				echo "To publish a managed cloud artifact, use sailwright build ubuntu --type ${ubuntu_type:-server} --install-source cloudimg." >&2
 				return 1
 				;;
 		esac

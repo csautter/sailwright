@@ -105,10 +105,15 @@ func TestBuildCommandRejectsUnsupportedInstallSource(t *testing.T) {
 		name, osName, ubuntuType, source, message string
 	}{
 		{"all targets", "all", "", alchemy_build.InstallSourceCloudImage, "needs a single target"},
-		{"desktop", vm.OS, "desktop", alchemy_build.InstallSourceCloudImage, "only available for the server type"},
+		{"desktop", vm.OS, "desktop", alchemy_build.InstallSourceCloudImage, "desktop type only on Linux hosts with QEMU"},
 		{"unknown source", vm.OS, vm.UbuntuType, "netboot", "invalid install source"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Linux hosts build the desktop from the cloud image; see
+			// TestBuildCommandBuildsLinuxQemuDesktopFromCloudImage.
+			if tc.ubuntuType == "desktop" && vm.HostOs == alchemy_build.HostOsLinux {
+				t.Skip("the cloud image desktop is supported on Linux hosts")
+			}
 			stubPrebuiltOffer(t)
 			built := stubInstallSourceBuild(t, tc.source)
 			arch, osType, buildEngine = vm.Arch, tc.ubuntuType, string(vm.VirtualizationEngine)
@@ -156,6 +161,24 @@ func TestBuildCommandDefaultsLinuxQemuServerToCloudImage(t *testing.T) {
 	// builds locally without the offer.
 	if stubs.prompted || stubs.pulled != "" {
 		t.Errorf("the default cloud image build offered the prebuilt image: prompted=%v pulled=%q", stubs.prompted, stubs.pulled)
+	}
+}
+
+func TestBuildCommandBuildsLinuxQemuDesktopFromCloudImage(t *testing.T) {
+	vm := linuxQemuUbuntuBuildTarget(t, "desktop")
+	stubs := stubPrebuiltOffer(t)
+	stubs.answer = true
+	built := stubInstallSourceBuild(t, alchemy_build.InstallSourceCloudImage)
+	arch, osType, buildEngine = vm.Arch, vm.UbuntuType, ""
+
+	if err := buildCmd.RunE(buildCmd, []string{vm.OS}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(*built) != 1 || (*built)[0].InstallSource != alchemy_build.InstallSourceCloudImage || (*built)[0].UbuntuType != "desktop" {
+		t.Fatalf("runner got %+v, want one cloud image desktop build", *built)
+	}
+	if stubs.prompted || stubs.pulled != "" {
+		t.Errorf("a cloud image desktop build offered the prebuilt image: prompted=%v pulled=%q", stubs.prompted, stubs.pulled)
 	}
 }
 

@@ -77,8 +77,9 @@ func NormalizedInstallSource(installSource string) string {
 }
 
 // ValidateInstallSource rejects install sources the build of config cannot use. The
-// cloud image is available for Ubuntu server builds with the QEMU wrappers only: QEMU
-// on Linux hosts and UTM (QEMU) on macOS hosts.
+// cloud image is available for Ubuntu builds with the QEMU wrappers only: the server
+// type with QEMU on Linux hosts and UTM (QEMU) on macOS hosts, the desktop type with
+// QEMU on Linux hosts.
 func ValidateInstallSource(config VirtualMachineConfig) error {
 	switch NormalizedInstallSource(config.InstallSource) {
 	case InstallSourceInstaller:
@@ -90,13 +91,20 @@ func ValidateInstallSource(config VirtualMachineConfig) error {
 	if config.OS != "ubuntu" {
 		return fmt.Errorf("install source %s is only available for ubuntu, not %s", InstallSourceCloudImage, config.OS)
 	}
-	if config.UbuntuType != "server" {
-		return fmt.Errorf("install source %s is only available for the server type, not %s", InstallSourceCloudImage, config.UbuntuType)
-	}
-	qemuWrapper := (config.HostOs == HostOsLinux && config.VirtualizationEngine == VirtualizationEngineQemu) ||
-		(config.HostOs == HostOsDarwin && config.VirtualizationEngine == VirtualizationEngineUtm)
+	linuxQemu := config.HostOs == HostOsLinux && config.VirtualizationEngine == VirtualizationEngineQemu
+	qemuWrapper := linuxQemu || (config.HostOs == HostOsDarwin && config.VirtualizationEngine == VirtualizationEngineUtm)
 	if !qemuWrapper {
 		return fmt.Errorf("install source %s is only available for QEMU builds, not %s", InstallSourceCloudImage, DisplayVirtualizationEngine(config.VirtualizationEngine))
+	}
+	switch config.UbuntuType {
+	case "server":
+	case "desktop":
+		// Only the Linux QEMU wrapper builds the desktop from the cloud image.
+		if !linuxQemu {
+			return fmt.Errorf("install source %s builds the desktop type only on Linux hosts with QEMU; use --install-source %s", InstallSourceCloudImage, InstallSourceInstaller)
+		}
+	default:
+		return fmt.Errorf("install source %s is only available for the server and desktop types, not %s", InstallSourceCloudImage, config.UbuntuType)
 	}
 	return nil
 }

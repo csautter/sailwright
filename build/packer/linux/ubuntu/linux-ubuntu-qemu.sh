@@ -343,10 +343,6 @@ while [[ $# -gt 0 ]]; do
 	esac
 done
 
-if [[ "$install_source" == "cloudimg" && "$ubuntu_type" != "server" ]]; then
-	echo "The cloudimg install source builds only the server type; build $ubuntu_type with --install-source installer." >&2
-	exit 1
-fi
 if [[ "$install_source" == "cloudimg" ]]; then
 	# shellcheck source=build/packer/linux/ubuntu/cloud-image-build.sh
 	source "$script_dir/cloud-image-build.sh" || exit 1
@@ -391,7 +387,7 @@ packer_cache_dir="${DEV_ALCHEMY_PACKER_CACHE_DIR:-$app_data_dir/packer_cache}"
 if [[ -z "$build_output_dir" ]]; then
 	build_output_dir="$cache_dir/ubuntu/qemu-out-ubuntu-${ubuntu_type}-${arch}"
 	if [[ "$install_source" == "cloudimg" ]]; then
-		build_output_dir="$cache_dir/ubuntu/qemu-out-ubuntu-server-cloudimg-${arch}"
+		build_output_dir="$cache_dir/ubuntu/qemu-out-ubuntu-${ubuntu_type}-cloudimg-${arch}"
 	fi
 fi
 

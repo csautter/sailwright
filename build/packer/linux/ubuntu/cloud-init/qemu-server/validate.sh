@@ -266,6 +266,56 @@ if [ "${SW_INSTALL_SOURCE:-installer}" = cloudimg ]; then
 		check_result ssh_password_auth fail "PasswordAuthentication is not yes"
 	fi
 	rm -rf "$key_dir"
+
+	# A cloud image desktop hands the network from systemd-networkd to
+	# NetworkManager and boots into the display manager.
+	if [ "$SW_UBUNTU_TYPE" = desktop ]; then
+		display_manager_link=$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || true)
+		case "${display_manager_link##*/}" in
+		gdm.service | gdm3.service) check_result display_manager pass "display-manager.service -> ${display_manager_link##*/}" ;;
+		*) check_result display_manager fail "display-manager.service -> ${display_manager_link:-missing}" ;;
+		esac
+
+		default_target=$(systemctl get-default 2>/dev/null || true)
+		if [ "$default_target" = graphical.target ]; then
+			check_result default_target pass graphical.target
+		else
+			check_result default_target fail "default target ${default_target:-unknown}"
+		fi
+
+		network_manager_state=$(systemctl is-enabled NetworkManager.service 2>/dev/null || true)
+		if [ "$network_manager_state" = enabled ]; then
+			check_result network_manager pass "NetworkManager.service enabled"
+		else
+			check_result network_manager fail "NetworkManager.service ${network_manager_state:-unknown}"
+		fi
+
+		nm_connections=$(sudo -A sh -c 'ls /run/NetworkManager/system-connections/netplan-*.nmconnection 2>/dev/null' | wc -l | tr -d ' ')
+		networkd_files=$(sudo -A find /run/systemd/network -type f 2>/dev/null | wc -l | tr -d ' ')
+		if [ "$nm_connections" -gt 0 ] && [ "$networkd_files" = 0 ]; then
+			check_result nm_connection pass "netplan connections for NetworkManager: $nm_connections, networkd files: 0"
+		else
+			check_result nm_connection fail "netplan connections for NetworkManager: $nm_connections, networkd files: $networkd_files"
+		fi
+
+		networkd_enabled=
+		for unit in systemd-networkd.service systemd-networkd-wait-online.service; do
+			if [ "$(systemctl is-enabled "$unit" 2>/dev/null || true)" = enabled ]; then
+				networkd_enabled="$networkd_enabled $unit"
+			fi
+		done
+		if [ -z "$networkd_enabled" ]; then
+			check_result networkd_disabled pass "systemd-networkd and its wait-online unit are not enabled"
+		else
+			check_result networkd_disabled fail "enabled:$networkd_enabled"
+		fi
+
+		if [ -e /etc/netplan/50-cloud-init.yaml ]; then
+			check_result cloud_init_netplan fail "/etc/netplan/50-cloud-init.yaml present"
+		else
+			check_result cloud_init_netplan pass "no cloud-init netplan file"
+		fi
+	fi
 fi
 
 if [ "$SW_VALIDATE_STRICT" = true ]; then

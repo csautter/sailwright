@@ -89,6 +89,11 @@ func TestLinuxQemuUbuntuDefaultsPerArchAndType(t *testing.T) {
 		{"server arm64 explicit installer", "server", "arm64", InstallSourceInstaller, true, InstallSourceInstaller, linuxQemuInstallerArm64Env},
 		{"desktop amd64", "desktop", "amd64", "", false, "", linuxQemuInstallerAmd64Env},
 		{"desktop arm64", "desktop", "arm64", "", false, "", linuxQemuInstallerArm64Env},
+		// An explicit cloud image desktop gets the server's cloud image switches.
+		{"desktop amd64 explicit cloud image", "desktop", "amd64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuServerCloudImageAmd64Env},
+		{"desktop arm64 explicit cloud image", "desktop", "arm64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuServerCloudImageArm64Env},
+		{"desktop amd64 explicit installer", "desktop", "amd64", InstallSourceInstaller, true, InstallSourceInstaller, linuxQemuInstallerAmd64Env},
+		{"desktop arm64 explicit installer", "desktop", "arm64", InstallSourceInstaller, true, InstallSourceInstaller, linuxQemuInstallerArm64Env},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -304,6 +309,8 @@ const (
 	linuxQemuDefaultsInstallerExpr = "jsonencode({inputs = %s, cloudinit = local.cloudinit_commands, apt_base = local.apt_base_commands, finalize = local.finalize_commands, fstrim_provisioner = var.perf_fstrim})"
 	// meta_data is left out: its instance-id is new for every rendering.
 	linuxQemuDefaultsCloudImageExpr = "jsonencode({qemu_args = local.qemu_args[var.arch], source = local.qemu_source, user_data = local.user_data, network_config = local.network_config, cloudinit = local.cloudinit_commands, apt_base = local.apt_base_commands, apt_upgrade = local.apt_upgrade_commands, packages = local.base_packages, environment = local.finalize_environment, fstrim_provisioner = var.perf_fstrim})"
+	// The cloud image desktop adds its desktop install to the server expression.
+	linuxQemuDefaultsCloudImageDesktopExpr = "jsonencode({qemu_args = local.qemu_args[var.arch], source = local.qemu_source, user_data = local.user_data, network_config = local.network_config, cloudinit = local.cloudinit_commands, apt_base = local.apt_base_commands, apt_upgrade = local.apt_upgrade_commands, packages = local.base_packages, apt_desktop = local.apt_desktop_commands, environment = local.finalize_environment, fstrim_provisioner = var.perf_fstrim})"
 )
 
 func envMap(env []string) map[string]string {
@@ -321,20 +328,33 @@ func TestLinuxQemuUbuntuDefaultsMatchGolden(t *testing.T) {
 
 	cases := loadQemuArgvCases(t)
 	inputs := strings.TrimSuffix(strings.TrimPrefix(ubuntuQemuInputsExpression, "jsonencode("), ")")
-	for _, tc := range []struct{ name, ubuntuType, arch string }{
-		{"server-cloudimg-amd64", "server", "amd64"},
-		{"server-cloudimg-arm64", "server", "arm64"},
-		{"desktop-amd64", "desktop", "amd64"},
-		{"desktop-arm64", "desktop", "arm64"},
+	// source is the --install-source of the case; empty means the default.
+	for _, tc := range []struct{ name, ubuntuType, arch, source string }{
+		{"server-cloudimg-amd64", "server", "amd64", ""},
+		{"server-cloudimg-arm64", "server", "arm64", ""},
+		{"desktop-amd64", "desktop", "amd64", ""},
+		{"desktop-arm64", "desktop", "arm64", ""},
+		{"desktop-cloudimg-amd64", "desktop", "amd64", InstallSourceCloudImage},
+		{"desktop-cloudimg-arm64", "desktop", "arm64", InstallSourceCloudImage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			source, env := linuxQemuUbuntuDefaults(defaultsTestConfig(tc.ubuntuType, tc.arch), false, noEnv)
+			config := defaultsTestConfig(tc.ubuntuType, tc.arch)
+			config.InstallSource = tc.source
+			source, env := linuxQemuUbuntuDefaults(config, tc.source != "", noEnv)
 			var raw string
 			var err error
 			if NormalizedInstallSource(source) == InstallSourceCloudImage {
-				raw, err = evalCloudImageTemplateWithEnv(t, cloudImageTemplateVars("linux", tc.arch, tc.arch, nil), envMap(env), linuxQemuDefaultsCloudImageExpr)
+				vars, expr := cloudImageTemplateVars("linux", tc.arch, tc.arch, nil), linuxQemuDefaultsCloudImageExpr
+				if tc.ubuntuType == "desktop" {
+					vars = cloudImageTemplateVars("linux", tc.arch, tc.arch, map[string]string{
+						"ubuntu_type":          "desktop",
+						"artifact_output_path": "/cache/ubuntu/qemu-ubuntu-desktop-packer-" + tc.arch + ".qcow2",
+					})
+					expr = linuxQemuDefaultsCloudImageDesktopExpr
+				}
+				raw, err = evalCloudImageTemplateWithEnv(t, vars, envMap(env), expr)
 			} else {
 				golden := cases.find(t, "linux-"+tc.arch+"-kvm-"+tc.ubuntuType)
 				raw, err = evalUbuntuQemuExpression(t, cases, golden, nil, envMap(env), strings.Replace(linuxQemuDefaultsInstallerExpr, "%s", inputs, 1))
@@ -423,6 +443,88 @@ func TestBuildDefaultsMatrixMatchesTheResolver(t *testing.T) {
 	}
 	if checked != 3 {
 		t.Errorf("checked %d defaults-* and legacy-* variants, want 3", checked)
+	}
+}
+
+type benchMatrixVariant struct {
+	Name     string         `json:"name"`
+	Switches map[string]any `json:"switches"`
+}
+
+func readBenchMatrixVariants(t *testing.T, name string) []benchMatrixVariant {
+	t.Helper()
+	var matrix struct {
+		Variants []benchMatrixVariant `json:"variants"`
+	}
+	if err := json.Unmarshal([]byte(readRepoFile(t, "docs/benchmarks/qemu-linux-build/"+name)), &matrix); err != nil {
+		t.Fatal(err)
+	}
+	return matrix.Variants
+}
+
+// The desktop install source matrices spell out what sailwright build sets for
+// an explicit --type desktop --install-source cloudimg or installer; each
+// variant names its source, so the comparison holds whichever source is the
+// desktop default.
+func TestDesktopInstallSourceMatricesMatchTheResolver(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ matrix, arch, accelerator string }{
+		{"matrix-cp4-desktop-cloudimg.json", "amd64", "kvm"},
+		{"matrix-cp4-desktop-cloudimg-arm64.json", "arm64", "tcg"},
+	} {
+		variants := readBenchMatrixVariants(t, tc.matrix)
+		var names []string
+		for _, variant := range variants {
+			names = append(names, variant.Name)
+			t.Run(tc.matrix+"/"+variant.Name, func(t *testing.T) {
+				source, _ := variant.Switches["install_source"].(string)
+				for name, want := range map[string]any{"arch": tc.arch, "ubuntu_type": "desktop", "accelerator": tc.accelerator,
+					"install_source": strings.TrimSuffix(variant.Name, "-desktop"), "apt_proxy": "off"} {
+					if got := variant.Switches[name]; got != want {
+						t.Errorf("%s = %v, want %v", name, got, want)
+					}
+				}
+
+				config := defaultsTestConfig("desktop", tc.arch)
+				config.InstallSource = source
+				resolved, env := linuxQemuUbuntuDefaults(config, true, noEnv)
+				if NormalizedInstallSource(resolved) != source {
+					t.Errorf("the resolver uses %q for an explicit %q", NormalizedInstallSource(resolved), source)
+				}
+				var switches []string
+				for name, value := range variant.Switches {
+					if strings.HasPrefix(name, "perf_") {
+						switches = append(switches, "PKR_VAR_"+name+"="+fmt.Sprint(value))
+					}
+				}
+				want := slices.Clone(env)
+				slices.Sort(switches)
+				slices.Sort(want)
+				if !slices.Equal(switches, want) {
+					t.Errorf("perf switches\n matrix   %q\n resolver %q", switches, want)
+				}
+			})
+		}
+		if !slices.Equal(names, []string{"cloudimg-desktop", "installer-desktop"}) {
+			t.Errorf("%s variants %q, want cloudimg-desktop and installer-desktop", tc.matrix, names)
+		}
+	}
+
+	// The amd64 installer desktop repeats the checked defaults-desktop variant.
+	var defaultsDesktop, installerDesktop map[string]any
+	for _, variant := range readBenchMatrixVariants(t, "matrix-cp4-defaults.json") {
+		if variant.Name == "defaults-desktop" {
+			defaultsDesktop = variant.Switches
+		}
+	}
+	for _, variant := range readBenchMatrixVariants(t, "matrix-cp4-desktop-cloudimg.json") {
+		if variant.Name == "installer-desktop" {
+			installerDesktop = variant.Switches
+		}
+	}
+	if defaultsDesktop == nil || !reflect.DeepEqual(installerDesktop, defaultsDesktop) {
+		t.Errorf("installer-desktop %v differs from defaults-desktop %v", installerDesktop, defaultsDesktop)
 	}
 }
 

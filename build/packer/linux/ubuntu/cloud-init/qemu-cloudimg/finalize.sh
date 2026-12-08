@@ -58,14 +58,42 @@ fi
 sh /tmp/sailwright-check-root-size.sh "$SW_DISK_SIZE_BYTES"
 
 # Persist a portable network configuration; cloud-init will not run again.
+# A desktop hands the interface to NetworkManager, as the installer desktop
+# does; a server keeps systemd-networkd.
 dhcp6=true
 if [ "${SW_DISABLE_DHCP6:-}" = true ]; then dhcp6=false; fi
-printf 'network:\n  version: 2\n  ethernets:\n    default:\n      match:\n        name: "e*"\n      dhcp4: true\n      dhcp6: %s\n' "$dhcp6" > /tmp/90-sailwright-network.yaml
+if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
+	printf 'network:\n  version: 2\n  renderer: NetworkManager\n  ethernets:\n    default:\n      match:\n        name: "e*"\n      dhcp4: true\n      dhcp6: %s\n' "$dhcp6" > /tmp/90-sailwright-network.yaml
+else
+	printf 'network:\n  version: 2\n  ethernets:\n    default:\n      match:\n        name: "e*"\n      dhcp4: true\n      dhcp6: %s\n' "$dhcp6" > /tmp/90-sailwright-network.yaml
+fi
 sudo -A install -m 600 /tmp/90-sailwright-network.yaml /etc/netplan/90-sailwright-network.yaml
 rm -f /tmp/90-sailwright-network.yaml
 sudo -A rm -f /etc/netplan/50-cloud-init.yaml
+# Only writes the backend configuration under /run; nothing is applied, so the
+# live SSH session keeps its systemd-networkd link until shutdown.
 sudo -A netplan generate
 printf '%s\n' 'network: {config: disabled}' | sudo -A tee /etc/cloud/cloud.cfg.d/99-sailwright-disable-network-config.cfg >/dev/null
+
+if [ "${SW_UBUNTU_TYPE:-server}" = desktop ]; then
+	# netplan must have rendered the interface for NetworkManager only.
+	if ! sudo -A sh -c 'ls /run/NetworkManager/system-connections/netplan-*.nmconnection' >/dev/null 2>&1; then
+		echo 'SW_NETWORK_HANDOVER_FAILED netplan generated no NetworkManager connection under /run/NetworkManager/system-connections' >&2
+		sudo -A ls -la /run/NetworkManager/system-connections /run/systemd/network >&2 || true
+		exit 1
+	fi
+	networkd_files=$(sudo -A find /run/systemd/network -type f 2>/dev/null || true)
+	if [ -n "$networkd_files" ]; then
+		echo "SW_NETWORK_HANDOVER_FAILED systemd-networkd configuration remains: $(printf '%s' "$networkd_files" | tr '\n' ' ')" >&2
+		exit 1
+	fi
+	# Without --now: networkd keeps serving the live SSH session until shutdown.
+	# Disabling it also drops systemd-networkd-wait-online from
+	# network-online.target, so boot does not wait for an idle networkd.
+	sudo -A systemctl enable NetworkManager.service
+	sudo -A systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service
+	sudo -A systemctl set-default graphical.target
+fi
 
 # Persist password authentication independently of the cloud-init drop-in.
 printf '%s\n' 'PasswordAuthentication yes' | sudo -A tee /etc/ssh/sshd_config.d/10-sailwright-password-auth.conf >/dev/null
