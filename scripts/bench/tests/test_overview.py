@@ -20,7 +20,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from scripts.bench import bench, overview, plot
-from scripts.bench.core import load_results
+from scripts.bench.core import BENCH_DIR_ENV, BenchError, default_bench_dir, load_results
 from scripts.bench.schema import validate_result
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "results"
@@ -470,6 +470,46 @@ class MarkdownTest(unittest.TestCase):
                     code, err = run(f, "--markdown-only=" + local, *mode)
                     check(f, code, err, "bench: error: overview: invalid arguments\n")
                     self.assertEqual(sorted(f.root.rglob("*")), before)
+
+    def test_malformed_json_reports_the_real_line_without_content(self) -> None:
+        login = "".join(("bench", "user", "x"))
+        with Fixture() as f:
+            session = sorted(f.results.iterdir())[0]
+            lines = (session / "results.jsonl").read_text(encoding="utf-8").splitlines()
+            # A record per line: break line 3 and leave a value after the break that must not be echoed.
+            (session / "results.jsonl").write_text(
+                "\n".join([*lines[:2], '{"raw_log": "/home/' + login + '/x.log", broken', *lines[3:]]) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(BenchError) as raised:
+                overview.discover_sessions(f.results)
+            self.assertEqual(
+                str(raised.exception), f"{overview.PUBLISHED_RESULTS}/{session.name}/results.jsonl line 3 is not JSON"
+            )
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(f.main("--markdown-only"), 2)
+            self.assertEqual(
+                err.getvalue(),
+                f"bench: error: {overview.PUBLISHED_RESULTS}/{session.name}/results.jsonl line 3 is not JSON\n",
+            )
+            self.assertNotIn(login, err.getvalue())
+            self.assertNotIn(str(f.root), err.getvalue())
+
+    def test_unresolvable_bench_dir_does_not_break_the_overview(self) -> None:
+        # "~name" has no home directory here, so resolving the bench directory raises. The overview never
+        # uses that directory, so it must still write its page and print nothing about local paths.
+        env = {BENCH_DIR_ENV: "~no-such-account-xyz/bench"}
+        with Fixture() as f, mock.patch.dict("os.environ", env):
+            with self.assertRaises(RuntimeError):
+                default_bench_dir()
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = f.main("--markdown-only")
+            self.assertEqual((code, err.getvalue()), (0, ""))
+            self.assertIn(f"wrote {overview.PAGE_NAME}", out.getvalue())
+            self.assertTrue((f.root / overview.PAGE_NAME).is_file())
+            # The other commands still resolve it, and keep failing as before.
+            with self.assertRaises(RuntimeError):
+                bench.main(["plot", "--session", "x"])
 
     def test_unexpected_errors_print_only_their_type(self) -> None:
         login = "".join(("bench", "user", "x"))

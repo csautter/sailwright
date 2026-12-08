@@ -153,7 +153,7 @@ def _reason(exc: OSError) -> str:
     return exc.strerror or type(exc).__name__
 
 
-def cmd_overview(args: argparse.Namespace, bench_dir: Path) -> int:
+def cmd_overview(args: argparse.Namespace, bench_dir: Path | None) -> int:
     """The published overview.md (stdlib only) and overview/*.svg (matplotlib) from every published session.
 
     Input and output locations are fixed: the published results folder and the page next to it.
@@ -193,7 +193,9 @@ def main(argv: list[str] | None = None) -> int:
             parser.print_usage(sys.stderr)
             parser.exit(2, OVERVIEW_ERROR + "unrecognized arguments\n")
         parser.error("unrecognized arguments: " + " ".join(unknown))
-    bench_dir = args.bench_dir or default_bench_dir()
+    # The overview reads and writes only the published study, so it never resolves the bench directory: an
+    # unresolvable $SAILWRIGHT_BENCH_DIR (for example "~no-such-account/x") must not fail it with a traceback.
+    bench_dir = None if args.command == "overview" else args.bench_dir or default_bench_dir()
     handler = {"run": cmd_run, "reparse": cmd_reparse, "plot": cmd_plot, "overview": cmd_overview}[args.command]
     try:
         return handler(args, bench_dir)

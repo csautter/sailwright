@@ -80,6 +80,14 @@ class BenchError(Exception):
     """Invalid input or an unrecoverable harness problem."""
 
 
+class ResultsDecodeError(BenchError):
+    """A ``results.jsonl`` line is not JSON. Carries the file's line number, never any of its content."""
+
+    def __init__(self, filename: str, lineno: int) -> None:
+        super().__init__(f"{filename} line {lineno} is not JSON")
+        self.lineno = lineno
+
+
 @dataclass(frozen=True)
 class Variant:
     name: str
@@ -989,7 +997,11 @@ def load_results(path: Path) -> list[dict[str, Any]]:
     for lineno, line in enumerate(_read_log(path).splitlines(), start=1):
         if not line.strip():
             continue
-        record = json.loads(line)
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            # exc.lineno counts within this one line (always 1); report the file's line.
+            raise ResultsDecodeError(path.name, lineno) from exc
         errors = validate_result(record)
         if errors:
             raise BenchError(f"{path.name} line {lineno}: {errors[0]}")

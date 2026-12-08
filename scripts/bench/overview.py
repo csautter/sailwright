@@ -27,7 +27,6 @@ and ``plot``'s fixed SVG settings.
 
 from __future__ import annotations
 
-import json
 import re
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -37,7 +36,15 @@ from typing import Any
 
 from . import plot
 from .adapter import APT_PROXY_MODES, CLOUDIMG_UPGRADE_MODES, INSTALL_SOURCES
-from .core import ARTIFACT_METRIC, REPO_ROOT, RESULTS_FILE, BenchError, _is_upgrade_mode_detail, load_results
+from .core import (
+    ARTIFACT_METRIC,
+    REPO_ROOT,
+    RESULTS_FILE,
+    BenchError,
+    ResultsDecodeError,
+    _is_upgrade_mode_detail,
+    load_results,
+)
 
 PUBLISHED_STUDY = "docs/benchmarks/qemu-linux-build"
 STUDY_DIR = REPO_ROOT / PUBLISHED_STUDY
@@ -187,7 +194,7 @@ def discover_sessions(results_dir: Path) -> list[tuple[Session, list[dict[str, A
         elif (path / RESULTS_FILE).is_file():
             try:
                 records = load_results(path / RESULTS_FILE)
-            except json.JSONDecodeError as exc:
+            except ResultsDecodeError as exc:
                 raise BenchError(f"{PUBLISHED_RESULTS}/{path.name}/{RESULTS_FILE} line {exc.lineno} is not JSON") from exc
             except BenchError as exc:
                 raise BenchError(
