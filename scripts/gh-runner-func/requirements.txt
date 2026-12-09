@@ -15,9 +15,9 @@ azure-functions==1.26.0 \
     --hash=sha256:4d97c30716a14db3b584dfe0dd72df5ea38adb922ad5ca046e4b0af0a309ddcb \
     --hash=sha256:f4aad4a401bdc7833cce4c17352ce410fc4e419dcc6ece5f02247fdee3fbb838
     # via -r requirements.in
-azure-identity==1.27.0 \
-    --hash=sha256:6a4c50e25e8e9a47b324a95ad024897e56cb3c6241e0094e93b126a2bf71edc5 \
-    --hash=sha256:92fd2a93c0d2f777dac6c04e5fd7d5734f6643582b983544ef66b4575844e46d
+azure-identity==1.27.1 \
+    --hash=sha256:27f2bab0b12b159128ea9d8c3b4afeb4b15254f042d8935f031f953b27454e23 \
+    --hash=sha256:a6b87817ee08c59e79bc082698b247ab26ee9db368322437acb623fb29b21b13
     # via -r requirements.in
 azure-keyvault-secrets==4.12.0 \
     --hash=sha256:435ea0abb5280baaad9553da7a19e73e1b581048783b852210352bfcb0316aff \
