@@ -66,6 +66,21 @@ func TestUbuntuMacOSQemuWrapperSupportsPackerStartOnlyProbe(t *testing.T) {
 	}
 }
 
+func TestUbuntuQemuWrapperMachineReadableOutputIsOptIn(t *testing.T) {
+	t.Parallel()
+
+	got := readRepoFile(t, ubuntuQemuScriptPath)
+	assertContainsAll(t, ubuntuQemuScriptPath, got,
+		"packer_build_flags=()",
+		`if is_truthy "${DEV_ALCHEMY_PACKER_MACHINE_READABLE:-}"; then`,
+		"packer_build_flags+=(-machine-readable)",
+		`packer build "${packer_build_flags[@]}" "${packer_args[@]}" "$packer_file"`,
+	)
+	if n := strings.Count(got, "-machine-readable"); n != 1 {
+		t.Errorf("expected %q to add -machine-readable only behind the opt-in, found %d occurrences", ubuntuQemuScriptPath, n)
+	}
+}
+
 func TestWindowsQemuScriptPassesSharedTemplateVariables(t *testing.T) {
 	t.Parallel()
 

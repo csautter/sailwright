@@ -1,0 +1,27 @@
+{
+  "adapter": "packer_qemu_ubuntu",
+  "study": "qemu-linux-build",
+  "description": "Checkpoint 3 arm64/TCG re-runs: Ubuntu Server on arm64 under TCG emulation, run with --reps 1 (n = 1), disk usage metrics. Run in a fixed priority order (A2+D1, mapped amd64 cloud image variant, C1+A2+D1, baseline) instead of a shuffled one; the seed passed to the harness was chosen to produce exactly that order. A2 = perf_disk_cache unsafe (arm64 discard and detect-zeroes already default to unmap). D1 = perf_fstrim true. C1 = install_source cloudimg with apt_proxy off. The amd64/KVM cloud image variant c1-a-batch-apt, fastest by median among those that still apply updates (c1-a-off was faster but skips the upgrade; C1 with A2, A3, upgrade mode batch and the apt accelerators perf_unsafe_dpkg_io and perf_batch_apt) is mapped to arm64 without A3 (perf_amd64_net_device), which is amd64-only; A1 does not apply to the cloud image on either architecture. This session has no batch-only arm64 variant, so it does not separate the upgrade mode from the apt accelerators.",
+  "variants": [
+    {
+      "name": "a2-d1",
+      "description": "A2 (perf_disk_cache unsafe) and D1 (guest fstrim) on the installer",
+      "switches": {"arch": "arm64", "ubuntu_type": "server", "accelerator": "tcg", "perf_disk_cache": "unsafe", "perf_fstrim": true}
+    },
+    {
+      "name": "c1-a2-batch-apt",
+      "description": "C1 with A2, upgrade mode batch and the apt accelerators perf_unsafe_dpkg_io and perf_batch_apt (the amd64/KVM cloud image variant c1-a-batch-apt, fastest by median among those that still apply updates, without the amd64-only A3)",
+      "switches": {"arch": "arm64", "ubuntu_type": "server", "accelerator": "tcg", "install_source": "cloudimg", "apt_proxy": "off", "perf_disk_cache": "unsafe", "perf_cloudimg_upgrade": "batch", "perf_unsafe_dpkg_io": true, "perf_batch_apt": true}
+    },
+    {
+      "name": "c1-a2-d1",
+      "description": "C1 combined with A2 (perf_disk_cache unsafe) and D1 (guest fstrim)",
+      "switches": {"arch": "arm64", "ubuntu_type": "server", "accelerator": "tcg", "install_source": "cloudimg", "apt_proxy": "off", "perf_disk_cache": "unsafe", "perf_fstrim": true}
+    },
+    {
+      "name": "baseline",
+      "description": "Every perf switch at its default (installer)",
+      "switches": {"arch": "arm64", "ubuntu_type": "server", "accelerator": "tcg"}
+    }
+  ]
+}

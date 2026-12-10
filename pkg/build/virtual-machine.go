@@ -1,6 +1,7 @@
 package build
 
 import (
+	"fmt"
 	"path"
 	"runtime"
 	"sort"
@@ -49,6 +50,64 @@ type VirtualMachineConfig struct {
 	// several builds run in parallel: Ctrl+C then reaches sailwright, and a prompt in
 	// the build fails instead of stopping it.
 	DetachedFromTerminal bool
+	// InstallSource selects how a QEMU Ubuntu image is installed. Empty means
+	// InstallSourceInstaller; see ValidateInstallSource and ResolveInstallSource.
+	InstallSource string
+	// LegacyBuildDefaults restores the build defaults from before the Linux QEMU
+	// Ubuntu defaults: the installer for both Ubuntu types and no PKR_VAR_perf_*
+	// set by sailwright. LegacyBuildDefaultsEnvVar does the same.
+	LegacyBuildDefaults bool
+}
+
+const (
+	// InstallSourceInstaller installs Ubuntu from the live-server ISO with autoinstall.
+	InstallSourceInstaller = "installer"
+	// InstallSourceCloudImage starts from the pinned Ubuntu cloud image: the default
+	// for Ubuntu server and desktop builds with QEMU on Linux hosts.
+	// macOS server builds can select it explicitly.
+	InstallSourceCloudImage = "cloudimg"
+)
+
+// NormalizedInstallSource returns the install source of config, with empty meaning
+// InstallSourceInstaller.
+func NormalizedInstallSource(installSource string) string {
+	if installSource == "" {
+		return InstallSourceInstaller
+	}
+	return installSource
+}
+
+// ValidateInstallSource rejects install sources the build of config cannot use. The
+// cloud image is available for Ubuntu builds with the QEMU wrappers only: the server
+// type with QEMU on Linux hosts and UTM (QEMU) on macOS hosts, the desktop type with
+// QEMU on Linux hosts.
+func ValidateInstallSource(config VirtualMachineConfig) error {
+	switch NormalizedInstallSource(config.InstallSource) {
+	case InstallSourceInstaller:
+		return nil
+	case InstallSourceCloudImage:
+	default:
+		return fmt.Errorf("invalid install source %q: use %s or %s", config.InstallSource, InstallSourceInstaller, InstallSourceCloudImage)
+	}
+	if config.OS != "ubuntu" {
+		return fmt.Errorf("install source %s is only available for ubuntu, not %s", InstallSourceCloudImage, config.OS)
+	}
+	linuxQemu := config.HostOs == HostOsLinux && config.VirtualizationEngine == VirtualizationEngineQemu
+	qemuWrapper := linuxQemu || (config.HostOs == HostOsDarwin && config.VirtualizationEngine == VirtualizationEngineUtm)
+	if !qemuWrapper {
+		return fmt.Errorf("install source %s is only available for QEMU builds, not %s", InstallSourceCloudImage, DisplayVirtualizationEngine(config.VirtualizationEngine))
+	}
+	switch config.UbuntuType {
+	case "server":
+	case "desktop":
+		// Only the Linux QEMU wrapper builds the desktop from the cloud image.
+		if !linuxQemu {
+			return fmt.Errorf("install source %s builds the desktop type only on Linux hosts with QEMU; use --install-source %s", InstallSourceCloudImage, InstallSourceInstaller)
+		}
+	default:
+		return fmt.Errorf("install source %s is only available for the server and desktop types, not %s", InstallSourceCloudImage, config.UbuntuType)
+	}
+	return nil
 }
 
 func AvailableVirtualMachineConfigs() []VirtualMachineConfig {

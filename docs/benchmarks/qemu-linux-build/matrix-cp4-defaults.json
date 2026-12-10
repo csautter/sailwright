@@ -1,0 +1,54 @@
+{
+  "adapter": "packer_qemu_ubuntu",
+  "study": "qemu-linux-build",
+  "description": "amd64/KVM check of the sailwright build defaults for Ubuntu with QEMU on Linux hosts (docs/adr/0011-linux-qemu-ubuntu-build-defaults.md). The adapter runs the Packer wrapper directly, so every switch that sailwright build sets is spelled out here; a Go test keeps the defaults-* variants in step with the resolver in pkg/build. defaults-server is what sailwright build ubuntu --type server uses: the cloud image with A2 (perf_disk_cache unsafe with perf_disk_discard and perf_disk_detect_zeroes unmap), A3 (perf_amd64_net_device virtio-net-pci), upgrade mode batch and the apt accelerators perf_unsafe_dpkg_io, perf_batch_apt and perf_mask_apt_timers. legacy-server uses the installer and the adapter pins every applicable perf switch to its historical template default. defaults-desktop is the desktop default: the installer with A1 (perf_amd64_disk_interface virtio-scsi), A2, A3 and D1 (perf_fstrim), and no apt accelerators. All variants run at the harness's fixed VM size, the wrapper defaults of 4 CPUs and 4096 MiB memory, not the 8192 MiB that sailwright build passes: they compare the install source and perf settings of the CLI defaults at that fixed size, not the CLI's VM size.",
+  "variants": [
+    {
+      "name": "defaults-server",
+      "description": "sailwright build default for Ubuntu Server on a Linux host: cloud image with A2, A3, upgrade mode batch and the apt accelerators",
+      "switches": {
+        "arch": "amd64",
+        "ubuntu_type": "server",
+        "accelerator": "kvm",
+        "install_source": "cloudimg",
+        "apt_proxy": "off",
+        "perf_disk_cache": "unsafe",
+        "perf_disk_discard": "unmap",
+        "perf_disk_detect_zeroes": "unmap",
+        "perf_amd64_net_device": "virtio-net-pci",
+        "perf_cloudimg_upgrade": "batch",
+        "perf_unsafe_dpkg_io": true,
+        "perf_batch_apt": true,
+        "perf_mask_apt_timers": true
+      }
+    },
+    {
+      "name": "legacy-server",
+      "description": "sailwright build --legacy-defaults for Ubuntu Server: installer with the historical perf defaults pinned by the adapter",
+      "switches": {
+        "arch": "amd64",
+        "ubuntu_type": "server",
+        "accelerator": "kvm",
+        "install_source": "installer",
+        "apt_proxy": "off"
+      }
+    },
+    {
+      "name": "defaults-desktop",
+      "description": "sailwright build default for Ubuntu Desktop on a Linux host: installer with A1, A2, A3 and D1, no apt accelerators",
+      "switches": {
+        "arch": "amd64",
+        "ubuntu_type": "desktop",
+        "accelerator": "kvm",
+        "install_source": "installer",
+        "apt_proxy": "off",
+        "perf_amd64_disk_interface": "virtio-scsi",
+        "perf_disk_cache": "unsafe",
+        "perf_disk_discard": "unmap",
+        "perf_disk_detect_zeroes": "unmap",
+        "perf_amd64_net_device": "virtio-net-pci",
+        "perf_fstrim": true
+      }
+    }
+  ]
+}

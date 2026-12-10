@@ -262,8 +262,12 @@ sailwright provision ubuntu --type server --arch amd64
 If you are targeting Windows and remote access is not configured yet, start
 with [Windows Ansible Access](./docs/windows-ansible-access.md).
 
-On Linux and macOS, an interactive `sailwright build ubuntu ...` offers to pull
-the published image instead of building locally (default: build locally).
+On Linux, `sailwright build ubuntu` defaults to the cloud image for amd64 and
+arm64 QEMU server and desktop builds. Cloud-image builds run locally.
+Interactive installer builds on Linux and macOS offer to pull the published
+image, with a local build as the default response.
+[Linux build defaults](./build/packer/linux/ubuntu/README.md#linux-build-defaults)
+
 When you want to share reusable build artifacts through an OCI registry instead
 of rebuilding them locally, use `sailwright push` and `sailwright pull`; see the
 [OCI build artifact registry workflow](./docs/testing-workflows.md#oci-build-artifact-registry-workflow).
@@ -309,6 +313,9 @@ next level of detail:
   agents in a devcontainer drive Sailwright on the host through an MCP gateway
   with host-side approval
 - [Host Test Protocol](./docs/host-test-protocol.md) for preparing and starting a requested host test
+- [Benchmark Harness](./scripts/bench/README.md) for repeatable, adapter-based benchmark studies (`make test-bench`)
+- [Benchmarks](./docs/benchmarks/README.md) for the benchmark studies, their method and results
+- [Linux QEMU Ubuntu build defaults](./docs/adr/0011-linux-qemu-ubuntu-build-defaults.md) for the install source and switches `sailwright build` uses on Linux hosts
 - [Demo Recordings](./docs/demo-recordings.md) for how the quick-start
   recordings and website terminal demo are produced
 - [Managed Application Data](./docs/managed-application-data.md) for cache,

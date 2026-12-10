@@ -4,7 +4,8 @@
 #
 # Checks host/container CPU architecture, /dev/kvm presence and read/write
 # permissions, DEV_ALCHEMY_LIBVIRT_URI, and required QEMU/libvirt/TPM/ISO
-# tooling. When /dev/kvm is unavailable, prints actionable host-matrix
+# tooling, including the cross-architecture QEMU emulator that runs the other
+# guest architecture under TCG. When /dev/kvm is unavailable, prints actionable host-matrix
 # guidance (including the macOS gateway path for hosts without nested KVM).
 #
 # Exit codes:
@@ -63,10 +64,12 @@ case "$RAW_ARCH" in
     x86_64|amd64)
         NORM_ARCH="amd64"
         QEMU_BIN="qemu-system-x86_64"
+        CROSS_QEMU_BIN="qemu-system-aarch64"
         ;;
     aarch64|arm64)
         NORM_ARCH="arm64"
         QEMU_BIN="qemu-system-aarch64"
+        CROSS_QEMU_BIN="qemu-system-x86_64"
         ;;
     *)
         echo "kvm-preflight: unsupported CPU architecture '${RAW_ARCH}' (supported: amd64/x86_64, arm64/aarch64)" >&2
@@ -142,6 +145,7 @@ fi
 
 required_tools=(
     "$QEMU_BIN"
+    "$CROSS_QEMU_BIN"
     qemu-img
     virsh
     virt-install

@@ -441,10 +441,11 @@ the pull stops the command. The pull is anonymous and ignores Docker
 credentials, because the images are public. The offer is skipped when the
 artifact already exists, with `--no-cache` or `--no-prebuilt`, when
 `SAILWRIGHT_NO_PREBUILT_OFFER` is set to a non-empty value, for `build all`,
-and when stdin is not a terminal (including `/dev/null` and agent gateway
-jobs). `scripts/quickstart.sh` sets `SAILWRIGHT_NO_PREBUILT_OFFER=1` when it
-records a session without a terminal on stdin, because the recorder would
-otherwise give the build a terminal nobody can answer.
+for cloud image builds, and with noninteractive input such as `/dev/null`
+or agent gateway jobs. `--install-source installer` selects an installer build.
+`scripts/quickstart.sh` sets `SAILWRIGHT_NO_PREBUILT_OFFER=1` when it records a
+session without a terminal on stdin, because the recorder would otherwise
+give the build a terminal nobody can answer. [Linux build defaults](adr/0011-linux-qemu-ubuntu-build-defaults.md)
 
 For HTTPS registries with an internal or self-signed certificate, prefer adding
 the registry CA with `--ca-file /path/to/ca.pem`. For short-lived testing

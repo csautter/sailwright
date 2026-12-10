@@ -1,0 +1,40 @@
+{
+  "adapter": "packer_qemu_ubuntu",
+  "study": "qemu-linux-build",
+  "description": "arm64/TCG comparison of the two install sources of Ubuntu Desktop with QEMU on Linux hosts (docs/adr/0011-linux-qemu-ubuntu-build-defaults.md), the arm64 counterpart of matrix-cp4-desktop-cloudimg.json. The adapter runs the Packer wrapper directly, so every switch that sailwright build sets for an explicit install source is spelled out here; a Go test keeps both variants in step with the resolver in pkg/build. cloudimg-desktop is sailwright build ubuntu --type desktop --arch arm64 --install-source cloudimg: the cloud image with A2 (perf_disk_cache unsafe with perf_disk_discard and perf_disk_detect_zeroes unmap), upgrade mode batch and the apt accelerators perf_unsafe_dpkg_io, perf_batch_apt and perf_mask_apt_timers. installer-desktop is sailwright build ubuntu --type desktop --arch arm64 --install-source installer: the installer with A2 and D1 (perf_fstrim), and no apt accelerators. The amd64-only A1 (perf_amd64_disk_interface) and A3 (perf_amd64_net_device) do not apply. Both variants run at the harness's fixed VM size, the wrapper defaults of 4 CPUs and 4096 MiB memory.",
+  "variants": [
+    {
+      "name": "cloudimg-desktop",
+      "description": "sailwright build --type desktop --arch arm64 --install-source cloudimg on a Linux host: cloud image with A2, upgrade mode batch and the apt accelerators",
+      "switches": {
+        "arch": "arm64",
+        "ubuntu_type": "desktop",
+        "accelerator": "tcg",
+        "install_source": "cloudimg",
+        "apt_proxy": "off",
+        "perf_disk_cache": "unsafe",
+        "perf_disk_discard": "unmap",
+        "perf_disk_detect_zeroes": "unmap",
+        "perf_cloudimg_upgrade": "batch",
+        "perf_unsafe_dpkg_io": true,
+        "perf_batch_apt": true,
+        "perf_mask_apt_timers": true
+      }
+    },
+    {
+      "name": "installer-desktop",
+      "description": "sailwright build --type desktop --arch arm64 --install-source installer on a Linux host: installer with A2 and D1, no apt accelerators",
+      "switches": {
+        "arch": "arm64",
+        "ubuntu_type": "desktop",
+        "accelerator": "tcg",
+        "install_source": "installer",
+        "apt_proxy": "off",
+        "perf_disk_cache": "unsafe",
+        "perf_disk_discard": "unmap",
+        "perf_disk_detect_zeroes": "unmap",
+        "perf_fstrim": true
+      }
+    }
+  ]
+}

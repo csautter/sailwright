@@ -348,6 +348,9 @@ func TestBuildCommandPassesHeadlessToRunner(t *testing.T) {
 
 func TestBuildCommandPrebuiltOfferDecidesWhetherToBuild(t *testing.T) {
 	vms := availableBuildVirtualMachines()
+	t.Setenv(alchemy_build.LegacyBuildDefaultsEnvVar, "")
+	// The offer is made for installer builds only: on Linux hosts Ubuntu
+	// defaults to the cloud image, so ask for the installer there.
 	index := slices.IndexFunc(vms, func(vm alchemy_build.VirtualMachineConfig) bool {
 		return prebuiltArtifactReference(vm) != ""
 	})
@@ -355,6 +358,11 @@ func TestBuildCommandPrebuiltOfferDecidesWhetherToBuild(t *testing.T) {
 		t.Skip("no build target with a published prebuilt image on this host")
 	}
 	vm := vms[index]
+	source := ""
+	if alchemy_build.NormalizedInstallSource(alchemy_build.ResolveInstallSource(vm, false)) != alchemy_build.InstallSourceInstaller {
+		source = alchemy_build.InstallSourceInstaller
+	}
+	setInstallSourceFlag(t, source)
 
 	for _, accept := range []bool{true, false} {
 		t.Run(fmt.Sprintf("accept=%v", accept), func(t *testing.T) {

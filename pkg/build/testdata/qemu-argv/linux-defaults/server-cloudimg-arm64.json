@@ -1,0 +1,162 @@
+{
+  "env": [
+    "PKR_VAR_perf_disk_cache=unsafe",
+    "PKR_VAR_perf_disk_discard=unmap",
+    "PKR_VAR_perf_disk_detect_zeroes=unmap",
+    "PKR_VAR_perf_cloudimg_upgrade=batch",
+    "PKR_VAR_perf_unsafe_dpkg_io=true",
+    "PKR_VAR_perf_batch_apt=true",
+    "PKR_VAR_perf_mask_apt_timers=true"
+  ],
+  "install_source": "cloudimg",
+  "rendering": {
+    "apt_base": [
+      "echo 'SW_BENCH_PHASE apt_base start'",
+      "echo 'Updating package lists...'",
+      "sudo -A apt-get -o Acquire::Languages=none update -q --error-on=any",
+      "echo 'Installing base packages...'",
+      "sudo -A env NEEDRESTART_SUSPEND=1 apt-get -o Acquire::Languages=none install -y --no-install-recommends openssh-server linux-virtual linux-tools-virtual net-tools qemu-guest-agent spice-vdagent linux-tools-generic",
+      "echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'",
+      "apt_logged=0\nwhile :; do\n  apt_states=$(systemctl show --property=ActiveState --value apt-daily.service apt-daily-upgrade.service) || exit 1\n  printf '%s\\n' \"$apt_states\" | grep -Eq '^(active|activating|deactivating|reloading)$' || break\n  # Log the unit states when waiting starts and then at most every 30 seconds.\n  apt_now=$(date +%s)\n  if [ $((apt_now - apt_logged)) -ge 30 ]; then\n    echo \"Waiting for apt-daily jobs to finish: apt-daily.service=$(systemctl is-active apt-daily.service) apt-daily-upgrade.service=$(systemctl is-active apt-daily-upgrade.service)\"\n    apt_logged=$apt_now\n  fi\n  sleep 2\ndone",
+      "sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none full-upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600 -o APT::Get::Always-Include-Phased-Updates=true",
+      "sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none autoremove --purge -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600",
+      "echo 'SW_BENCH_PHASE apt_base end'"
+    ],
+    "apt_upgrade": [
+      "echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'",
+      "apt_logged=0\nwhile :; do\n  apt_states=$(systemctl show --property=ActiveState --value apt-daily.service apt-daily-upgrade.service) || exit 1\n  printf '%s\\n' \"$apt_states\" | grep -Eq '^(active|activating|deactivating|reloading)$' || break\n  # Log the unit states when waiting starts and then at most every 30 seconds.\n  apt_now=$(date +%s)\n  if [ $((apt_now - apt_logged)) -ge 30 ]; then\n    echo \"Waiting for apt-daily jobs to finish: apt-daily.service=$(systemctl is-active apt-daily.service) apt-daily-upgrade.service=$(systemctl is-active apt-daily-upgrade.service)\"\n    apt_logged=$apt_now\n  fi\n  sleep 2\ndone",
+      "sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none full-upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600 -o APT::Get::Always-Include-Phased-Updates=true",
+      "sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none autoremove --purge -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600"
+    ],
+    "cloudinit": [
+      "echo 'SW_BENCH_PHASE cloudinit start'",
+      "printf '#!/bin/sh\necho '\"'\"'P@ssw0rd!'\"'\"'\n' \u003e /tmp/askpass.sh \u0026\u0026 chmod +x /tmp/askpass.sh",
+      "echo 'Waiting for cloud-init to finish...'",
+      "cloud_init_rc=0; sudo -A cloud-init status --wait \u003e/dev/null || cloud_init_rc=$?; echo \"$cloud_init_rc\" \u003e /tmp/sailwright-cloud-init-status",
+      "if [ \"$cloud_init_rc\" -ne 0 ]; then echo \"cloud-init finished with exit code $cloud_init_rc\" \u003e\u00262; sudo -A cloud-init status --long || true; sudo -A tail -n 60 /var/log/cloud-init.log /var/log/cloud-init-output.log || true; exit 1; fi",
+      "sudo -A systemctl stop apt-daily.timer apt-daily-upgrade.timer",
+      "sudo -A systemctl mask --runtime apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service",
+      "apt_logged=0\nwhile systemctl is-active --quiet apt-daily.service apt-daily-upgrade.service; do\n  apt_now=$(date +%s)\n  if [ $((apt_now - apt_logged)) -ge 30 ]; then\n    echo \"Waiting for apt-daily jobs to finish: apt-daily.service=$(systemctl is-active apt-daily.service) apt-daily-upgrade.service=$(systemctl is-active apt-daily-upgrade.service)\"\n    apt_logged=$apt_now\n  fi\n  sleep 2\ndone",
+      "printf '%s\n' 'force-unsafe-io' | sudo -A tee /etc/dpkg/dpkg.cfg.d/99-sailwright-build-io \u003e/dev/null",
+      "printf '%s\n' 'man-db man-db/auto-update boolean false' | sudo -A debconf-set-selections",
+      "sudo -A rm -f /var/lib/man-db/auto-update",
+      "echo 'SW_BENCH_PHASE cloudinit end'"
+    ],
+    "environment": [
+      "SUDO_ASKPASS=/tmp/askpass.sh",
+      "SW_APT_PROXY=false",
+      "SW_MASK_APT_TIMERS=true",
+      "SW_APT_UNITS=apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service",
+      "SW_UNSAFE_DPKG_IO=true",
+      "SW_DPKG_IO_CONFIG=/etc/dpkg/dpkg.cfg.d/99-sailwright-build-io",
+      "SW_INITRAMFS_LZ4=false",
+      "SW_INITRAMFS_CONFIG=/etc/initramfs-tools/conf.d/zz-sailwright-build-compress",
+      "SW_RESTORE_BUILD=true",
+      "SW_DISABLE_DHCP6=false",
+      "SW_DISK_SIZE_BYTES=68719476736"
+    ],
+    "fstrim_provisioner": false,
+    "network_config": "version: 2\nethernets:\n  default:\n    match:\n      name: \"e*\"\n    dhcp4: true\n    dhcp6: true\n",
+    "packages": [
+      "openssh-server",
+      "linux-virtual",
+      "linux-tools-virtual",
+      "net-tools",
+      "qemu-guest-agent",
+      "spice-vdagent",
+      "linux-tools-generic"
+    ],
+    "qemu_args": [
+      [
+        "-accel",
+        "kvm"
+      ],
+      [
+        "-netdev",
+        "user,id=user.0,hostfwd=tcp:127.0.0.1:{{ .SSHHostPort }}-:22"
+      ],
+      [
+        "-machine",
+        "virt,highmem=on"
+      ],
+      [
+        "-cpu",
+        "host"
+      ],
+      [
+        "-drive",
+        "file=/cache/qemu-uefi/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd,if=pflash,unit=0,format=raw,readonly=on"
+      ],
+      [
+        "-drive",
+        "file={{ .OutputDir }}/efivars.fd,if=pflash,unit=1,format=raw"
+      ],
+      [
+        "-device",
+        "ramfb"
+      ],
+      [
+        "-smp",
+        "cpus=4,cores=4,sockets=1,threads=1"
+      ],
+      [
+        "-device",
+        "qemu-xhci"
+      ],
+      [
+        "-device",
+        "usb-kbd"
+      ],
+      [
+        "-device",
+        "usb-tablet"
+      ],
+      [
+        "-device",
+        "usb-mouse"
+      ],
+      [
+        "-device",
+        "virtio-blk-pci,drive=disk,serial=deadbeef,bootindex=0"
+      ],
+      [
+        "-drive",
+        "if=none,media=disk,id=disk,format=qcow2,file.filename=/cache/ubuntu/qemu-ubuntu-server-packer-arm64.qcow2,discard=unmap,detect-zeroes=unmap,cache=unsafe"
+      ],
+      [
+        "-drive",
+        "if=none,id=cidata,format=raw,file=/seed/cidata.iso,readonly=true"
+      ],
+      [
+        "-device",
+        "virtio-blk-pci,drive=cidata"
+      ]
+    ],
+    "source": {
+      "cpu_model": "host",
+      "disk_image": true,
+      "display": "none",
+      "efi_boot": true,
+      "efi_drop_efivars": true,
+      "efi_firmware_code": "/cache/qemu-uefi/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd",
+      "efi_firmware_vars": "/cache/qemu-uefi/usr/share/AAVMF/AAVMF_VARS.fd",
+      "format": "qcow2",
+      "headless": true,
+      "iso_checksum": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "iso_url": "/cache/linux/cloud.img",
+      "memory": 4096,
+      "net_device": "virtio-net-pci",
+      "output_directory": "/out",
+      "qemu_binary": "qemu-system-aarch64",
+      "qmp_socket_path": "/qmp.sock",
+      "skip_resize_disk": true,
+      "use_backing_file": true,
+      "vm_name": "linux-ubuntu-server-cloudimg-packer-arm64",
+      "vnc_bind_address": "127.0.0.1",
+      "vnc_port_max": 5959,
+      "vnc_port_min": 5959,
+      "vnc_use_password": true
+    },
+    "user_data": "#cloud-config\n# NoCloud seed for the opt-in cloud image install source. The account, locale and\n# keyboard match the installer seed in ../qemu-server/user-data.pkrtpl. Provisioning\n# persists the network and SSH settings and disables cloud-init before shutdown.\nusers:\n  - name: packer\n    gecos: packer\n    shell: /bin/bash\n    groups: [adm, cdrom, dip, lxd, plugdev, sudo, users]\n    lock_passwd: false\n    passwd: \"$6$K0/99yci1FVwggFy$/v7bEfr0MBcNq6teIkKkTjHMzJo9UE8q0IdrIORqycbldC.WgYtDhVdlEfqNgM7kN/zEuJX1KAr4kRAgHKn/..\" # mkpasswd --method=SHA-512\nssh_pwauth: true\ndisable_root: true\nlocale: de_DE.UTF-8\nkeyboard:\n  layout: de\ntimezone: Etc/UTC\ngrowpart:\n  mode: auto\n  devices: [\"/\"]\nresize_rootfs: true\npackage_update: false\npackage_upgrade: false\n"
+  }
+}

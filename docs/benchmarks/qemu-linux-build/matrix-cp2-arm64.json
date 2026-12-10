@@ -1,0 +1,27 @@
+{
+  "adapter": "packer_qemu_ubuntu",
+  "study": "qemu-linux-build",
+  "description": "Checkpoint 2 arm64/TCG night series: Ubuntu Server on arm64 under TCG emulation, run with --reps 1 (n = 1), disk usage metrics. Run in a fixed priority order (C1, C1+A2+D1, A2+D1, baseline) instead of a shuffled one, so the runs most wanted are done first if the night window ends early; the seed passed to the harness was chosen to produce exactly that order. A2 = perf_disk_cache unsafe (arm64 discard and detect-zeroes already default to unmap). C1 = install_source cloudimg with apt_proxy off. D1 = perf_fstrim true (guest fstrim before shutdown).",
+  "variants": [
+    {
+      "name": "c1-cloudimg",
+      "description": "C1: pinned Ubuntu cloud image instead of the installer, apt proxy off",
+      "switches": {"arch": "arm64", "ubuntu_type": "server", "accelerator": "tcg", "install_source": "cloudimg", "apt_proxy": "off"}
+    },
+    {
+      "name": "c1-a2-d1",
+      "description": "C1 combined with A2 (perf_disk_cache unsafe) and D1 (guest fstrim)",
+      "switches": {"arch": "arm64", "ubuntu_type": "server", "accelerator": "tcg", "install_source": "cloudimg", "apt_proxy": "off", "perf_disk_cache": "unsafe", "perf_fstrim": true}
+    },
+    {
+      "name": "a2-d1",
+      "description": "A2 (perf_disk_cache unsafe) and D1 (guest fstrim) on the installer",
+      "switches": {"arch": "arm64", "ubuntu_type": "server", "accelerator": "tcg", "perf_disk_cache": "unsafe", "perf_fstrim": true}
+    },
+    {
+      "name": "baseline",
+      "description": "Every perf switch at its default (installer)",
+      "switches": {"arch": "arm64", "ubuntu_type": "server", "accelerator": "tcg"}
+    }
+  ]
+}

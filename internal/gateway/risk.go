@@ -103,7 +103,7 @@ func isFlagValue(args []string, i int) bool {
 	case "--all-instances", "--check", "--dry-run", "--yes", "-y", "--headless", "--verbose", "-v", "--no-cache",
 		"--force-winrm-uninstall", "--force-ssh-uninstall", "--plain-http", "--insecure-skip-tls-verify",
 		"--password-stdin", "--no-docker-credentials", "--with-go", "--virtualbox", "--hyperv", "--vagrant", "--refresh", "--json", "--show-password",
-		"--no-gateway", "--require-signature", "--no-prebuilt", "--ask-become-pass", "-K", "--no-ask-become-pass", "--allow-insecure-credentials":
+		"--no-gateway", "--require-signature", "--no-prebuilt", "--legacy-defaults", "--ask-become-pass", "-K", "--no-ask-become-pass", "--allow-insecure-credentials":
 		return false
 	}
 	return true

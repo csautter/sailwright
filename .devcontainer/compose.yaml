@@ -16,6 +16,14 @@ services:
       # delete; keep both off the host bind mount of /root/.codex.
       - codex-tmp:/root/.codex/.tmp
       - codex-runtime-tmp:/root/.codex/tmp
+      # Ubuntu installer ISOs, shared by every devcontainer and Orca workspace
+      # of this repository so each new workspace does not download them again.
+      - linux-iso-cache:/root/.local/share/dev-alchemy/cache/linux
+      # Build benchmark runs (VM disks, logs) on a volume instead of the
+      # container's overlay filesystem, so disk I/O is measured as on a host.
+      - bench-data:/var/lib/sailwright-bench
+    environment:
+      SAILWRIGHT_BENCH_DIR: /var/lib/sailwright-bench
 
 volumes:
   vscode-server-data:
@@ -26,3 +34,7 @@ volumes:
     name: sailwright-codex-tmp
   codex-runtime-tmp:
     name: sailwright-codex-runtime-tmp
+  linux-iso-cache:
+    name: sailwright-linux-iso-cache
+  bench-data:
+    name: sailwright-bench-data

@@ -270,7 +270,26 @@ var (
 	noCache      bool
 	buildVerbose bool
 	buildEngine  string
+	// installSource selects the Ubuntu install source of a QEMU build. Unset
+	// (the flag not changed) means the host-dependent default.
+	installSource string
+	// legacyBuildDefaults restores the build defaults from before the Linux QEMU
+	// Ubuntu defaults; see alchemy_build.LegacyBuildDefaultsEnvVar.
+	legacyBuildDefaults bool
 )
+
+// applyBuildDefaults sets the options of the build command that decide the
+// defaults on vm and resolves its install source: an explicit --install-source
+// wins, otherwise the host-dependent default applies (see
+// alchemy_build.ResolveInstallSource).
+func applyBuildDefaults(vm alchemy_build.VirtualMachineConfig, explicitInstallSource bool) alchemy_build.VirtualMachineConfig {
+	vm.LegacyBuildDefaults = legacyBuildDefaults
+	if explicitInstallSource && alchemy_build.NormalizedInstallSource(installSource) != alchemy_build.InstallSourceInstaller {
+		vm.InstallSource = installSource
+	}
+	vm.InstallSource = alchemy_build.ResolveInstallSource(vm, explicitInstallSource)
+	return vm
+}
 
 func printAvailableBuildCombinations() error {
 	vms := availableBuildVirtualMachines()
@@ -302,12 +321,23 @@ var buildCmd = &cobra.Command{
 You can specify the OS name, type, and architecture.
 Use "all" to build all stable VM configurations for the current host OS.
 
-Interactive Ubuntu builds on Linux and macOS offer to pull the image published
-at ghcr.io/csautter/ubuntu-24 instead of building locally (default: no). Pass
---no-prebuilt or set SAILWRIGHT_NO_PREBUILT_OFFER=1 to skip the offer.
+On Linux hosts, QEMU builds of Ubuntu server and desktop default to the cloud
+image on amd64 and arm64. Each build sets validated Packer performance switches.
+Export PKR_VAR_perf_* variables to override those settings. Use --install-source
+to select the source explicitly.
+--legacy-defaults or SAILWRIGHT_LEGACY_BUILD_DEFAULTS=1 restores all old
+defaults. macOS and Windows hosts keep the installer and the template defaults.
+
+Interactive installer builds of Ubuntu on Linux and macOS offer to pull the
+image published at ghcr.io/csautter/ubuntu-24 instead of building locally
+(default: no). Pass --no-prebuilt or set SAILWRIGHT_NO_PREBUILT_OFFER=1 to skip
+the offer. Cloud image builds always run locally.
 
 Example:
   sailwright build ubuntu --type server --arch amd64
+  sailwright build ubuntu --type server --install-source installer
+  sailwright build ubuntu --type desktop --arch amd64
+  sailwright build ubuntu --type server --legacy-defaults
   sailwright build windows11 --arch arm64
   sailwright build windows11 --arch amd64 --engine hyperv
   sailwright build windows11 --arch amd64 --engine virtualbox
@@ -319,6 +349,13 @@ Example:
 		osName := args[0]
 
 		osType = alchemy_build.TargetType(osName, osType)
+
+		explicitInstallSource := cmd.Flags().Changed("install-source")
+		// The default install source applies to "all" per target; only an explicit
+		// cloud image needs a single target.
+		if osName == "all" && explicitInstallSource && alchemy_build.NormalizedInstallSource(installSource) != alchemy_build.InstallSourceInstaller {
+			return fmt.Errorf("❌ --install-source %s needs a single target, e.g. sailwright build ubuntu --type server", installSource)
+		}
 
 		if osName == "all" {
 			buildableVirtualMachines := availableBuildVirtualMachines()
@@ -338,6 +375,7 @@ Example:
 				// parallel builds run without it so that Ctrl+C reaches sailwright.
 				available_virtual_machines[i].DetachedFromTerminal = parallel > 1
 				available_virtual_machines[i].Headless = headless
+				available_virtual_machines[i] = applyBuildDefaults(available_virtual_machines[i], explicitInstallSource)
 			}
 
 			ctx, stopInterruptHandling := alchemy_build.HandleInterrupts(buildCommandContext(cmd))
@@ -369,13 +407,21 @@ Example:
 		}
 		VirtualMachineConfig.NoCache = noCache
 		VirtualMachineConfig.Verbose = buildVerbose
-
-		pulled, err := offerPrebuiltArtifact(cmd, VirtualMachineConfig)
-		if err != nil {
+		VirtualMachineConfig = applyBuildDefaults(VirtualMachineConfig, explicitInstallSource)
+		if err := alchemy_build.ValidateInstallSource(VirtualMachineConfig); err != nil {
 			return fmt.Errorf("❌ %w", err)
 		}
-		if pulled {
-			return nil
+
+		// The published image comes from the installer, so a cloud image build is always
+		// local; that includes the default cloud image of Ubuntu on Linux hosts.
+		if alchemy_build.NormalizedInstallSource(VirtualMachineConfig.InstallSource) == alchemy_build.InstallSourceInstaller {
+			pulled, err := offerPrebuiltArtifact(cmd, VirtualMachineConfig)
+			if err != nil {
+				return fmt.Errorf("❌ %w", err)
+			}
+			if pulled {
+				return nil
+			}
 		}
 
 		fmt.Printf("🔧 Building VM for OS: %s, Type: %s, Architecture: %s, Engine: %s\n", osName, osType, arch, alchemy_build.DisplayVirtualizationEngine(VirtualMachineConfig.VirtualizationEngine))
@@ -423,5 +469,7 @@ func init() {
 	buildCmd.Flags().BoolVar(&headless, "headless", false, "Run QEMU without a display window, keep Hyper-V builds from opening vmconnect, and do not open a VNC viewer (VNC recording still runs on supported hosts)")
 	buildCmd.Flags().BoolVarP(&buildVerbose, "verbose", "v", false, "Enable verbose Packer logging (sets PACKER_LOG=1)")
 	buildCmd.Flags().BoolVar(&noCache, "no-cache", false, "Force a rebuild even when the build artifact already exists")
+	buildCmd.Flags().StringVar(&installSource, "install-source", "", "Choose installer (live-server ISO) or cloudimg (pinned cloud image) for a QEMU Ubuntu build. Cloud-image desktops require a Linux host. Linux QEMU defaults to cloudimg for server and desktop on amd64 and arm64. macOS, Windows and --legacy-defaults default to installer")
+	buildCmd.Flags().BoolVar(&legacyBuildDefaults, "legacy-defaults", false, "Use the build defaults from before the Linux QEMU Ubuntu defaults: installer for both Ubuntu types and no Packer performance switches set by sailwright (same as "+alchemy_build.LegacyBuildDefaultsEnvVar+"=1)")
 	buildCmd.Flags().BoolVar(&noPrebuiltOffer, "no-prebuilt", false, "Build locally without offering to pull the published Ubuntu image")
 }

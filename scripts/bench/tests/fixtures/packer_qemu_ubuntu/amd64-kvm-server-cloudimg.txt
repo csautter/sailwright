@@ -1,0 +1,68 @@
+SW_BENCH_ADAPTER expect accelerator=kvm
+SW_BENCH_ADAPTER expect ubuntu_type=server
+SW_BENCH_ADAPTER command (cd /repo && DEV_ALCHEMY_PACKER_MACHINE_READABLE=1 PKR_VAR_perf_validate=true bash build/packer/linux/ubuntu/linux-ubuntu-qemu.sh --arch amd64 --ubuntu-type server --install-source cloudimg --headless --build-output-dir /bench/run/packer-output --artifact-output-path /bench/run/qemu-ubuntu-server-packer-amd64.qcow2)
+SW_BENCH_ADAPTER expect apt_proxy=off
+SW_BENCH_ADAPTER expect install_source=cloudimg
++ arch=amd64
++ install_source=cloudimg
++ detect_virtualization_type
++ linux_kvm_is_usable amd64
+KVM acceleration probe succeeded; using hardware acceleration.
+Converting the cloud image to the QCOW2 disk image...
++ qemu-img convert -O qcow2 /cache/linux/ubuntu-24.04-server-cloudimg-20261017-amd64.img /bench/run/qemu-ubuntu-server-packer-amd64.qcow2
++ qemu-img resize /bench/run/qemu-ubuntu-server-packer-amd64.qcow2 64G
++ packer init build/packer/linux/ubuntu/linux-ubuntu-qemu-cloudimg.pkr.hcl
++ packer_build_flags=()
++ is_truthy 1
++ packer_build_flags+=(-machine-readable)
++ packer build -machine-readable -var host_os=linux -var host_arch=amd64 -var use_hardware_acceleration=true -var cache_dir=/cache -var build_output_dir=/bench/run/packer-output -var qmp_socket_path=/tmp/sw-qmp.abc123/qmp.sock -var artifact_output_path=/bench/run/qemu-ubuntu-server-packer-amd64.qcow2 -var iso_url=/cache/linux/ubuntu-24.04-server-cloudimg-20261017-amd64.img -var iso_checksum=sha256:00 -var ubuntu_type=server -var headless=true -var vnc_port=5901 -var arch=amd64 -var cpus=4 -var memory=4096 -var cidata_iso_path=/tmp/sw-qmp.abc123/cidata.iso -var cloud_disk_size_gib=64 build/packer/linux/ubuntu/linux-ubuntu-qemu-cloudimg.pkr.hcl
+1764930001,,ui,say,==> qemu.ubuntu: Retrieving ISO
+1764930001,,ui,say,==> qemu.ubuntu: Trying /cache/linux/ubuntu-24.04-server-cloudimg-20261017-amd64.img
+1764930002,,ui,say,==> qemu.ubuntu: Copying hard drive...
+1764930005,,ui,say,==> qemu.ubuntu: Starting VM%!(PACKER_COMMA) booting disk image
+1764930005,,ui,say,==> qemu.ubuntu: Waiting 5s for boot...
+1764930010,,ui,say,==> qemu.ubuntu: Using SSH communicator to connect: vm-host
+1764930010,,ui,say,==> qemu.ubuntu: Waiting for SSH to become available...
+1764930052,,ui,say,==> qemu.ubuntu: Connected to SSH!
+1764930052,,ui,say,==> qemu.ubuntu: Pausing 10s before the next provisioner...
+1764930062,,ui,say,==> qemu.ubuntu: Provisioning with shell script: /tmp/packer-shell111
+1764930062,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE cloudinit start
+1764930063,,ui,message,    qemu.ubuntu: Waiting for cloud-init to finish...
+1764930090,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE cloudinit end
+1764930100,,ui,say,==> qemu.ubuntu: Pausing 10s before the next provisioner...
+1764930110,,ui,say,==> qemu.ubuntu: Provisioning with shell script: /tmp/packer-shell222
+1764930110,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE apt_base start
+1764930111,,ui,message,    qemu.ubuntu: Updating package lists...
+1764930150,,ui,message,    qemu.ubuntu: Installing base packages...
+1764930260,,ui,message,    qemu.ubuntu: Installing security updates...
+1764930300,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE apt_base end
+1764930310,,ui,say,==> qemu.ubuntu: Provisioning with shell script: build/packer/linux/ubuntu/cloud-init/qemu-cloudimg/finalize.sh
+1764930310,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE finalize start
+1764930311,,ui,message,    qemu.ubuntu: Disk /dev/vda: disk=68719476736 partition=68602019328 filesystem=67444994048 expected_disk=68719476736
+1764930325,,ui,message,    qemu.ubuntu: SW_BENCH_PHASE finalize end
+1764930326,,ui,say,==> qemu.ubuntu: Provisioning with shell script: build/packer/linux/ubuntu/cloud-init/qemu-server/validate.sh
+1764930327,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK kernel pass running=6.8.0-90-generic next_boot=6.8.0-90-generic virtual_image=6.8.0-90-generic
+1764930327,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK systemd pass running
+1764930327,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK network pass IPv4 address and default route present
+1764930327,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK dns pass apt mirror lookup succeeded
+1764930327,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK guest_agent pass state=inactive enablement=static awaiting virtio port
+1764930327,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK apt_timers pass no build masks
+1764930327,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK apt_proxy pass no apt proxy settings
+1764930327,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK dpkg_io pass build override absent
+1764930327,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK man_db pass automatic updates enabled
+1764930327,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK initramfs pass build compression override absent
+1764930328,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK cloud_init pass status exit 0
+1764930328,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK cloud_init_disabled pass cloud-init.disabled present
+1764930328,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK rootfs pass disk=68719476736 filesystem=67444994048 expected_disk=68719476736
+1764930328,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK ssh_host_key_unit pass enabled
+1764930328,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK ssh_host_keys pass no host keys in the image
+1764930328,,ui,message,    qemu.ubuntu: SW_BENCH_CHECK ssh_password_auth pass PasswordAuthentication yes
+1764930330,,ui,say,==> qemu.ubuntu: Gracefully halting virtual machine...
+1764930342,,ui,say,Build 'qemu.ubuntu' finished after 5 minutes 41 seconds.
+1764930342,,ui,say,\n==> Wait completed after 5 minutes 41 seconds
+1764930342,,ui,say,\n==> Builds finished. The artifacts of successful builds are:
+1764930342,qemu.ubuntu,artifact-count,1
+1764930342,qemu.ubuntu,artifact,0,builder-id,transcend.qemu
++ packer_rc=0
++ rm -rf /bench/run/packer-output
++ cleanup_qmp_socket_dir
