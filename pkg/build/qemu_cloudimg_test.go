@@ -2077,6 +2077,21 @@ func TestUbuntuCloudImageSSHHostKeyUnitGraph(t *testing.T) {
 	}
 }
 
+// isDeadlineKillStatus reports whether status is one of the encodings the
+// timeout shim records when the diagnostic resolver is killed at its ten
+// second deadline. The shim delegates to a host GNU timeout on Linux, which
+// exits with 124 when a command reaches its deadline, or with 137 (128+9)
+// when the command was sent the KILL signal; a coreutils build that kills
+// the whole process group is itself terminated by SIGKILL. The shim's Python
+// fallback kills the resolver's process group with SIGKILL as well, and
+// Python represents a child terminated by signal N as -N, so either SIGKILL
+// death is recorded as -9, that is -int(syscall.SIGKILL). Any other status
+// means the resolver was not killed at the deadline; 0 would mean it ran to
+// completion.
+func isDeadlineKillStatus(status int) bool {
+	return status == 124 || status == 137 || status == -int(syscall.SIGKILL)
+}
+
 func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
@@ -2259,7 +2274,12 @@ case "${0##*/}" in
         if [ "$*" = "dns" ] && [ -n "$TEST_SLOW_DIAG_DNS" ]; then
             trap '' TERM
             echo 'diagnostic resolver started'
-            sleep 30
+            # Keep the blocking sleep off the inherited diagnostic pipes. A
+            # host timeout that kills only this shell (older coreutils) would
+            # leave the child holding the pipeline, and the test output pipe
+            # with it, for the sleep's full 30s instead of closing when the
+            # resolver dies at its 10s deadline.
+            sleep 30 >/dev/null 2>&1
             echo 'diagnostic resolver finished'
         fi
         [ "$*" = "dns ens3" ] || exit 0
@@ -2351,7 +2371,7 @@ esac
 				} else if err := json.Unmarshal(data, &timing); err != nil {
 					t.Errorf("decode diagnostic resolver timing: %v", err)
 				} else if !slices.Equal(timing.Args, []string{"--signal=KILL", "10", "resolvectl", "dns"}) ||
-					timing.Status != -int(syscall.SIGKILL) || timing.Seconds < 9 || timing.Seconds >= 20 {
+					!isDeadlineKillStatus(timing.Status) || timing.Seconds < 9 || timing.Seconds >= 20 {
 					t.Errorf("diagnostic resolver was not killed near its ten-second deadline: %+v", timing)
 				}
 			}
