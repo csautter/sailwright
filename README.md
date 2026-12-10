@@ -262,10 +262,12 @@ sailwright provision ubuntu --type server --arch amd64
 If you are targeting Windows and remote access is not configured yet, start
 with [Windows Ansible Access](./docs/windows-ansible-access.md).
 
-On Linux and macOS, interactive installer builds with `sailwright build ubuntu`
-offer to pull the published image. The default is to build locally, and
-cloud-image builds always run locally.
+On Linux, `sailwright build ubuntu` defaults to the cloud image for amd64 and
+arm64 QEMU server and desktop builds. Cloud-image builds run locally.
+Interactive installer builds on Linux and macOS offer to pull the published
+image, with a local build as the default response.
 [Linux build defaults](./build/packer/linux/ubuntu/README.md#linux-build-defaults)
+
 When you want to share reusable build artifacts through an OCI registry instead
 of rebuilding them locally, use `sailwright push` and `sailwright pull`; see the
 [OCI build artifact registry workflow](./docs/testing-workflows.md#oci-build-artifact-registry-workflow).

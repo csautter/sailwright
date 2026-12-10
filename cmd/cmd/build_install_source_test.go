@@ -182,30 +182,24 @@ func TestBuildCommandBuildsLinuxQemuDesktopFromCloudImage(t *testing.T) {
 	}
 }
 
-func TestBuildCommandDefaultsLinuxQemuDesktopPerArch(t *testing.T) {
+func TestBuildCommandDefaultsLinuxQemuDesktopToCloudImage(t *testing.T) {
 	vm := linuxQemuUbuntuBuildTarget(t, "desktop")
-	for _, tc := range []struct {
-		arch       string
-		wantSource string
-		wantOffer  bool
-	}{
-		{"amd64", "", true},
-		{"arm64", alchemy_build.InstallSourceCloudImage, false},
-	} {
-		t.Run(tc.arch, func(t *testing.T) {
+	for _, targetArch := range []string{"amd64", "arm64"} {
+		t.Run(targetArch, func(t *testing.T) {
 			stubs := stubPrebuiltOffer(t)
+			stubs.answer = true
 			built := stubInstallSourceBuild(t, "")
-			arch, osType, buildEngine = tc.arch, vm.UbuntuType, ""
+			arch, osType, buildEngine = targetArch, vm.UbuntuType, ""
 
 			if err := buildCmd.RunE(buildCmd, []string{vm.OS}); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if len(*built) != 1 || (*built)[0].Arch != tc.arch || (*built)[0].UbuntuType != "desktop" ||
-				(*built)[0].InstallSource != tc.wantSource {
-				t.Fatalf("runner got %+v, want one %s desktop build with install source %q", *built, tc.arch, tc.wantSource)
+			if len(*built) != 1 || (*built)[0].Arch != targetArch || (*built)[0].UbuntuType != "desktop" ||
+				(*built)[0].InstallSource != alchemy_build.InstallSourceCloudImage {
+				t.Fatalf("runner got %+v, want one %s cloud image desktop build", *built, targetArch)
 			}
-			if stubs.prompted != tc.wantOffer || stubs.pulled != "" {
-				t.Errorf("prebuilt image prompted=%v, pulled=%q, want prompted=%v with no pull", stubs.prompted, stubs.pulled, tc.wantOffer)
+			if stubs.prompted || stubs.pulled != "" {
+				t.Errorf("the default cloud image desktop offered the prebuilt image: prompted=%v pulled=%q", stubs.prompted, stubs.pulled)
 			}
 		})
 	}
@@ -215,7 +209,7 @@ func TestBuildCommandKeepsExplicitInstallerForLinuxQemuDesktop(t *testing.T) {
 	vm := linuxQemuUbuntuBuildTarget(t, "desktop")
 	stubs := stubPrebuiltOffer(t)
 	built := stubInstallSourceBuild(t, alchemy_build.InstallSourceInstaller)
-	arch, osType, buildEngine = vm.Arch, vm.UbuntuType, ""
+	arch, osType, buildEngine = "amd64", vm.UbuntuType, ""
 
 	if err := buildCmd.RunE(buildCmd, []string{vm.OS}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -229,7 +223,6 @@ func TestBuildCommandKeepsExplicitInstallerForLinuxQemuDesktop(t *testing.T) {
 }
 
 func TestBuildCommandLegacyDefaultsKeepInstaller(t *testing.T) {
-	vm := linuxQemuUbuntuBuildTarget(t, "server")
 	for _, tc := range []struct {
 		name       string
 		flag       bool
@@ -239,23 +232,26 @@ func TestBuildCommandLegacyDefaultsKeepInstaller(t *testing.T) {
 		{"flag", true, "", true},
 		{"environment", false, "1", false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stubs := stubPrebuiltOffer(t)
-			built := stubInstallSourceBuild(t, "")
-			setLegacyDefaultsFlag(t, tc.flag)
-			t.Setenv(alchemy_build.LegacyBuildDefaultsEnvVar, tc.env)
-			arch, osType, buildEngine = vm.Arch, vm.UbuntuType, ""
+		for _, ubuntuType := range []string{"server", "desktop"} {
+			t.Run(tc.name+"/"+ubuntuType, func(t *testing.T) {
+				vm := linuxQemuUbuntuBuildTarget(t, ubuntuType)
+				stubs := stubPrebuiltOffer(t)
+				built := stubInstallSourceBuild(t, "")
+				setLegacyDefaultsFlag(t, tc.flag)
+				t.Setenv(alchemy_build.LegacyBuildDefaultsEnvVar, tc.env)
+				arch, osType, buildEngine = "amd64", vm.UbuntuType, ""
 
-			if err := buildCmd.RunE(buildCmd, []string{vm.OS}); err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if len(*built) != 1 || (*built)[0].InstallSource != "" || (*built)[0].LegacyBuildDefaults != tc.wantLegacy {
-				t.Fatalf("runner got %+v, want one installer build with LegacyBuildDefaults=%v", *built, tc.wantLegacy)
-			}
-			if !stubs.prompted {
-				t.Error("the legacy installer build no longer offers the prebuilt image")
-			}
-		})
+				if err := buildCmd.RunE(buildCmd, []string{vm.OS}); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if len(*built) != 1 || (*built)[0].InstallSource != "" || (*built)[0].LegacyBuildDefaults != tc.wantLegacy {
+					t.Fatalf("runner got %+v, want one installer build with LegacyBuildDefaults=%v", *built, tc.wantLegacy)
+				}
+				if !stubs.prompted {
+					t.Error("the legacy installer build no longer offers the prebuilt image")
+				}
+			})
+		}
 	}
 }
 
@@ -279,21 +275,23 @@ func TestBuildCommandAllUsesTheDefaultInstallSourcePerTarget(t *testing.T) {
 			if err := buildCmd.RunE(buildCmd, []string{"all"}); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			cloudTargets := 0
+			builtAmd64Desktop := false
 			for _, config := range *built {
 				wantSource := ""
-				cloudImageDefault := config.UbuntuType == "server" ||
-					(config.UbuntuType == "desktop" && config.Arch == "arm64")
-				if tc.wantCloud && config.OS == "ubuntu" && cloudImageDefault {
-					wantSource = alchemy_build.InstallSourceCloudImage
-					cloudTargets++
+				if config.OS == "ubuntu" {
+					if tc.wantCloud {
+						wantSource = alchemy_build.InstallSourceCloudImage
+					}
+					if config.UbuntuType == "desktop" && config.Arch == "amd64" {
+						builtAmd64Desktop = true
+					}
 				}
 				if config.InstallSource != wantSource {
 					t.Errorf("%s/%s/%s: install source %q, want %q", config.OS, config.UbuntuType, config.Arch, config.InstallSource, wantSource)
 				}
 			}
-			if tc.wantCloud && cloudTargets == 0 {
-				t.Errorf("no Ubuntu target in %+v", *built)
+			if !builtAmd64Desktop {
+				t.Errorf("build all omitted the amd64 Ubuntu desktop from %+v", *built)
 			}
 		})
 	}

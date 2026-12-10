@@ -43,17 +43,15 @@ Linux hosts, and keep every other host unchanged.
   QEMU and the guest is Ubuntu. macOS (UTM, through
   `linux-ubuntu-on-macos.sh`), Windows and Hyper-V builds get no new
   environment and no argument change.
-- **Install source.** Linux QEMU server and arm64 desktop builds default to
-  the cloud image. The amd64 desktop defaults to the installer. An explicit
-  `--install-source` always wins. The resolved source is recorded in the
-  artifact marker and used by dependency downloads and the artifact reuse
-  check. An existing installer image is rebuilt once when its default changes
-  to the cloud image.
+- **Install source.** Linux QEMU server and desktop builds on amd64 and arm64
+  default to the cloud image. An explicit `--install-source` always wins.
+  The resolved source is recorded in the artifact marker and used by dependency
+  downloads and the artifact reuse check. An existing installer image is rebuilt
+  once when its default changes to the cloud image.
   [Desktop measurements](#measurements)
-- **`build all`.** The Ubuntu server and arm64 desktop targets use the cloud
-  image, and the amd64 desktop uses the installer. An explicit
-  `--install-source cloudimg` requires a single target. An explicit `installer`
-  applies to every target.
+- **`build all`.** The Linux QEMU Ubuntu server and desktop targets use the
+  cloud image. An explicit `--install-source cloudimg` requires a single target.
+  An explicit `installer` applies to every target.
 - **Prebuilt offer.** The published images come from the installer, so the
   cloud image default builds locally without the offer.
   `--install-source installer` and the opt-out keep the offer.
@@ -62,9 +60,9 @@ Linux hosts, and keep every other host unchanged.
 
 | Build | Install source | Switches |
 |-------|----------------|----------|
-| Server or explicit `--install-source cloudimg`, amd64 | `cloudimg` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci`, `perf_cloudimg_upgrade=batch`, `perf_unsafe_dpkg_io=true`, `perf_batch_apt=true`, `perf_mask_apt_timers=true` |
+| Server or desktop, amd64 | `cloudimg` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci`, `perf_cloudimg_upgrade=batch`, `perf_unsafe_dpkg_io=true`, `perf_batch_apt=true`, `perf_mask_apt_timers=true` |
 | Server or desktop, arm64 | `cloudimg` | as amd64 without `perf_amd64_net_device` |
-| Desktop or explicit `--install-source installer`, amd64 | `installer` | `perf_amd64_disk_interface=virtio-scsi`, `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci`, `perf_fstrim=true` |
+| `--install-source installer`, amd64 | `installer` | `perf_amd64_disk_interface=virtio-scsi`, `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci`, `perf_fstrim=true` |
 | `--install-source installer`, arm64 | `installer` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_fstrim=true` |
 
 `perf_disk_detect_zeroes=unmap` and `perf_fstrim=true` need discard `unmap`.
@@ -126,9 +124,12 @@ exported `PKR_VAR_perf_*` variables still apply, as they always did.
 - **Apt timers are masked only at runtime** (`systemctl mask --runtime`) and
   unmasked in finalization; the cloud image build fails if an apt timer is
   not enabled in the sealed image.
-- **Existing installer images are rebuilt** on the first default server or
-  arm64 desktop build because the artifact marker records a different install
-  source.
+- **`needrestart` is suspended for each explicit package-changing provisioning
+  command** in both Packer templates. `NEEDRESTART_SUSPEND=1` expires with the
+  command. On first use, the deployed VM boots and starts its services normally
+  with the installed packages.
+- **Existing installer images are rebuilt** on the first cloud-image build
+  because the artifact marker records a different install source.
 - **Cloud images are reused only with the requested upgrade mode.** A Linux
   QEMU cloud image build records its effective `perf_cloudimg_upgrade` mode
   (the exported value, else the default `batch`) in the artifact marker and
@@ -162,10 +163,9 @@ server installation, so it can start with package provisioning.
 
 `--install-source cloudimg` also builds the desktop type with QEMU on Linux
 hosts: through `sailwright build`, the Linux wrapper and the benchmark
-adapter. On Linux hosts arm64 desktop builds default to the cloud image and
-amd64 desktop builds default to the installer. Both can select either source
-explicitly. The macOS wrapper (UTM), Windows and Hyper-V still
-build the desktop from the installer only.
+adapter. Linux QEMU desktop builds default to the cloud image on amd64 and
+arm64. Both can select either source explicitly. Desktop builds through the
+macOS wrapper (UTM) and on Windows with Hyper-V use the installer.
 
 - **One template.** `linux-ubuntu-qemu-cloudimg.pkr.hcl` accepts
   `ubuntu_type = desktop`. Every desktop step is conditional, so the server
@@ -293,17 +293,28 @@ package inventories differ like those of the two server images.
 
 ### Measurements
 
-All eight builds passed the harness and independent verification. Times
-are the Packer `total` phase.
+With `needrestart` suspended, the amd64/KVM cloud image took a median of 244 s
+versus 518 s for the installer, a reduction of 274 s (52.9%) in the Packer
+`total` phase. Both variants used the Linux QEMU switches listed above, with
+the apt proxy off. All six builds (three per source) passed the host checks,
+the harness, independent verification and the raw-log check for `needrestart`
+restart blocks. The installer phase took a median of 367 s. The cloud image's
+`apt_desktop` phase took a median of 92 s, down from 399 s in the previous
+amd64 session. These results establish the cloud image as the amd64 desktop
+default. [amd64/KVM repeat results](../benchmarks/qemu-linux-build/results/20261210T084859Z-cp5-amd64-kvm-desktop-cloudimg/notes.md)
+
+The earlier comparisons recorded the following Packer totals. All eight
+historical builds passed the harness and independent verification.
 
 | Variant | amd64/KVM median (3 runs each) | arm64/TCG (1 run each) |
 |---------|------------------------------:|-----------------------:|
 | `installer-desktop` | 550 s | 9,293 s |
 | `cloudimg-desktop` | 569 s | 4,668 s |
 
-On amd64/KVM, the cloud image took 19 s longer at the median, so the installer
-remains the Linux desktop default for amd64. On arm64/TCG, the cloud image
-took 49.8% less time in the single-run comparison, so Linux arm64 desktop
-builds default to the cloud image. The timings apply to these benchmark
-settings. [amd64/KVM results](../benchmarks/qemu-linux-build/results/20261208T170115Z-cp4-amd64-kvm-desktop-cloudimg/notes.md) ·
-[arm64/TCG results](../benchmarks/qemu-linux-build/results/20261208T180134Z-cp4-arm64-tcg-desktop-cloudimg/notes.md)
+The earlier amd64/KVM comparison favored the installer by 19 s at the median.
+[Historical amd64/KVM results](../benchmarks/qemu-linux-build/results/20261208T170115Z-cp4-amd64-kvm-desktop-cloudimg/notes.md)
+
+The repeat session covered amd64 only. The arm64 desktop keeps the cloud-image
+default based on the earlier arm64/TCG comparison, in which it took 49.8% less
+time in one run per source.
+[Historical arm64/TCG results](../benchmarks/qemu-linux-build/results/20261208T180134Z-cp4-arm64-tcg-desktop-cloudimg/notes.md)

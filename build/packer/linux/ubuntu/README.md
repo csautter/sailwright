@@ -176,13 +176,13 @@ Ubuntu with QEMU; see
 
 | Build | Install source | `PKR_VAR_perf_*` set by sailwright |
 |-------|----------------|------------------------------------|
-| Server, arm64 desktop, or amd64 desktop with `--install-source cloudimg` | `cloudimg` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_cloudimg_upgrade=batch`, `perf_unsafe_dpkg_io=true`, `perf_batch_apt=true`, `perf_mask_apt_timers=true` |
-| amd64 desktop, or any Ubuntu build with `--install-source installer` | `installer` | `perf_amd64_disk_interface=virtio-scsi` (amd64 only), `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_fstrim=true` |
+| Server or desktop on amd64 and arm64 | `cloudimg` | `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_cloudimg_upgrade=batch`, `perf_unsafe_dpkg_io=true`, `perf_batch_apt=true`, `perf_mask_apt_timers=true` |
+| Any Ubuntu build with `--install-source installer` | `installer` | `perf_amd64_disk_interface=virtio-scsi` (amd64 only), `perf_disk_cache=unsafe`, `perf_disk_discard=unmap`, `perf_disk_detect_zeroes=unmap`, `perf_amd64_net_device=virtio-net-pci` (amd64 only), `perf_fstrim=true` |
 
 - `--install-source installer` or `--install-source cloudimg` always wins
-  over the default source. With `build all`, Ubuntu server and arm64 desktop
-  targets use the cloud image, and amd64 desktop uses the installer. An
-  explicit `--install-source cloudimg` still needs a single target.
+  over the default source. With `build all`, Linux QEMU Ubuntu server and
+  desktop targets use the cloud image. An explicit `--install-source cloudimg`
+  still needs a single target.
 - Each exported `PKR_VAR_perf_*` variable overrides its default. With an
   exported discard mode other than `unmap`, sailwright also leaves
   `perf_disk_detect_zeroes` and `perf_fstrim` to the template.
@@ -395,9 +395,9 @@ QEMU Ubuntu Server builds on amd64 and arm64 can start from Canonical's
 pinned Noble cloud image instead of the live-server installer. The installer
 template, seed and QEMU arguments are unchanged; see
 [ADR 0010](../../../../docs/adr/0010-ubuntu-cloud-image-install-source.md).
-`sailwright build` uses the cloud image by default for server and arm64
-desktop builds with QEMU on Linux hosts. The installer remains the default
-for amd64 desktop, on macOS hosts, and in the wrapper scripts.
+`sailwright build` uses the cloud image by default for amd64 and arm64 server
+and desktop builds with QEMU on Linux hosts. macOS hosts and direct wrapper
+invocations default to the installer.
 See [Linux build defaults](#linux-build-defaults).
 See [Ubuntu Desktop from the cloud image](#ubuntu-desktop-from-the-cloud-image).
 
@@ -454,11 +454,16 @@ phase; there is no `boot`, `install` or `export` phase.
 
 #### Ubuntu Desktop from the cloud image
 
-On Linux hosts, `sailwright build` defaults to the cloud image for arm64
-desktop and to the installer for amd64 desktop. Either source can be selected
-explicitly. The Linux wrapper builds the cloud-image desktop with
-`--install-source cloudimg --ubuntu-type desktop`. See
+On Linux hosts, `sailwright build` defaults to the cloud image for amd64 and
+arm64 QEMU desktops. Either source can be selected explicitly. The Linux
+wrapper builds the cloud-image desktop with `--install-source cloudimg
+--ubuntu-type desktop`.
 [ADR 0011](../../../../docs/adr/0011-linux-qemu-ubuntu-build-defaults.md#ubuntu-desktop-from-the-cloud-image).
+
+After suspending `needrestart` during provisioning, the amd64/KVM cloud image
+built in a median of 244 s versus 518 s for the installer across three runs per
+source. The repeat session measured amd64 only.
+[Published benchmark](../../../../docs/benchmarks/qemu-linux-build/results/20261210T084859Z-cp5-amd64-kvm-desktop-cloudimg/notes.md)
 
 - After `apt_base`, the `apt_desktop` step installs the installer desktop's
   packages (`ubuntu-desktop-minimal`, `gdm3`, `network-manager` and, on amd64,
@@ -528,8 +533,13 @@ deployed machine may still defer. `-security` updates are not phased.
 dependencies to complete an update, such as installing a new kernel ABI
 that a plain `apt-get upgrade` would hold back. Batch mode waits for active
 APT timer jobs and gives a late job up to 600 seconds to release the dpkg
-lock. It suspends `needrestart` for the upgrade transaction and passes
-through the `perf_batch_apt` and `perf_apt_proxy` APT options to both the upgrade and the autoremove.
+lock. It passes the `perf_batch_apt` and `perf_apt_proxy` APT options to both
+the upgrade and the autoremove.
+
+Both Packer templates set `NEEDRESTART_SUSPEND=1` on each explicit
+package-changing provisioning command. The setting expires when the command
+finishes. On first use, the deployed VM boots and starts its services normally
+with the installed packages.
 
 #### Updating the cloud image pin
 

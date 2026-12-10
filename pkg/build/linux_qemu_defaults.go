@@ -43,9 +43,9 @@ func linuxQemuUbuntuDefaultsApply(config VirtualMachineConfig, lookupEnv func(st
 // linuxQemuUbuntuDefaults returns the install source and the ordered PKR_VAR_*
 // environment of a QEMU Ubuntu build on a Linux host. installSourceExplicit says
 // whether config.InstallSource was chosen by the user; then it always wins.
-// Otherwise server builds and arm64 desktop builds use the cloud image. Each
-// PKR_VAR_perf_* default is left out when lookupEnv already has that variable,
-// so an exported value, even the template default, overrides it.
+// Otherwise the cloud image is the default for servers and for desktops on
+// amd64 and arm64. An exported PKR_VAR_perf_* value overrides its default,
+// even when it matches the template default.
 //
 // Other hosts and engines (macOS with UTM, Windows, Hyper-V) and the opt-out
 // (config.LegacyBuildDefaults or LegacyBuildDefaultsEnvVar) get the install
@@ -56,7 +56,7 @@ func linuxQemuUbuntuDefaults(config VirtualMachineConfig, installSourceExplicit 
 	}
 	installSource := config.InstallSource
 	cloudImageDefault := config.UbuntuType == "server" ||
-		(config.UbuntuType == "desktop" && config.Arch == "arm64")
+		(config.UbuntuType == "desktop" && (config.Arch == "amd64" || config.Arch == "arm64"))
 	if !installSourceExplicit && cloudImageDefault {
 		installSource = InstallSourceCloudImage
 	}
@@ -121,10 +121,9 @@ func linuxQemuUbuntuDefaultSwitches(arch, installSource string, exported func(st
 }
 
 // ResolveInstallSource returns the install source a build of config uses. An
-// explicit choice (the --install-source flag) always wins. Otherwise Ubuntu
-// server and arm64 desktop builds with QEMU on a Linux host use the cloud image,
-// unless the old defaults are requested (config.LegacyBuildDefaults or
-// LegacyBuildDefaultsEnvVar); every other build keeps config.InstallSource.
+// explicit choice (the --install-source flag) always wins. With Linux QEMU
+// defaults enabled, Ubuntu servers and amd64 and arm64 desktops use the
+// cloud image. Other builds keep config.InstallSource.
 // The result is what the artifact marker records and what the dependency and
 // artifact comparisons use.
 func ResolveInstallSource(config VirtualMachineConfig, explicit bool) string {

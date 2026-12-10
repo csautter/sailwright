@@ -32,11 +32,10 @@ func defaultsTestConfig(ubuntuType, arch string) VirtualMachineConfig {
 	}
 }
 
-// The default switches per arch and type. Keep this table in step with the
-// ADR (docs/adr/0011-linux-qemu-ubuntu-build-defaults.md) and the
-// defaults-* variants of docs/benchmarks/qemu-linux-build/matrix-cp4-defaults.json.
+// The default switches per architecture and install source. See
+// docs/adr/0011-linux-qemu-ubuntu-build-defaults.md.
 var (
-	linuxQemuServerCloudImageAmd64Env = []string{
+	linuxQemuCloudImageAmd64Env = []string{
 		"PKR_VAR_perf_disk_cache=unsafe",
 		"PKR_VAR_perf_disk_discard=unmap",
 		"PKR_VAR_perf_disk_detect_zeroes=unmap",
@@ -46,7 +45,7 @@ var (
 		"PKR_VAR_perf_batch_apt=true",
 		"PKR_VAR_perf_mask_apt_timers=true",
 	}
-	linuxQemuServerCloudImageArm64Env = []string{
+	linuxQemuCloudImageArm64Env = []string{
 		"PKR_VAR_perf_disk_cache=unsafe",
 		"PKR_VAR_perf_disk_discard=unmap",
 		"PKR_VAR_perf_disk_detect_zeroes=unmap",
@@ -83,17 +82,19 @@ func TestLinuxQemuUbuntuDefaultsPerArchAndType(t *testing.T) {
 		wantSource string
 		wantEnv    []string
 	}{
-		{"server amd64", "server", "amd64", "", false, InstallSourceCloudImage, linuxQemuServerCloudImageAmd64Env},
-		{"server arm64", "server", "arm64", "", false, InstallSourceCloudImage, linuxQemuServerCloudImageArm64Env},
-		{"server amd64 explicit cloud image", "server", "amd64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuServerCloudImageAmd64Env},
+		{"server amd64", "server", "amd64", "", false, InstallSourceCloudImage, linuxQemuCloudImageAmd64Env},
+		{"server arm64", "server", "arm64", "", false, InstallSourceCloudImage, linuxQemuCloudImageArm64Env},
+		{"server amd64 explicit cloud image", "server", "amd64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuCloudImageAmd64Env},
 		{"server amd64 explicit installer", "server", "amd64", InstallSourceInstaller, true, InstallSourceInstaller, linuxQemuInstallerAmd64Env},
 		{"server arm64 explicit installer", "server", "arm64", InstallSourceInstaller, true, InstallSourceInstaller, linuxQemuInstallerArm64Env},
-		{"desktop amd64", "desktop", "amd64", "", false, "", linuxQemuInstallerAmd64Env},
-		{"desktop arm64", "desktop", "arm64", "", false, InstallSourceCloudImage, linuxQemuServerCloudImageArm64Env},
-		{"desktop amd64 explicit cloud image", "desktop", "amd64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuServerCloudImageAmd64Env},
-		{"desktop arm64 explicit cloud image", "desktop", "arm64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuServerCloudImageArm64Env},
+		{"desktop amd64", "desktop", "amd64", "", false, InstallSourceCloudImage, linuxQemuCloudImageAmd64Env},
+		{"desktop arm64", "desktop", "arm64", "", false, InstallSourceCloudImage, linuxQemuCloudImageArm64Env},
+		{"desktop amd64 explicit cloud image", "desktop", "amd64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuCloudImageAmd64Env},
+		{"desktop arm64 explicit cloud image", "desktop", "arm64", InstallSourceCloudImage, true, InstallSourceCloudImage, linuxQemuCloudImageArm64Env},
 		{"desktop amd64 explicit installer", "desktop", "amd64", InstallSourceInstaller, true, InstallSourceInstaller, linuxQemuInstallerAmd64Env},
 		{"desktop arm64 explicit installer", "desktop", "arm64", InstallSourceInstaller, true, InstallSourceInstaller, linuxQemuInstallerArm64Env},
+		{"unsupported desktop architecture", "desktop", "riscv64", "", false, "", linuxQemuInstallerArm64Env},
+		{"unsupported Ubuntu type", "unknown", "amd64", "", false, "", linuxQemuInstallerAmd64Env},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -161,11 +162,11 @@ func TestLinuxQemuUbuntuDefaultsKeepExportedSwitches(t *testing.T) {
 		want       []string
 	}{
 		{"exported cache", "server", "amd64", map[string]string{"PKR_VAR_perf_disk_cache": "none"},
-			without(linuxQemuServerCloudImageAmd64Env, "perf_disk_cache")},
+			without(linuxQemuCloudImageAmd64Env, "perf_disk_cache")},
 		{"exported template default", "server", "arm64", map[string]string{"PKR_VAR_perf_batch_apt": "false"},
-			without(linuxQemuServerCloudImageArm64Env, "perf_batch_apt")},
+			without(linuxQemuCloudImageArm64Env, "perf_batch_apt")},
 		{"exported upgrade mode", "server", "amd64", map[string]string{"PKR_VAR_perf_cloudimg_upgrade": "unattended"},
-			without(linuxQemuServerCloudImageAmd64Env, "perf_cloudimg_upgrade")},
+			without(linuxQemuCloudImageAmd64Env, "perf_cloudimg_upgrade")},
 		{"exported discard unmap", "desktop", "amd64", map[string]string{"PKR_VAR_perf_disk_discard": "unmap"},
 			without(linuxQemuInstallerAmd64Env, "perf_disk_discard")},
 		// detect-zeroes=unmap and fstrim need discard=unmap: another exported
@@ -177,7 +178,7 @@ func TestLinuxQemuUbuntuDefaultsKeepExportedSwitches(t *testing.T) {
 		{"exported empty discard on arm64", "desktop", "arm64", map[string]string{"PKR_VAR_perf_disk_discard": ""},
 			without(linuxQemuInstallerArm64Env, "perf_disk_discard")},
 		{"exported discard ignore on the cloud image", "server", "arm64", map[string]string{"PKR_VAR_perf_disk_discard": "ignore"},
-			without(linuxQemuServerCloudImageArm64Env, "perf_disk_discard", "perf_disk_detect_zeroes")},
+			without(linuxQemuCloudImageArm64Env, "perf_disk_discard", "perf_disk_detect_zeroes")},
 		{"exported fstrim off", "desktop", "arm64", map[string]string{"PKR_VAR_perf_fstrim": "false"},
 			without(linuxQemuInstallerArm64Env, "perf_fstrim")},
 	} {
@@ -361,9 +362,9 @@ func TestLinuxQemuUbuntuDefaultsMatchGolden(t *testing.T) {
 	for _, tc := range []struct{ name, ubuntuType, arch, source string }{
 		{"server-cloudimg-amd64", "server", "amd64", ""},
 		{"server-cloudimg-arm64", "server", "arm64", ""},
-		{"desktop-amd64", "desktop", "amd64", ""},
+		{"desktop-amd64", "desktop", "amd64", InstallSourceInstaller},
 		{"desktop-arm64", "desktop", "arm64", InstallSourceInstaller},
-		{"desktop-cloudimg-amd64", "desktop", "amd64", InstallSourceCloudImage},
+		{"desktop-cloudimg-amd64", "desktop", "amd64", ""},
 		{"desktop-cloudimg-arm64", "desktop", "arm64", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -447,7 +448,7 @@ func TestBuildDefaultsMatrixMatchesTheResolver(t *testing.T) {
 		t.Run(variant.Name, func(t *testing.T) {
 			config := defaultsTestConfig(variant.Switches["ubuntu_type"].(string), variant.Switches["arch"].(string))
 			config.LegacyBuildDefaults = legacy
-			// The matrix measures the installer desktop explicitly.
+			// The historical defaults-desktop variant measured the installer.
 			if variant.Name == "defaults-desktop" {
 				config.InstallSource = InstallSourceInstaller
 			}
@@ -498,16 +499,15 @@ func readBenchMatrixVariants(t *testing.T, name string) []benchMatrixVariant {
 	return matrix.Variants
 }
 
-// The desktop install source matrices spell out what sailwright build sets for
-// an explicit --type desktop --install-source cloudimg or installer; each
-// variant names its source, so the comparison holds whichever source is the
-// desktop default.
+// Each desktop matrix spells out the switches for both explicit install
+// sources. The latest amd64 cloud-image variant also matches the implicit default.
 func TestDesktopInstallSourceMatricesMatchTheResolver(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct{ matrix, arch, accelerator string }{
 		{"matrix-cp4-desktop-cloudimg.json", "amd64", "kvm"},
 		{"matrix-cp4-desktop-cloudimg-arm64.json", "arm64", "tcg"},
+		{"matrix-cp5-desktop-cloudimg.json", "amd64", "kvm"},
 	} {
 		variants := readBenchMatrixVariants(t, tc.matrix)
 		var names []string
@@ -539,6 +539,13 @@ func TestDesktopInstallSourceMatricesMatchTheResolver(t *testing.T) {
 				slices.Sort(want)
 				if !slices.Equal(switches, want) {
 					t.Errorf("perf switches\n matrix   %q\n resolver %q", switches, want)
+				}
+				if tc.matrix == "matrix-cp5-desktop-cloudimg.json" && source == InstallSourceCloudImage {
+					config.InstallSource = ""
+					defaultSource, defaultEnv := linuxQemuUbuntuDefaults(config, false, noEnv)
+					if defaultSource != resolved || !slices.Equal(defaultEnv, env) {
+						t.Errorf("implicit amd64 desktop resolves to %q with %q, want %q with %q", defaultSource, defaultEnv, resolved, env)
+					}
 				}
 			})
 		}
