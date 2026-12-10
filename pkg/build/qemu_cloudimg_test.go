@@ -665,28 +665,38 @@ import time
 
 args = sys.argv[1:]
 real_timeout = os.environ.get("TEST_REAL_TIMEOUT")
-timing_file = os.environ.get("TEST_DIAGNOSTIC_TIMING") if args[-2:] == ["resolvectl", "dns"] else None
+poll_timing = os.environ.get("TEST_DNS_POLL_TIMING") if args[-4:] == ["--poll", "link_dns", "ens3", "empty"] else None
+diagnostic_timing = os.environ.get("TEST_DIAGNOSTIC_TIMING") if args[-2:] == ["resolvectl", "dns"] else None
+timing_file = poll_timing or diagnostic_timing
 if real_timeout and not timing_file:
     os.execv(real_timeout, [real_timeout, *args])
 
+stderr = subprocess.PIPE if poll_timing else None
 started = time.monotonic()
 if real_timeout:
-    status = subprocess.run([real_timeout, *args]).returncode
+    result = subprocess.run([real_timeout, *args], stderr=stderr)
+    status, poll_stderr = result.returncode, result.stderr
 else:
     option, limit, *command = args
     if option != "--signal=KILL":
         sys.exit("unsupported timeout option: " + option)
-    with subprocess.Popen(command, start_new_session=True) as process:
+    with subprocess.Popen(command, start_new_session=True, stderr=stderr) as process:
         try:
             status = process.wait(timeout=int(limit))
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             status = process.wait()
+        if poll_timing:
+            # A surviving probe or sleep child keeps this pipe open after the
+            # poll shell exits. Include the wait for EOF in the poll timing.
+            _, poll_stderr = process.communicate()
 
 if timing_file:
-    elapsed = time.monotonic() - started
+    record = {"args": args, "status": status, "seconds": time.monotonic() - started}
+    if poll_timing:
+        record["stderr"] = poll_stderr.decode(errors="replace")
     with open(timing_file, "w") as timing:
-        json.dump({"args": args, "status": status, "seconds": elapsed}, timing)
+        json.dump(record, timing)
 sys.exit(status if status >= 0 else 128 - status)
 `
 
@@ -779,7 +789,10 @@ case "${0##*/}" in
         [ "$*" = "dns ens3" ] || exit 0
         if [ -n "$TEST_DNS_SLOW" ]; then
             trap '' TERM
-            exec sleep 5
+            echo 'slow DNS probe started' >&2
+            sleep 5
+            echo 'slow DNS probe finished' >&2
+            exit 0
         fi
         if [ ! -e "$state/released" ] || [ -n "$TEST_DNS_STALE" ]; then
             echo 'Link 2 (ens3): 10.0.2.2'
@@ -929,7 +942,16 @@ esac
 			}
 			writeQemuTestFile(t, dir, "bin/timeout", cloudImageTimeoutShim, 0o700)
 			calls := filepath.Join(dir, "calls")
-			cmd := exec.Command("sh", filepath.Join(dir, "finalize.sh"))
+			finalizePath := filepath.Join(dir, "finalize.sh")
+			slowDNS := tc.config["TEST_DNS_SLOW"] != ""
+			timingPath := filepath.Join(dir, "dns-poll-timing.json")
+			ctx := t.Context()
+			if slowDNS {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, time.Minute)
+				defer cancel()
+			}
+			cmd := exec.CommandContext(ctx, "sh", finalizePath)
 			cmd.Env = []string{
 				"SW_UBUNTU_TYPE=" + tc.ubuntuType,
 				"SW_DISK_SIZE_BYTES=21474836480",
@@ -937,6 +959,10 @@ esac
 				"TEST_CALLS=" + calls,
 				"TEST_ROOT=" + dir,
 				"TEST_FIND=" + find,
+			}
+			if slowDNS {
+				cmd.Env = append(cmd.Env, "TEST_DNS_POLL_TIMING="+timingPath)
+				cmd.WaitDelay = time.Second
 			}
 			dns := "10.0.2.2"
 			if override, ok := tc.config["TEST_POST_DNS"]; ok {
@@ -948,13 +974,40 @@ esac
 			for key, value := range tc.config {
 				cmd.Env = append(cmd.Env, key+"="+value)
 			}
-			start := time.Now()
 			output, err := cmd.CombinedOutput()
-			if tc.config["TEST_DNS_SLOW"] != "" && time.Since(start) >= 4*time.Second {
-				t.Errorf("the two-second poll waited for the five-second DNS probe: %s\n%s", time.Since(start), output)
+			if slowDNS && ctx.Err() != nil {
+				t.Fatalf("finalize.sh watchdog expired: %v\n%s", ctx.Err(), output)
 			}
 			if (err != nil) != (tc.wantFail != "") || !strings.Contains(string(output), tc.wantFail) {
 				t.Fatalf("finalize.sh error = %v, want failure %q\n%s", err, tc.wantFail, output)
+			}
+			if slowDNS {
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+					t.Errorf("finalize.sh should exit 1 after the timed-out DNS poll, got %v\n%s", err, output)
+				}
+				var timing struct {
+					Args    []string
+					Status  int
+					Seconds float64
+					Stderr  string
+				}
+				data, err := os.ReadFile(timingPath)
+				if err != nil {
+					t.Errorf("read DNS poll timing: %v", err)
+				} else if err := json.Unmarshal(data, &timing); err != nil {
+					t.Errorf("decode DNS poll timing: %v", err)
+				} else {
+					wantArgs := []string{"--signal=KILL", "2", "sh", finalizePath, "--poll", "link_dns", "ens3", "empty"}
+					if !slices.Equal(timing.Args, wantArgs) || timing.Status != -int(syscall.SIGKILL) ||
+						timing.Seconds < 1.9 || timing.Seconds >= 4 {
+						t.Errorf("DNS poll process group was not killed near its two-second deadline: %+v", timing)
+					}
+					if !strings.Contains(timing.Stderr, "slow DNS probe started") ||
+						strings.Contains(timing.Stderr, "slow DNS probe finished") {
+						t.Errorf("slow DNS probe should start and be killed before finishing: %q", timing.Stderr)
+					}
+					t.Logf("DNS poll status %d, poll exited and probe stderr closed after %.3fs", timing.Status, timing.Seconds)
+				}
 			}
 			raw, err := os.ReadFile(calls)
 			if err != nil {
