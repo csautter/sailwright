@@ -251,7 +251,7 @@ or a host libvirt socket:
   and `qemu-efi-aarch64`. The native emulator runs guests with KVM; the other
   one runs cross-architecture guests (arm64 on an amd64 host and vice versa)
   under TCG emulation, for example in build benchmarks.
-- **Common packages:** `ipxe-qemu`, `libarchive-tools`, `libvirt-clients`,
+- **Common packages:** `apt-cacher-ng`, `ipxe-qemu`, `libarchive-tools`, `libvirt-clients`,
   `libvirt-daemon`, `libvirt-daemon-driver-qemu`,
   `libvirt-daemon-driver-storage`, `passt`, `python3-winrm`,
   `qemu-system-modules-spice`, `qemu-utils`, `sshpass`, `swtpm`,
@@ -275,6 +275,27 @@ cached image) so Apple Silicon M3+/M5 hosts running
 `colima start --nested-virtualization` pass `/dev/kvm` through automatically
 while hosts without `/dev/kvm` (such as Apple Silicon M2) skip it without
 blocking startup.
+
+#### Local apt cache for guest builds
+
+`apt-cacher-ng` is installed but not started. To let Ubuntu guests fetch
+packages through a local cache, start it on demand with its cache on a volume
+of your choice and stop it afterwards:
+
+```bash
+cache_root="$HOME/.cache/apt-cacher-ng"   # any writable directory
+mkdir -p "$cache_root/cache" "$cache_root/log"
+/usr/sbin/apt-cacher-ng -c /etc/apt-cacher-ng ForeGround=0 \
+  BindAddress=127.0.0.1 Port=3142 \
+  CacheDir="$cache_root/cache" LogDir="$cache_root/log" PidFile="$cache_root/acng.pid"
+# ... builds ...
+kill "$(cat "$cache_root/acng.pid")"
+```
+
+QEMU user-mode networking maps the guest address `10.0.2.2` to the
+container's loopback, so guests use `http://10.0.2.2:3142` as their apt proxy.
+Empty the cache directory for a cold-cache run. Do not run
+`apt-cacher-ng --help`: it ignores the flag and starts a daemon on port 3142.
 
 #### Host variants
 

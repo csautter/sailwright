@@ -43,7 +43,7 @@
 			<key>ImageType</key>
 			<string>Disk</string>
 			<key>Interface</key>
-			<string>NVMe</string>
+			<string>IDE</string>
 			<key>InterfaceVersion</key>
 			<integer>1</integer>
 			<key>ReadOnly</key>

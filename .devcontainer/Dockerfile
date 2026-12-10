@@ -5,9 +5,9 @@ ENV NODE_VERSION=24.22.3
 # renovate: datasource=npm depName=renovate versioning=npm
 ENV RENOVATE_VERSION="44.264.1"
 # renovate: datasource=npm depName=@openai/codex versioning=npm
-ENV CODEX_VERSION="0.171.0"
+ENV CODEX_VERSION="0.174.0"
 # renovate: datasource=npm depName=@anthropic-ai/claude-code versioning=npm
-ENV CLAUDE_CODE_VERSION="2.1.336"
+ENV CLAUDE_CODE_VERSION="2.1.337"
 # renovate: datasource=npm depName=azure-functions-core-tools versioning=npm
 ENV AZURE_FUNCTIONS_CORE_TOOLS_VERSION="4.17.0"
 # renovate: datasource=custom.powershell-linux-x64 depName=PowerShell/PowerShell versioning=semver
@@ -21,10 +21,15 @@ ENV TERRAGRUNT_SHA256_AMD64="d75a80bb264758ba00dabcb17f4b507fcdab4ca90d9e41f9675
 # renovate: datasource=custom.terragrunt-linux-arm64 depName=gruntwork-io/terragrunt version=1.1.6 versioning=semver
 ENV TERRAGRUNT_SHA256_ARM64="44b43df99bae7a309fdb831180bd9efb84fb145cf38a80c139e490395581649d"
 # renovate: datasource=custom.tflint-linux-amd64 depName=terraform-linters/tflint versioning=semver
-ENV TFLINT_VERSION="0.64.0"
-ENV TFLINT_SHA256_AMD64="cca9d13e2e1d7a2c627af60ff899a3c9b74212899416aeb96ec764d2ef954537"
-# renovate: datasource=custom.tflint-linux-arm64 depName=terraform-linters/tflint version=0.64.0 versioning=semver
-ENV TFLINT_SHA256_ARM64="560da89aacf59389d4eb029730dd5b109b7288096c32f2726a0d9e783a5ea8eb"
+ENV TFLINT_VERSION="0.66.0"
+ENV TFLINT_SHA256_AMD64="22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c0a9d1e2e"
+# renovate: datasource=custom.tflint-linux-arm64 depName=terraform-linters/tflint version=0.66.0 versioning=semver
+ENV TFLINT_SHA256_ARM64="1105a0a5ddee7cdac7957a3475571a946b839192ea1bc0c722c6c4686001067e"
+# renovate: datasource=custom.actionlint-linux-amd64 depName=rhysd/actionlint versioning=semver
+ENV ACTIONLINT_VERSION="1.7.12"
+ENV ACTIONLINT_SHA256_AMD64="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+# renovate: datasource=custom.actionlint-linux-arm64 depName=rhysd/actionlint version=1.7.12 versioning=semver
+ENV ACTIONLINT_SHA256_ARM64="325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"
 
 # renovate: datasource=github-releases depName=hashicorp/terraform versioning=hashicorp
 ENV TERRAFORM_VERSION="1.17.3"
@@ -146,6 +151,19 @@ RUN arch="$(dpkg --print-architecture)" \
     && chmod +x /usr/local/bin/tflint \
     && tflint --version
 
+RUN arch="$(dpkg --print-architecture)" \
+    && case "${arch}" in \
+        amd64) actionlint_sha256="${ACTIONLINT_SHA256_AMD64}" ;; \
+        arm64) actionlint_sha256="${ACTIONLINT_SHA256_ARM64}" ;; \
+        *) echo "Unsupported actionlint architecture: ${arch}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_${arch}.tar.gz" -o /tmp/actionlint.tar.gz \
+    && printf '%s  %s\n' "${actionlint_sha256}" /tmp/actionlint.tar.gz | sha256sum -c - \
+    && tar -xzf /tmp/actionlint.tar.gz -C /usr/local/bin actionlint \
+    && rm -f /tmp/actionlint.tar.gz \
+    && chmod +x /usr/local/bin/actionlint \
+    && actionlint -version
+
 RUN . /etc/os-release \
     && curl -fsSL https://apt.releases.hashicorp.com/gpg | \
         gpg --dearmor --yes -o /usr/share/keyrings/hashicorp-archive-keyring.gpg \
@@ -196,12 +214,15 @@ ENV DEV_ALCHEMY_LIBVIRT_URI="qemu:///session"
 # SPICE modules required by Sailwright's libvirt domain XML and
 # build/provision runtime helpers (ipxe-qemu, libarchive-tools, sshpass,
 # python3-winrm) are included.
+# apt-cacher-ng is a local apt caching proxy for comparing guest package
+# downloads with a cold and a warm cache; the package does not start it.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ovmf \
         qemu-efi-aarch64 \
         qemu-system-arm \
         qemu-system-x86 \
+        apt-cacher-ng \
         ipxe-qemu \
         libarchive-tools \
         libvirt-clients \
@@ -219,7 +240,7 @@ RUN apt-get update \
         xorriso \
     && rm -rf /var/lib/apt/lists/*
 
-RUN go install github.com/securego/gosec/v2/cmd/gosec@v2.29.0
+RUN go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
 
 # postCreateCommand installs the binary for the configured root user.
 RUN ln -s /root/.opencode/bin/opencode /usr/local/bin/opencode

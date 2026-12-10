@@ -44,6 +44,17 @@
     },
     {
       "customType": "regex",
+      "description": "Update actionlint devcontainer archive version and SHA256 pins",
+      "managerFilePatterns": [
+        "/(^|/)\\.devcontainer/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)\\s+versioning=(?<versioning>\\S+)\\s+ENV\\s+ACTIONLINT_VERSION=\"(?<currentValue>[^\"]+)\"\\s+ENV\\s+ACTIONLINT_SHA256_AMD64=\"(?<currentDigest>[a-f0-9]{64})\"",
+        "# renovate: datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)\\s+version=(?<currentValue>\\S+)\\s+versioning=(?<versioning>\\S+)\\s+ENV\\s+ACTIONLINT_SHA256_ARM64=\"(?<currentDigest>[a-f0-9]{64})\""
+      ]
+    },
+    {
+      "customType": "regex",
       "description": "Update Node.js devcontainer version pin",
       "managerFilePatterns": [
         "/(^|/)\\.devcontainer/Dockerfile$/"
@@ -363,6 +374,20 @@
       "format": "json",
       "transformTemplates": [
         "{ \"releases\": ( $githubReleases := $type($) = \"array\" ? $ : []; $append([], $filter($map($githubReleases, function($release) { $exists($release.tag_name) and $exists($release.assets) ? ( $version := $replace($release.tag_name, /^v/, \"\"); $asset := $release.assets[name = \"tflint_linux_arm64.zip\"][0]; $type($asset.digest) = \"string\" ? { \"version\": $version, \"releaseTimestamp\": $release.published_at, \"sourceUrl\": $release.html_url, \"digest\": $replace($asset.digest, /^sha256:/, \"\"), \"isStable\": $not($release.prerelease) } : undefined ) : undefined }), function($item) { $exists($item) })) ) }"
+      ]
+    },
+    "actionlint-linux-amd64": {
+      "defaultRegistryUrlTemplate": "https://api.github.com/repos/rhysd/actionlint/releases?per_page=100",
+      "format": "json",
+      "transformTemplates": [
+        "{ \"releases\": ( $githubReleases := $type($) = \"array\" ? $ : []; $append([], $filter($map($githubReleases, function($release) { $exists($release.tag_name) and $exists($release.assets) ? ( $version := $replace($release.tag_name, /^v/, \"\"); $asset := $release.assets[name = \"actionlint_\" & $version & \"_linux_amd64.tar.gz\"][0]; $type($asset.digest) = \"string\" ? { \"version\": $version, \"releaseTimestamp\": $release.published_at, \"sourceUrl\": $release.html_url, \"digest\": $replace($asset.digest, /^sha256:/, \"\"), \"isStable\": $not($release.prerelease) } : undefined ) : undefined }), function($item) { $exists($item) })) ) }"
+      ]
+    },
+    "actionlint-linux-arm64": {
+      "defaultRegistryUrlTemplate": "https://api.github.com/repos/rhysd/actionlint/releases?per_page=100",
+      "format": "json",
+      "transformTemplates": [
+        "{ \"releases\": ( $githubReleases := $type($) = \"array\" ? $ : []; $append([], $filter($map($githubReleases, function($release) { $exists($release.tag_name) and $exists($release.assets) ? ( $version := $replace($release.tag_name, /^v/, \"\"); $asset := $release.assets[name = \"actionlint_\" & $version & \"_linux_arm64.tar.gz\"][0]; $type($asset.digest) = \"string\" ? { \"version\": $version, \"releaseTimestamp\": $release.published_at, \"sourceUrl\": $release.html_url, \"digest\": $replace($asset.digest, /^sha256:/, \"\"), \"isStable\": $not($release.prerelease) } : undefined ) : undefined }), function($item) { $exists($item) })) ) }"
       ]
     },
     "ubuntu-live-server-amd64": {
