@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 	"testing"
 )
 
@@ -23,55 +22,49 @@ const testInstallSourceEnvVar = "SAILWRIGHT_TEST_INSTALL_SOURCE"
 // normalized, so the empty installer sentinel of the legacy defaults becomes
 // installer.
 func resolveTestInstallSource(config VirtualMachineConfig, lookupEnv func(string) (string, bool)) (string, error) {
-	if value, ok := lookupEnv(testInstallSourceEnvVar); ok {
-		value = strings.TrimSpace(value)
-		if value != "" {
-			if value != InstallSourceInstaller && value != InstallSourceCloudImage {
-				return "", fmt.Errorf("invalid %s=%q: use %s or %s", testInstallSourceEnvVar, value, InstallSourceInstaller, InstallSourceCloudImage)
-			}
-			config.InstallSource = value
-			return NormalizedInstallSource(ResolveInstallSource(config, true)), nil
+	if value, ok := lookupEnv(testInstallSourceEnvVar); ok && value != "" {
+		if value != InstallSourceInstaller && value != InstallSourceCloudImage {
+			return "", fmt.Errorf("invalid %s=%q: use %s or %s", testInstallSourceEnvVar, value, InstallSourceInstaller, InstallSourceCloudImage)
 		}
+		config.InstallSource = value
+		return NormalizedInstallSource(ResolveInstallSource(config, true)), nil
 	}
 	return NormalizedInstallSource(ResolveInstallSource(config, false)), nil
 }
 
 func TestResolveTestInstallSource(t *testing.T) {
 	tests := []struct {
-		name        string
-		override    string
-		setOverride bool
-		legacy      string
-		ubuntuType  string
-		arch        string
-		want        string
-		wantErr     bool
+		name       string
+		override   string
+		legacy     string
+		ubuntuType string
+		arch       string
+		want       string
+		wantErr    bool
 	}{
 		{name: "server amd64 default is cloudimg", ubuntuType: "server", arch: "amd64", want: InstallSourceCloudImage},
 		{name: "server arm64 default is cloudimg", ubuntuType: "server", arch: "arm64", want: InstallSourceCloudImage},
 		{name: "desktop amd64 default is cloudimg", ubuntuType: "desktop", arch: "amd64", want: InstallSourceCloudImage},
 		{name: "desktop arm64 default is cloudimg", ubuntuType: "desktop", arch: "arm64", want: InstallSourceCloudImage},
-		{name: "override installer", setOverride: true, override: InstallSourceInstaller, ubuntuType: "server", arch: "amd64", want: InstallSourceInstaller},
-		{name: "override cloudimg", setOverride: true, override: InstallSourceCloudImage, ubuntuType: "desktop", arch: "arm64", want: InstallSourceCloudImage},
-		{name: "override installer wins over legacy defaults", setOverride: true, override: InstallSourceInstaller, legacy: "1", ubuntuType: "server", arch: "amd64", want: InstallSourceInstaller},
-		{name: "override cloudimg wins over legacy defaults", setOverride: true, override: InstallSourceCloudImage, legacy: "1", ubuntuType: "desktop", arch: "amd64", want: InstallSourceCloudImage},
+		{name: "override installer", override: "installer", ubuntuType: "server", arch: "amd64", want: InstallSourceInstaller},
+		{name: "override cloudimg", override: "cloudimg", ubuntuType: "desktop", arch: "arm64", want: InstallSourceCloudImage},
+		{name: "override installer wins over legacy defaults", override: "installer", legacy: "1", ubuntuType: "server", arch: "amd64", want: InstallSourceInstaller},
+		{name: "override cloudimg wins over legacy defaults", override: "cloudimg", legacy: "1", ubuntuType: "desktop", arch: "amd64", want: InstallSourceCloudImage},
 		{name: "legacy defaults resolve to installer", legacy: "1", ubuntuType: "server", arch: "amd64", want: InstallSourceInstaller},
-		{name: "empty override keeps the CLI default", setOverride: true, override: "  ", ubuntuType: "server", arch: "amd64", want: InstallSourceCloudImage},
-		{name: "invalid override fails", setOverride: true, override: "floppy", ubuntuType: "server", arch: "amd64", wantErr: true},
+		{name: "empty override keeps the CLI default", override: "", ubuntuType: "server", arch: "amd64", want: InstallSourceCloudImage},
+		{name: "invalid override fails", override: "floppy", ubuntuType: "server", arch: "amd64", wantErr: true},
+		{name: "padded override fails", override: " installer ", ubuntuType: "server", arch: "amd64", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.setOverride {
-				t.Setenv(testInstallSourceEnvVar, tt.override)
-			}
-			if tt.legacy != "" {
-				t.Setenv(LegacyBuildDefaultsEnvVar, tt.legacy)
-			}
+			t.Setenv(testInstallSourceEnvVar, tt.override)
+			t.Setenv(LegacyBuildDefaultsEnvVar, tt.legacy)
 			config := defaultsTestConfig(tt.ubuntuType, tt.arch)
 			got, err := resolveTestInstallSource(config, os.LookupEnv)
 			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("resolveTestInstallSource() = %q, want an error", got)
+				wantErr := fmt.Sprintf("invalid %s=%q: use installer or cloudimg", testInstallSourceEnvVar, tt.override)
+				if err == nil || err.Error() != wantErr {
+					t.Fatalf("resolveTestInstallSource() error = %v, want %q", err, wantErr)
 				}
 				return
 			}
