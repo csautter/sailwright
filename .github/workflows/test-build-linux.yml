@@ -17,7 +17,7 @@ on:
         default: false
         type: boolean
   schedule:
-    # Nightly cold-cache bootstrap check only; all build jobs skip scheduled runs.
+    # Nightly cold-cache bootstrap check.
     - cron: "30 3 * * *"
     # Weekly installer-source builds (live-server ISO) on Sunday early morning.
     - cron: "15 4 * * 0"
@@ -302,9 +302,8 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # amd64 Linux runners expose no KVM by default; the udev rule makes /dev/kvm
-      # usable for the QEMU builds. arm64 runners have no KVM and skip this step.
-      # A missing device is logged, never fatal.
+      # The udev rule grants the build user access to /dev/kvm on amd64 runners.
+      # arm64 runners skip this step. An unusable device is logged as a warning.
       - name: Enable KVM (amd64 runners)
         if: runner.arch == 'X64'
         shell: bash
@@ -321,21 +320,16 @@ jobs:
 
       # The cloud image cache file name carries the pinned serial from
       # pkg/build/dependencies.go (ubuntuCloudImagePath). Resolve it at runtime so
-      # the cache keys follow the Renovate version bumps; other entries pass
-      # through unchanged.
+      # the cache keys follow the Renovate version bumps.
       - name: Resolve cache files
         id: cache_files
+        if: matrix.vm_os == 'ubuntu'
         shell: bash
         env:
           MATRIX_CACHE_FILES: ${{ matrix.cache_files }}
-          MATRIX_VM_OS: ${{ matrix.vm_os }}
           MATRIX_ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          if [ "${MATRIX_VM_OS}" != "ubuntu" ]; then
-            echo "files=${MATRIX_CACHE_FILES}" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           case "${MATRIX_ARCH}" in
             amd64) constant=ubuntuCloudImageAMD64Serial ;;
             arm64) constant=ubuntuCloudImageArm64Serial ;;
@@ -347,7 +341,8 @@ jobs:
             exit 1
           fi
           echo "Resolved ${constant}=${serial}"
-          echo "files=${MATRIX_CACHE_FILES//CLOUD_IMG_SERIAL/${serial}}" >> "$GITHUB_OUTPUT"
+          files="$(printf '%s' "${MATRIX_CACHE_FILES//CLOUD_IMG_SERIAL/${serial}}" | jq -c .)"
+          printf 'files=%s\n' "$files" >> "$GITHUB_OUTPUT"
 
       # Install (and clean the apt archives) before downloading the multi-GB ISOs to keep
       # peak disk usage low and fail fast before expensive cache transfers.
@@ -360,7 +355,7 @@ jobs:
         uses: ./.github/actions/download-build-cache
         with:
           storage-backend: ftp
-          files: ${{ steps.cache_files.outputs.files }}
+          files: ${{ steps.cache_files.outputs.files || matrix.cache_files }}
           ftp-server: ${{ vars.BUILD_CACHE_FTP_SERVER }}
           ftp-port: ${{ vars.BUILD_CACHE_FTP_PORT }}
           ftp-username: ${{ secrets.BUILD_CACHE_FTP_USERNAME }}
@@ -440,7 +435,7 @@ jobs:
         uses: ./.github/actions/upload-build-cache
         with:
           storage-backend: ftp
-          files: ${{ steps.cache_files.outputs.files }}
+          files: ${{ steps.cache_files.outputs.files || matrix.cache_files }}
           ftp-server: ${{ vars.BUILD_CACHE_FTP_SERVER }}
           ftp-port: ${{ vars.BUILD_CACHE_FTP_PORT }}
           ftp-username: ${{ secrets.BUILD_CACHE_FTP_USERNAME }}
@@ -533,9 +528,8 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # amd64 Linux runners expose no KVM by default; the udev rule makes /dev/kvm
-      # usable for the QEMU builds. arm64 runners have no KVM and skip this step.
-      # A missing device is logged, never fatal.
+      # The udev rule grants the build user access to /dev/kvm on amd64 runners.
+      # arm64 runners skip this step. An unusable device is logged as a warning.
       - name: Enable KVM (amd64 runners)
         if: runner.arch == 'X64'
         shell: bash
