@@ -320,6 +320,7 @@ above; `--markdown-only` skips the charts and needs no matplotlib):
 | Checkpoint 4 amd64/KVM build defaults | amd64/KVM, the new Linux defaults for server and desktop and the historical server defaults (`--legacy-defaults`), with disk metrics | 3 | [Summary](results/20261208T122522Z-cp4-amd64-kvm-defaults/summary.md), [Results note](results/20261208T122522Z-cp4-amd64-kvm-defaults/notes.md) |
 | Ubuntu Desktop install sources on amd64/KVM | Installer and cloud image with Linux performance settings, apt proxy off | 3 | [Summary](results/20261208T170115Z-cp4-amd64-kvm-desktop-cloudimg/summary.md), [Results note](results/20261208T170115Z-cp4-amd64-kvm-desktop-cloudimg/notes.md) |
 | Ubuntu Desktop install sources on arm64/TCG | Installer and cloud image with Linux performance settings, apt proxy off | 1 | [Summary](results/20261208T180134Z-cp4-arm64-tcg-desktop-cloudimg/summary.md), [Results note](results/20261208T180134Z-cp4-arm64-tcg-desktop-cloudimg/notes.md) |
+| Ubuntu Desktop with needrestart suspended on amd64/KVM | Installer and cloud image with Linux performance settings, apt proxy off | 3 | [Summary](results/20261210T084859Z-cp5-amd64-kvm-desktop-cloudimg/summary.md), [Results note](results/20261210T084859Z-cp5-amd64-kvm-desktop-cloudimg/notes.md) |
 
 The cloud image upgrade default changed from `unattended` to `batch` on
 2026-12-07. Cloud image rows in sessions published before then that set no

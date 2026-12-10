@@ -1,0 +1,43 @@
+{
+  "adapter": "packer_qemu_ubuntu",
+  "study": "qemu-linux-build",
+  "description": "AMD64/KVM Ubuntu Desktop install-source comparison with needrestart suspended during package provisioning. Uses the same explicit install-source switches and fixed 4 vCPU, 4096 MiB guest as the previous AMD64 comparison. The apt proxy is off for both variants.",
+  "variants": [
+    {
+      "name": "cloudimg-desktop",
+      "description": "sailwright build --type desktop --install-source cloudimg on a Linux host: cloud image with A2, A3, upgrade mode batch and the apt accelerators",
+      "switches": {
+        "arch": "amd64",
+        "ubuntu_type": "desktop",
+        "accelerator": "kvm",
+        "install_source": "cloudimg",
+        "apt_proxy": "off",
+        "perf_disk_cache": "unsafe",
+        "perf_disk_discard": "unmap",
+        "perf_disk_detect_zeroes": "unmap",
+        "perf_amd64_net_device": "virtio-net-pci",
+        "perf_cloudimg_upgrade": "batch",
+        "perf_unsafe_dpkg_io": true,
+        "perf_batch_apt": true,
+        "perf_mask_apt_timers": true
+      }
+    },
+    {
+      "name": "installer-desktop",
+      "description": "sailwright build --type desktop --install-source installer on a Linux host: installer with A1, A2, A3 and D1, no apt accelerators (the switches of defaults-desktop in matrix-cp4-defaults.json)",
+      "switches": {
+        "arch": "amd64",
+        "ubuntu_type": "desktop",
+        "accelerator": "kvm",
+        "install_source": "installer",
+        "apt_proxy": "off",
+        "perf_amd64_disk_interface": "virtio-scsi",
+        "perf_disk_cache": "unsafe",
+        "perf_disk_discard": "unmap",
+        "perf_disk_detect_zeroes": "unmap",
+        "perf_amd64_net_device": "virtio-net-pci",
+        "perf_fstrim": true
+      }
+    }
+  ]
+}
