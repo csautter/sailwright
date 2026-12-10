@@ -237,6 +237,18 @@ Linux Go tests and Packer syntax validation must pass before provisioning.
 New commits cancel older runs for the same PR; cleanup uses stable run-ID names
 and fails visibly if resource-group deletion cannot be confirmed.
 
+### Linux QEMU build CI
+
+The Linux build workflow (`.github/workflows/test-build-linux.yml`) builds the
+Ubuntu matrix with the CLI default install source: the pinned cloud image. The
+installer path (live-server ISO) is exercised weekly on Sunday 04:15 UTC and on
+demand through the `enable_installer_builds` dispatch input; to run only the
+installer builds, disable `enable_linux_qemu` in the same dispatch. Scheduled
+runs never cancel push builds, and the weekly installer builds do not publish
+OCI artifacts. The nightly 03:30 UTC run stays a cold-cache bootstrap check.
+amd64 runners enable KVM through a udev rule before the builds; arm64 runners
+have no KVM and the availability check never fails a job.
+
 ### Running E2E scenarios
 
 The per-host scenarios run once per target, each as its own subtest, e.g.
