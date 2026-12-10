@@ -14,7 +14,7 @@
       "echo 'Updating package lists...'",
       "sudo -A apt-get update -q",
       "echo 'Installing base packages...'",
-      "sudo -A apt-get install -y openssh-server linux-virtual linux-tools-virtual net-tools qemu-guest-agent spice-vdagent",
+      "sudo -A env NEEDRESTART_SUSPEND=1 apt-get install -y openssh-server linux-virtual linux-tools-virtual net-tools qemu-guest-agent spice-vdagent",
       "echo 'SW_BENCH_PHASE apt_base end'"
     ],
     "cloudinit": [

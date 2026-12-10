@@ -96,7 +96,7 @@ func TestUbuntuQemuProvisioningSwitches(t *testing.T) {
 				got := evalUbuntuQemuJSON(t, caseName, map[string]string{"perf_batch_apt": "true"}, nil, expressionLine)
 				base, desktop := fmt.Sprint(got["apt_base"]), fmt.Sprint(got["apt_desktop"])
 				assertContainsAll(t, "apt update", base, "apt-get -o Acquire::Languages=none update -q")
-				const install = "apt-get -o Acquire::Languages=none install -y --no-install-recommends"
+				const install = "sudo -A env NEEDRESTART_SUSPEND=1 apt-get -o Acquire::Languages=none install -y --no-install-recommends"
 				if strings.Count(base+desktop, " install -y") != 1 {
 					t.Errorf("expected a single apt install, got %s %s", base, desktop)
 				}
@@ -112,7 +112,7 @@ func TestUbuntuQemuProvisioningSwitches(t *testing.T) {
 					on := evalUbuntuQemuJSON(t, caseName, map[string]string{"perf_batch_apt": batch}, map[string]string{
 						"PKR_VAR_perf_apt_proxy": ubuntuQemuTestAptProxy,
 					}, expressionLine)
-					prefix := "sudo -A apt-get"
+					prefix := "apt-get"
 					if batch == "true" {
 						prefix += " -o Acquire::Languages=none"
 					}

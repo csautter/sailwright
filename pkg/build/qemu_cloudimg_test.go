@@ -272,7 +272,7 @@ func TestUbuntuCloudImageTemplateRendersBothArchitectures(t *testing.T) {
 				"echo 'Updating package lists...'",
 				"sudo -A apt-get update -q --error-on=any",
 				"echo 'Installing base packages...'",
-				"sudo -A apt-get install -y " + strings.Join(r.Packages, " "),
+				"sudo -A env NEEDRESTART_SUSPEND=1 apt-get install -y " + strings.Join(r.Packages, " "),
 				"echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'",
 				timerWait,
 				"sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y" +
@@ -289,6 +289,23 @@ func TestUbuntuCloudImageTemplateRendersBothArchitectures(t *testing.T) {
 				t.Errorf("finalize environment %v lacks the 64 GiB default disk size", r.Environment)
 			}
 		})
+	}
+}
+
+func TestUbuntuCloudImageTemplateSuspendsNeedrestart(t *testing.T) {
+	t.Parallel()
+
+	// Match transactions directly in the template so every branch is checked
+	// without Packer, including any newly added apt-get upgrade or remove.
+	transaction := regexp.MustCompile(`(?m)^[ \t]*"([^"\n]*\b(?:apt-get\b[^\n]* (?:install|upgrade|full-upgrade|dist-upgrade|autoremove|remove|purge|reinstall)\b|unattended-upgrade\b)[^\n]*)",`)
+	commands := transaction.FindAllStringSubmatch(readRepoFile(t, ubuntuCloudImageTemplatePath), -1)
+	if len(commands) == 0 {
+		t.Fatal("no package transactions found in the cloud image template")
+	}
+	for _, match := range commands {
+		if !strings.HasPrefix(match[1], "sudo -A env NEEDRESTART_SUSPEND=1 ") {
+			t.Errorf("package transaction does not suspend needrestart: %s", match[1])
+		}
 	}
 }
 
@@ -394,7 +411,7 @@ func TestUbuntuCloudImageTemplateRendersDesktop(t *testing.T) {
 				if batch == "true" {
 					want = append(slices.Clone(r.BasePackages), r.DesktopPackages...)
 				}
-				install := "sudo -A apt-get" + map[string]string{"true": " -o Acquire::Languages=none", "false": ""}[batch] +
+				install := "sudo -A env NEEDRESTART_SUSPEND=1 apt-get" + map[string]string{"true": " -o Acquire::Languages=none", "false": ""}[batch] +
 					" install -y --no-install-recommends " + strings.Join(want, " ")
 				if len(r.AptDesktop) != 4 || r.AptDesktop[0] != "echo 'SW_BENCH_PHASE apt_desktop start'" ||
 					r.AptDesktop[2] != install || r.AptDesktop[3] != "echo 'SW_BENCH_PHASE apt_desktop end'" {
@@ -456,7 +473,7 @@ func TestUbuntuCloudImageUpgradeModes(t *testing.T) {
 	end := implicit.AptBase[len(implicit.AptBase)-1]
 
 	unattended := render(map[string]string{"perf_cloudimg_upgrade": "unattended"})
-	wantUnattended := slices.Concat(base, []string{"echo 'SW_BENCH_CLOUDIMG_UPGRADE unattended'", "echo 'Installing security updates...'", "sudo -A unattended-upgrade --verbose", end})
+	wantUnattended := slices.Concat(base, []string{"echo 'SW_BENCH_CLOUDIMG_UPGRADE unattended'", "echo 'Installing security updates...'", "sudo -A env NEEDRESTART_SUSPEND=1 unattended-upgrade --verbose", end})
 	if !slices.Equal(unattended.AptBase, wantUnattended) {
 		t.Errorf("unattended apt_base = %q, want %q", unattended.AptBase, wantUnattended)
 	}

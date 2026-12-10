@@ -16,7 +16,7 @@
       "echo 'Updating package lists...'",
       "sudo -A apt-get -o Acquire::Languages=none update -q --error-on=any",
       "echo 'Installing base packages...'",
-      "sudo -A apt-get -o Acquire::Languages=none install -y --no-install-recommends openssh-server linux-virtual linux-tools-virtual net-tools qemu-guest-agent spice-vdagent linux-tools-generic",
+      "sudo -A env NEEDRESTART_SUSPEND=1 apt-get -o Acquire::Languages=none install -y --no-install-recommends openssh-server linux-virtual linux-tools-virtual net-tools qemu-guest-agent spice-vdagent linux-tools-generic",
       "echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'",
       "apt_logged=0\nwhile :; do\n  apt_states=$(systemctl show --property=ActiveState --value apt-daily.service apt-daily-upgrade.service) || exit 1\n  printf '%s\\n' \"$apt_states\" | grep -Eq '^(active|activating|deactivating|reloading)$' || break\n  # Log the unit states when waiting starts and then at most every 30 seconds.\n  apt_now=$(date +%s)\n  if [ $((apt_now - apt_logged)) -ge 30 ]; then\n    echo \"Waiting for apt-daily jobs to finish: apt-daily.service=$(systemctl is-active apt-daily.service) apt-daily-upgrade.service=$(systemctl is-active apt-daily-upgrade.service)\"\n    apt_logged=$apt_now\n  fi\n  sleep 2\ndone",
       "sudo -A env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none full-upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600 -o APT::Get::Always-Include-Phased-Updates=true",

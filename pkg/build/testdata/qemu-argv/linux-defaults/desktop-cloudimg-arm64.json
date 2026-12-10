@@ -23,7 +23,7 @@
     "apt_desktop": [
       "echo 'SW_BENCH_PHASE apt_desktop start'",
       "echo 'Installing desktop environment and graphics integration packages without recommended packages...'",
-      "sudo -A apt-get -o Acquire::Languages=none install -y --no-install-recommends openssh-server linux-virtual linux-tools-virtual net-tools qemu-guest-agent spice-vdagent linux-tools-generic ubuntu-desktop-minimal gdm3 network-manager",
+      "sudo -A env NEEDRESTART_SUSPEND=1 apt-get -o Acquire::Languages=none install -y --no-install-recommends openssh-server linux-virtual linux-tools-virtual net-tools qemu-guest-agent spice-vdagent linux-tools-generic ubuntu-desktop-minimal gdm3 network-manager",
       "echo 'SW_BENCH_PHASE apt_desktop end'"
     ],
     "apt_upgrade": [

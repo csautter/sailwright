@@ -606,7 +606,7 @@ locals {
   apt_upgrade_commands = var.perf_cloudimg_upgrade == "unattended" ? [
     "echo 'SW_BENCH_CLOUDIMG_UPGRADE unattended'",
     "echo 'Installing security updates...'",
-    "sudo -A unattended-upgrade --verbose",
+    "sudo -A env NEEDRESTART_SUSPEND=1 unattended-upgrade --verbose",
     ] : var.perf_cloudimg_upgrade == "batch" ? [
     "echo 'SW_BENCH_CLOUDIMG_UPGRADE batch'",
     # The apt-daily oneshot units can be busy in the activating state.
@@ -640,7 +640,7 @@ locals {
     "sudo -A apt-get${local.apt_options} update -q --error-on=any",
     ], local.combined_desktop ? [] : [
     "echo 'Installing base packages...'",
-    "sudo -A apt-get${local.apt_options} install -y${var.perf_batch_apt ? " --no-install-recommends" : ""} ${join(" ", local.base_packages)}",
+    "sudo -A env NEEDRESTART_SUSPEND=1 apt-get${local.apt_options} install -y${var.perf_batch_apt ? " --no-install-recommends" : ""} ${join(" ", local.base_packages)}",
   ], local.apt_upgrade_commands, ["echo 'SW_BENCH_PHASE apt_base end'"])
 
   # Runs for desktops only, after apt_base has upgraded the image, so the
@@ -648,7 +648,7 @@ locals {
   apt_desktop_commands = [
     "echo 'SW_BENCH_PHASE apt_desktop start'",
     "echo 'Installing desktop environment and graphics integration packages without recommended packages...'",
-    "sudo -A apt-get${local.apt_options} install -y --no-install-recommends ${join(" ", local.combined_desktop ? concat(local.base_packages, local.desktop_packages) : local.desktop_packages)}",
+    "sudo -A env NEEDRESTART_SUSPEND=1 apt-get${local.apt_options} install -y --no-install-recommends ${join(" ", local.combined_desktop ? concat(local.base_packages, local.desktop_packages) : local.desktop_packages)}",
     "echo 'SW_BENCH_PHASE apt_desktop end'",
   ]
 

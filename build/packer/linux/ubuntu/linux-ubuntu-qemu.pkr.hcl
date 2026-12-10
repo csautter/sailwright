@@ -625,14 +625,14 @@ locals {
     "sudo -A apt-get${local.apt_options} update -q",
     ], local.combined_desktop ? [] : [
     "echo 'Installing base packages...'",
-    "sudo -A apt-get${local.apt_options} install -y${var.perf_batch_apt ? " --no-install-recommends" : ""} ${join(" ", local.base_packages)}",
+    "sudo -A env NEEDRESTART_SUSPEND=1 apt-get${local.apt_options} install -y${var.perf_batch_apt ? " --no-install-recommends" : ""} ${join(" ", local.base_packages)}",
   ], ["echo 'SW_BENCH_PHASE apt_base end'"])
 
   # Keep a combined desktop install in the desktop provisioner so it uses
   # the existing desktop timeout.
   apt_desktop_commands = concat(["echo 'SW_BENCH_PHASE apt_desktop start'"], var.ubuntu_type == "desktop" ? [
     "echo 'Installing desktop environment and graphics integration packages without recommended packages...'",
-    "sudo -A apt-get${local.apt_options} install -y --no-install-recommends ${join(" ", local.combined_desktop ? concat(local.base_packages, local.desktop_packages) : local.desktop_packages)}",
+    "sudo -A env NEEDRESTART_SUSPEND=1 apt-get${local.apt_options} install -y --no-install-recommends ${join(" ", local.combined_desktop ? concat(local.base_packages, local.desktop_packages) : local.desktop_packages)}",
   ] : ["echo 'Server build - skipping desktop packages.'"], ["echo 'SW_BENCH_PHASE apt_desktop end'"])
 
   finalize_commands = concat(["echo 'SW_BENCH_PHASE finalize start'"], var.ubuntu_type == "desktop" ? [
