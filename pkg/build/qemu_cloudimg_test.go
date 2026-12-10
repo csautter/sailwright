@@ -2077,21 +2077,6 @@ func TestUbuntuCloudImageSSHHostKeyUnitGraph(t *testing.T) {
 	}
 }
 
-// isDeadlineKillStatus reports whether status is one of the encodings the
-// timeout shim records when the diagnostic resolver is killed at its ten
-// second deadline. The shim delegates to a host GNU timeout on Linux, which
-// exits with 124 when a command reaches its deadline, or with 137 (128+9)
-// when the command was sent the KILL signal; a coreutils build that kills
-// the whole process group is itself terminated by SIGKILL. The shim's Python
-// fallback kills the resolver's process group with SIGKILL as well, and
-// Python represents a child terminated by signal N as -N, so either SIGKILL
-// death is recorded as -9, that is -int(syscall.SIGKILL). Any other status
-// means the resolver was not killed at the deadline; 0 would mean it ran to
-// completion.
-func isDeadlineKillStatus(status int) bool {
-	return status == 124 || status == 137 || status == -int(syscall.SIGKILL)
-}
-
 func TestUbuntuQemuValidityCheckCloudImageChecks(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
@@ -2272,15 +2257,16 @@ case "${0##*/}" in
         exit "${TEST_NETWORKD_RC:-0}" ;;
     resolvectl)
         if [ "$*" = "dns" ] && [ -n "$TEST_SLOW_DIAG_DNS" ]; then
-            trap '' TERM
-            echo 'diagnostic resolver started'
-            # Keep the blocking sleep off the inherited diagnostic pipes. A
-            # host timeout that kills only this shell (older coreutils) would
-            # leave the child holding the pipeline, and the test output pipe
-            # with it, for the sleep's full 30s instead of closing when the
-            # resolver dies at its 10s deadline.
-            sleep 30 >/dev/null 2>&1
-            echo 'diagnostic resolver finished'
+            # Replace the shell so the timeout only needs to kill one process.
+            exec python3 -c '
+import signal
+import time
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print("diagnostic resolver started", flush=True)
+time.sleep(30)
+print("diagnostic resolver finished")
+'
         fi
         [ "$*" = "dns ens3" ] || exit 0
         printf 'Link 2 (ens3): %s\n' "$TEST_DNS"
@@ -2370,9 +2356,15 @@ esac
 					t.Errorf("read diagnostic resolver timing: %v", err)
 				} else if err := json.Unmarshal(data, &timing); err != nil {
 					t.Errorf("decode diagnostic resolver timing: %v", err)
-				} else if !slices.Equal(timing.Args, []string{"--signal=KILL", "10", "resolvectl", "dns"}) ||
-					!isDeadlineKillStatus(timing.Status) || timing.Seconds < 9 || timing.Seconds >= 20 {
-					t.Errorf("diagnostic resolver was not killed near its ten-second deadline: %+v", timing)
+				} else {
+					// Host uutils timeout can return 124 at the deadline. The shell-style
+					// SIGKILL status is 137 (128 + 9). Python records -SIGKILL when GNU
+					// timeout itself is killed or the shim kills the resolver directly.
+					deadlineStatus := timing.Status == 124 || timing.Status == 137 || timing.Status == -int(syscall.SIGKILL)
+					if !slices.Equal(timing.Args, []string{"--signal=KILL", "10", "resolvectl", "dns"}) ||
+						!deadlineStatus || timing.Seconds < 9 || timing.Seconds >= 20 {
+						t.Errorf("diagnostic resolver was not killed near its ten-second deadline: %+v", timing)
+					}
 				}
 			}
 			format := regexp.MustCompile(`^SW_BENCH_CHECK ([a-z0-9_]+) (pass|fail) (.+)$`)
