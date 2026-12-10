@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -651,6 +652,44 @@ esac
 	}
 }
 
+// The guest scripts use GNU timeout, which need not exist on the test host.
+// The fixture supports their integer-second SIGKILL calls and kills the whole
+// process group so a blocked probe cannot keep the poll's pipes open.
+const cloudImageTimeoutShim = `#!/usr/bin/env python3
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+args = sys.argv[1:]
+real_timeout = os.environ.get("TEST_REAL_TIMEOUT")
+timing_file = os.environ.get("TEST_DIAGNOSTIC_TIMING") if args[-2:] == ["resolvectl", "dns"] else None
+if real_timeout and not timing_file:
+    os.execv(real_timeout, [real_timeout, *args])
+
+started = time.monotonic()
+if real_timeout:
+    status = subprocess.run([real_timeout, *args]).returncode
+else:
+    option, limit, *command = args
+    if option != "--signal=KILL":
+        sys.exit("unsupported timeout option: " + option)
+    with subprocess.Popen(command, start_new_session=True) as process:
+        try:
+            status = process.wait(timeout=int(limit))
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            status = process.wait()
+
+if timing_file:
+    elapsed = time.monotonic() - started
+    with open(timing_file, "w") as timing:
+        json.dump({"args": args, "status": status, "seconds": elapsed}, timing)
+sys.exit(status if status >= 0 else 128 - status)
+`
+
 // A desktop proves the persisted netplan files offline, then hands the live
 // link to NetworkManager in order: networkd releases it first, because
 // systemd-resolved rejects per-link DNS for a link networkd manages, then
@@ -855,7 +894,7 @@ esac
 			t.Parallel()
 			dir := t.TempDir()
 			finalize := readRepoFile(t, ubuntuCloudImageSeedDir+"/finalize.sh")
-			// Use the real timeout with shorter poll periods in the fixture.
+			// Shorten the poll periods for the fixture.
 			finalize = strings.NewReplacer("wait_for 30 ", "wait_for 2 ", "wait_for 10 ", "wait_for 2 ").Replace(finalize)
 			for _, path := range []string{"/tmp/", "/etc/netplan", "/usr/lib/netplan", "/var/lib/NetworkManager", "/run/sailwright-networkmanager.", "/proc/"} {
 				finalize = strings.ReplaceAll(finalize, path, dir+path)
@@ -888,6 +927,7 @@ esac
 			for _, command := range []string{"sudo", "systemctl", "journalctl", "netplan", "ip", "networkctl", "nmcli", "resolvectl", "nm-online", "NetworkManager", "systemd-mount", "find"} {
 				writeQemuTestFile(t, dir, "bin/"+command, shim, 0o700)
 			}
+			writeQemuTestFile(t, dir, "bin/timeout", cloudImageTimeoutShim, 0o700)
 			calls := filepath.Join(dir, "calls")
 			cmd := exec.Command("sh", filepath.Join(dir, "finalize.sh"))
 			cmd.Env = []string{
@@ -2164,9 +2204,9 @@ case "${0##*/}" in
         exit "${TEST_NETWORKD_RC:-0}" ;;
     resolvectl)
         if [ "$*" = "dns" ] && [ -n "$TEST_SLOW_DIAG_DNS" ]; then
-            echo 'diagnostic resolver started'
             trap '' TERM
-            sleep 13
+            echo 'diagnostic resolver started'
+            sleep 30
             echo 'diagnostic resolver finished'
         fi
         [ "$*" = "dns ens3" ] || exit 0
@@ -2208,26 +2248,58 @@ esac
 			for key, value := range tc.config {
 				env[key] = value
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			slowDiagnostic := tc.config["TEST_SLOW_DIAG_DNS"] != ""
+			watchdog := 15 * time.Second
+			timingPath := filepath.Join(dir, "diagnostic-timing.json")
+			if slowDiagnostic {
+				// Measure only the diagnostic invocation. The watchdog also
+				// covers the rest of the validator, including the offline
+				// render and diagnostics before and after the resolver.
+				watchdog = time.Minute
+				env["TEST_DIAGNOSTIC_TIMING"] = timingPath
+				if runtime.GOOS == "linux" {
+					timeout, err := exec.LookPath("timeout")
+					if err != nil {
+						t.Fatal(err)
+					}
+					env["TEST_REAL_TIMEOUT"] = timeout
+				}
+			}
+			if slowDiagnostic || runtime.GOOS != "linux" {
+				writeQemuTestFile(t, dir, "bin/timeout", cloudImageTimeoutShim, 0o700)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), watchdog)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "sh", filepath.Join(dir, "validate.sh"))
 			cmd.WaitDelay = time.Second
 			for key, value := range env {
 				cmd.Env = append(cmd.Env, key+"="+value)
 			}
-			started := time.Now()
 			output, err := cmd.CombinedOutput()
 			if (err != nil) != (len(tc.failed) > 0) {
 				t.Errorf("strict validity check error %v with failures %v\n%s", err, tc.failed, output)
 			}
-			if tc.config["TEST_SLOW_DIAG_DNS"] != "" {
+			if slowDiagnostic {
 				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
 					t.Errorf("strict validator should exit 1 after the timed-out diagnostic, got %v\n%s", err, output)
 				}
-				if elapsed := time.Since(started); elapsed >= 13*time.Second ||
-					!strings.Contains(string(output), "SW_NETWORK_DIAG diagnostic resolver started") ||
+				if !strings.Contains(string(output), "SW_NETWORK_DIAG diagnostic resolver started") ||
 					strings.Contains(string(output), "diagnostic resolver finished") {
-					t.Errorf("diagnostic resolver was not stopped at its ten-second deadline (elapsed %s)\n%s", elapsed, output)
+					t.Errorf("diagnostic resolver should start and be killed before finishing\n%s", output)
+				}
+				var timing struct {
+					Args    []string
+					Status  int
+					Seconds float64
+				}
+				data, err := os.ReadFile(timingPath)
+				if err != nil {
+					t.Errorf("read diagnostic resolver timing: %v", err)
+				} else if err := json.Unmarshal(data, &timing); err != nil {
+					t.Errorf("decode diagnostic resolver timing: %v", err)
+				} else if !slices.Equal(timing.Args, []string{"--signal=KILL", "10", "resolvectl", "dns"}) ||
+					timing.Status != -int(syscall.SIGKILL) || timing.Seconds < 9 || timing.Seconds >= 20 {
+					t.Errorf("diagnostic resolver was not killed near its ten-second deadline: %+v", timing)
 				}
 			}
 			format := regexp.MustCompile(`^SW_BENCH_CHECK ([a-z0-9_]+) (pass|fail) (.+)$`)
