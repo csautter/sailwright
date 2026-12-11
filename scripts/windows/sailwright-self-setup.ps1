@@ -28,7 +28,7 @@ $virtualBoxVersion = "7.2.8"
 # renovate: datasource=nuget depName=vagrant versioning=nuget registryUrl=https://community.chocolatey.org/api/v2/
 $vagrantVersion = "2.4.9"
 # renovate: datasource=pypi depName=ansible versioning=pep440
-$ansibleVersion = "14.5.0"
+$ansibleVersion = "14.7.0"
 # renovate: datasource=pypi depName=pywinrm versioning=pep440
 $pywinrmVersion = "0.5.0"
 
