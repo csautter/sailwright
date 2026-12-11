@@ -158,7 +158,11 @@ PYTHON
 source "$test_dir/python-install.sh"
 grep -qx 'unpin python@3.13' "$BREW_TEST_LOG" || fail 'installer must include unpinned supported Python'
 : > "$BREW_TEST_LOG"
-export BREW_TEST_VERSIONS='xz 5.8.4'
+# Report the installer's own pinned xz version as installed, so the test does
+# not go stale when the pin moves.
+xz_version="$(sed -n 's/^XZ_VERSION="\(.*\)"$/\1/p' scripts/macos/sailwright-install-dependencies.sh)"
+[[ -n "$xz_version" ]] || fail 'XZ_VERSION not found in the installer'
+export BREW_TEST_VERSIONS="xz ${xz_version}"
 "$real_python" - > "$test_dir/xz-install.sh" <<'PYTHON'
 from pathlib import Path
 text=Path('scripts/macos/sailwright-install-dependencies.sh').read_text()
