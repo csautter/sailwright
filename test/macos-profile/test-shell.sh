@@ -163,6 +163,9 @@ grep -qx 'unpin python@3.13' "$BREW_TEST_LOG" || fail 'installer must include un
 xz_version="$(sed -n 's/^XZ_VERSION="\(.*\)"$/\1/p' scripts/macos/sailwright-install-dependencies.sh)"
 [[ -n "$xz_version" ]] || fail 'XZ_VERSION not found in the installer'
 export BREW_TEST_VERSIONS="xz ${xz_version}"
+# The CI image has no xz binary; the installer checks that the command exists.
+printf '#!/bin/sh\nexit 0\n' > "$test_dir/bin/xz"
+chmod +x "$test_dir/bin/xz"
 "$real_python" - > "$test_dir/xz-install.sh" <<'PYTHON'
 from pathlib import Path
 text=Path('scripts/macos/sailwright-install-dependencies.sh').read_text()
