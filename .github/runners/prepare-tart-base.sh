@@ -40,7 +40,7 @@ GH_CLI_VERSION="2.106.1"
 # renovate: datasource=custom.hashicorp depName=packer packageName=packer versioning=semver
 PACKER_VERSION="1.16.3"
 # renovate: datasource=custom.homebrew-formula depName=go packageName=go versioning=loose
-GO_VERSION="1.27.4"
+GO_VERSION="1.27.5"
 # renovate: datasource=custom.homebrew-cask depName=utm packageName=utm versioning=loose
 UTM_VERSION="5.0.9"
 # renovate: datasource=custom.homebrew-formula depName=qemu packageName=qemu versioning=loose
