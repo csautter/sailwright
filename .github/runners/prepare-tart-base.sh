@@ -364,13 +364,20 @@ brew_installed_version() {
 
 brew_install() {
 	local label="$1" cmd="$2" pkg="$3" version="$4" tap="${5:-}" flags="${6:-}"
-	local tap_line="" check list_pkg list_flags pin_line unpin_line status_line version_helpers
+	local tap_line="" check list_pkg list_flags brew_flags pin_line unpin_line status_line version_helpers
 
 	list_pkg="${pkg##*/}"
 	list_flags=""
+	# --no-pin is ours, not Homebrew's: keep it out of brew upgrade/install.
+	brew_flags="${flags//--no-pin/}"
 	pin_line="brew pin ${list_pkg} || true"
 	unpin_line="brew unpin ${list_pkg} || true"
 	status_line="echo '${label}' \"\${installed_version}\" 'installed and pinned (satisfies ${version}).'"
+	if [[ " ${flags} " == *" --no-pin "* ]]; then
+		# Shared libraries stay unpinned so dependents and security fixes can upgrade them.
+		pin_line="brew unpin ${list_pkg} 2>/dev/null || true"
+		status_line="echo '${label}' \"\${installed_version}\" 'installed; left unpinned.'"
+	fi
 	if [[ " ${flags} " == *" --cask "* ]]; then
 		list_flags="--cask"
 		pin_line=""
@@ -396,10 +403,10 @@ if ! brew_version_matches \"\${installed_version}\" \"${version}\" \"${flags}\";
 	if [[ -n \"\${installed_version}\" ]]; then
 		echo '${label} version' \"\${installed_version}\" 'is older than required ${version}; updating via Homebrew...'
 		${unpin_line}
-		brew upgrade ${flags} ${pkg} || brew install ${flags} ${pkg}
+		brew upgrade ${brew_flags} ${pkg} || brew install ${brew_flags} ${pkg}
 	else
 		echo 'Installing ${label} ${version}...'
-		brew install ${flags} ${pkg}
+		brew install ${brew_flags} ${pkg}
 	fi
 
 	installed_version=\"\$(brew_installed_version ${list_pkg} ${list_flags})\"
@@ -455,7 +462,7 @@ brew_install "Packer"      packer                    hashicorp/tap/packer  "${PA
 brew_install "Go"          go                        go                    "${GO_VERSION}"
 brew_install "UTM"         /Applications/UTM.app     utm                   "${UTM_VERSION}"          ""  --cask
 brew_install "QEMU"        qemu-img                  qemu                  "${QEMU_VERSION}"
-brew_install "xz"          xz                        xz                    "${XZ_VERSION}"
+brew_install "xz"          xz                        xz                    "${XZ_VERSION}"           ""  --no-pin
 brew_install "FFmpeg"      ffmpeg                    ffmpeg                "${FFMPEG_VERSION}"
 brew_install "vncsnapshot" vncsnapshot               vncsnapshot           "${VNCSNAPSHOT_VERSION}"
 brew_install "xorriso"     xorriso                   xorriso               "${XORRISO_VERSION}"

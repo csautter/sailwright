@@ -157,4 +157,23 @@ for line in text.splitlines():
 PYTHON
 source "$test_dir/python-install.sh"
 grep -qx 'unpin python@3.13' "$BREW_TEST_LOG" || fail 'installer must include unpinned supported Python'
+: > "$BREW_TEST_LOG"
+# Report the installer's own pinned xz version as installed, so the test does
+# not go stale when the pin moves.
+xz_version="$(sed -n 's/^XZ_VERSION="\(.*\)"$/\1/p' scripts/macos/sailwright-install-dependencies.sh)"
+[[ -n "$xz_version" ]] || fail 'XZ_VERSION not found in the installer'
+export BREW_TEST_VERSIONS="xz ${xz_version}"
+# The CI image has no xz binary; the installer checks that the command exists.
+printf '#!/bin/sh\nexit 0\n' > "$test_dir/bin/xz"
+chmod +x "$test_dir/bin/xz"
+"$real_python" - > "$test_dir/xz-install.sh" <<'PYTHON'
+from pathlib import Path
+text=Path('scripts/macos/sailwright-install-dependencies.sh').read_text()
+for line in text.splitlines():
+    if line.startswith('XZ_VERSION=') or line.startswith('brew_install "xz"'):
+        print(line)
+PYTHON
+source "$test_dir/xz-install.sh" > "$test_dir/install.log"
+grep -qx 'unpin xz' "$BREW_TEST_LOG" || fail 'installer must leave xz unpinned for ffmpeg'
+if grep -qx 'pin xz' "$BREW_TEST_LOG"; then fail 'xz was pinned'; fi
 echo 'macOS shell tests passed.'
