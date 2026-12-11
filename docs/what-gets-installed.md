@@ -241,7 +241,7 @@ from go.dev, checks its SHA-256, replaces `/usr/local/go`, and replaces
 
 [`sailwright-install-dependencies.sh`](../scripts/macos/sailwright-install-dependencies.sh)
 requires an existing Homebrew installation. It taps `hashicorp/tap`, then
-installs or upgrades `hashicorp/tap/packer`, `qemu`, `xz`, `ffmpeg`,
+installs or upgrades `hashicorp/tap/packer`, `xz`, `qemu`, `ffmpeg`,
 `vncsnapshot`, `xorriso`, `ansible`, `python@3.13`, and the `utm` cask
 (`/Applications/UTM.app`). `--with-go` also installs `go`.
 
@@ -249,7 +249,8 @@ Formulae live under Homebrew's prefix (`brew --prefix`), with links into its
 `bin` directory. The script accepts sufficiently new versions, unpins older
 formulae to upgrade them, then pins satisfying formulae. `python@3.13` and
 `xz` are explicitly left unpinned: Homebrew refuses to install a formula such
-as `ffmpeg` while an older version of one of its dependencies is pinned. The script checks that `ansible-playbook` starts and
+as `qemu` or `ffmpeg` while an older version of one of its dependencies is pinned.
+The script therefore handles `xz` before its dependents. The script checks that `ansible-playbook` starts and
 meets Sailwright's minimum ansible-core version. It leaves Homebrew setup,
 service startup and any PATH changes to the user. Brew/cask installers may
 request elevated rights for their own steps. Normal formula operations run
