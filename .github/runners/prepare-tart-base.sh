@@ -461,8 +461,9 @@ brew_install "GitHub CLI"  gh                        gh                    "${GH
 brew_install "Packer"      packer                    hashicorp/tap/packer  "${PACKER_VERSION}"       hashicorp/tap
 brew_install "Go"          go                        go                    "${GO_VERSION}"
 brew_install "UTM"         /Applications/UTM.app     utm                   "${UTM_VERSION}"          ""  --cask
-brew_install "QEMU"        qemu-img                  qemu                  "${QEMU_VERSION}"
+# xz first: an older pinned xz blocks upgrading qemu and ffmpeg.
 brew_install "xz"          xz                        xz                    "${XZ_VERSION}"           ""  --no-pin
+brew_install "QEMU"        qemu-img                  qemu                  "${QEMU_VERSION}"
 brew_install "FFmpeg"      ffmpeg                    ffmpeg                "${FFMPEG_VERSION}"
 brew_install "vncsnapshot" vncsnapshot               vncsnapshot           "${VNCSNAPSHOT_VERSION}"
 brew_install "xorriso"     xorriso                   xorriso               "${XORRISO_VERSION}"

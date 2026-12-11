@@ -283,11 +283,12 @@ brew_install() {
 
 brew_install "Packer"      packer                    hashicorp/tap/packer  "${PACKER_VERSION}"       hashicorp/tap
 brew_install "UTM"         /Applications/UTM.app     utm                   "${UTM_VERSION}"          ""  --cask
-brew_install "QEMU"        qemu-img                  qemu                  "${QEMU_VERSION}"
-
-# xz is a shared library of ffmpeg and others: Homebrew refuses to install a
-# dependent formula while an older xz is pinned, and xz needs security fixes.
+# xz is a shared library of qemu, ffmpeg and others: Homebrew refuses to
+# install a dependent formula while an older xz is pinned, and xz needs
+# security fixes. Earlier installers pinned it, so unpin and update xz before
+# any formula that depends on it.
 brew_install "xz"          xz                        xz                    "${XZ_VERSION}"           ""  --no-pin
+brew_install "QEMU"        qemu-img                  qemu                  "${QEMU_VERSION}"
 brew_install "FFmpeg"      ffmpeg                    ffmpeg                "${FFMPEG_VERSION}"
 brew_install "vncsnapshot" vncsnapshot               vncsnapshot           "${VNCSNAPSHOT_VERSION}"
 brew_install "xorriso"     xorriso                   xorriso               "${XORRISO_VERSION}"

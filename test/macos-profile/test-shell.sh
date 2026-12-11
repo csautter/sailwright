@@ -176,4 +176,14 @@ PYTHON
 source "$test_dir/xz-install.sh" > "$test_dir/install.log"
 grep -qx 'unpin xz' "$BREW_TEST_LOG" || fail 'installer must leave xz unpinned for ffmpeg'
 if grep -qx 'pin xz' "$BREW_TEST_LOG"; then fail 'xz was pinned'; fi
+# A previously pinned xz blocks Homebrew from upgrading its dependents, so
+# both installers must handle xz before QEMU and FFmpeg.
+"$real_python" - <<'PYTHON' || fail 'xz must be installed before QEMU and FFmpeg'
+from pathlib import Path
+for script in ('scripts/macos/sailwright-install-dependencies.sh', '.github/runners/prepare-tart-base.sh'):
+    lines = Path(script).read_text().splitlines()
+    index = {name: next(i for i, line in enumerate(lines) if line.startswith(f'brew_install "{name}"'))
+             for name in ('xz', 'QEMU', 'FFmpeg')}
+    assert index['xz'] < index['QEMU'] and index['xz'] < index['FFmpeg'], script
+PYTHON
 echo 'macOS shell tests passed.'
