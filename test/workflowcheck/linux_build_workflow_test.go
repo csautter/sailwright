@@ -10,6 +10,7 @@ import (
 
 const (
 	linuxBuildJob         = "test-packer-build"
+	linuxInstallerJob     = "test-installer-build"
 	linuxPublishJob       = "publish-ubuntu-oci-artifacts"
 	ubuntuOCIArtifactName = "ubuntu-oci-${{ matrix.ubuntu_type }}-${{ matrix.arch }}"
 )
@@ -106,16 +107,44 @@ func TestLinuxBuildWorkflowPublishesUbuntuOCIArtifactsOnlyFromMain(t *testing.T)
 		}
 	}
 
+	// Only the routine build (the CLI default install source) publishes OCI
+	// artifacts. The weekly installer build must never publish, so its images
+	// cannot replace those of the default path.
 	buildJobs := wf.buildJobs(t)
+	if _, ok := buildJobs[linuxBuildJob]; !ok {
+		t.Fatalf("expected build job %q", linuxBuildJob)
+	}
+	if _, ok := buildJobs[linuxInstallerJob]; !ok {
+		t.Fatalf("expected installer build job %q", linuxInstallerJob)
+	}
+	publish := wf.job(t, linuxPublishJob)
+	for _, condition := range []string{"github.event_name != 'pull_request'", "github.ref == 'refs/heads/main'"} {
+		if !strings.Contains(publish.If, condition) {
+			t.Errorf("publish job must require %s", condition)
+		}
+	}
+
 	publishedImages := map[string]bool{}
 	for _, jobID := range sortedKeys(buildJobs) {
 		j := buildJobs[jobID]
+		uploads := slices.IndexFunc(j.stepsUsing("actions/upload-artifact"), func(s step) bool {
+			return s.With["name"] == ubuntuOCIArtifactName
+		}) != -1
+		if jobID != linuxBuildJob {
+			if uploads {
+				t.Errorf("job %q must not upload the %s artifact; only %q publishes", jobID, ubuntuOCIArtifactName, linuxBuildJob)
+			}
+			if slices.Contains(publish.Needs, jobID) {
+				t.Errorf("publish job must not depend on build job %q", jobID)
+			}
+			continue
+		}
+
 		for _, entry := range j.Strategy.Matrix.Include {
 			if entry["vm_os"] == "ubuntu" {
 				publishedImages[entry["ubuntu_type"]+"-"+entry["arch"]] = true
 			}
 		}
-
 		upload := slices.IndexFunc(j.stepsUsing("actions/upload-artifact"), func(s step) bool {
 			return s.With["name"] == ubuntuOCIArtifactName &&
 				s.With["include-hidden-files"] == "true" &&
@@ -125,15 +154,6 @@ func TestLinuxBuildWorkflowPublishesUbuntuOCIArtifactsOnlyFromMain(t *testing.T)
 		if upload == -1 {
 			t.Errorf("job %q must upload the Ubuntu QCOW2 as %s for main-branch Ubuntu builds, including hidden files", jobID, ubuntuOCIArtifactName)
 		}
-	}
-
-	publish := wf.job(t, linuxPublishJob)
-	for _, condition := range []string{"github.event_name != 'pull_request'", "github.ref == 'refs/heads/main'"} {
-		if !strings.Contains(publish.If, condition) {
-			t.Errorf("publish job must require %s", condition)
-		}
-	}
-	for _, jobID := range sortedKeys(buildJobs) {
 		if !slices.Contains(publish.Needs, jobID) {
 			t.Errorf("publish job must wait for build job %q", jobID)
 		}
