@@ -23,9 +23,9 @@ azure-keyvault-secrets==4.12.0 \
     --hash=sha256:435ea0abb5280baaad9553da7a19e73e1b581048783b852210352bfcb0316aff \
     --hash=sha256:ec5ff84ee0a045094e62d38e9b962769003e60fe7396d8dcf1ac4c78e7d010c6
     # via -r requirements.in
-azure-mgmt-compute==39.0.0 \
-    --hash=sha256:0187dd028afcbab87d435498cd169f9e54fbb57c08785bcd59008a9a012861fa \
-    --hash=sha256:6e59c5d37aafa4eaa97df765ac58bb8b97ac8f32dc9993a88bc167a136fb6d7c
+azure-mgmt-compute==39.1.0 \
+    --hash=sha256:298459c49291561e506ac804976c1f2ba6c6adafc97706defc07f06308396919 \
+    --hash=sha256:3b6a1c9aed13edbaee1a54f909b22bc776875194ca0d096bab468d74a27cdc87
     # via -r requirements.in
 azure-mgmt-core==1.6.0 \
     --hash=sha256:0460d11e85c408b71c727ee1981f74432bc641bb25dfcf1bb4e90a49e776dbc4 \
