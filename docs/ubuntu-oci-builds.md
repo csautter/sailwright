@@ -9,7 +9,7 @@ continue using those tags.
 
 | Workflow or consumer | Events and refs | Inputs, checks and access |
 | --- | --- | --- |
-| [Linux QEMU build and publish](../.github/workflows/test-build-linux.yml) | Pushes matching the workflow path filters on `main`, pull requests matching the filters, and manual dispatch with `enable_linux_qemu` | Installs and reconciles dependencies, builds the full Ubuntu matrix from pinned cloud images and runs the existing Windows startup probes. Build jobs use repository read and their existing cache access. Upload and publication require an original-repository push or an enabled manual QEMU run on `refs/heads/main`, successful qualification, and artifacts from that workflow attempt. The publisher alone has package write access. |
+| [Linux QEMU build and publish](../.github/workflows/test-build-linux.yml) | Pushes matching the workflow path filters on `main`, pull requests matching the filters, and manual dispatch with `enable_linux_qemu` | Installs and reconciles dependencies, builds the full Ubuntu matrix from pinned cloud images and runs the existing Windows startup probes. Build jobs use repository read and their existing cache access. Upload and publication require an original-repository push or an enabled manual QEMU run on `refs/heads/main`, successful qualification, and artifacts from that workflow attempt. Publication also requires every selected build test job to succeed. The publisher alone has package write access. |
 | [Scheduled and installer paths](../.github/workflows/test-build-linux.yml) | Nightly `30 3 * * *`, Sunday `15 4 * * 0`, and opt-in manual installer runs | The nightly cron exercises cold-cache bootstrap. The Sunday cron and `enable_installer_builds` exercise the live-server ISO matrix with dependency checks. Both schedules skip the publishable Linux matrix. Installer jobs have repository read access and no OCI path, including when started alongside the ordinary matrix. |
 | [Published image checks](../.github/workflows/test-pull-published-images.yml) | Weekly, manual, and path-filtered PR and `main` push | Checks all four movable manifests anonymously, then downloads and checks the amd64 and arm64 Server disks through Sailwright. The arm64 pull uses the job's package-read token. A rerun pulls the tags as they resolve at rerun time. |
 | [Linux quickstart](../.github/workflows/test-quickstart-linux.yml) | Manual for the VM run. Path-filtered PRs and `main` pushes run lint. | With the default `skip_build`, the VM run pulls the selected type and arch from the movable tag with package read access. Disabling `skip_build` builds locally. A rerun with `skip_build` resolves the current tag. |
@@ -40,6 +40,14 @@ SHA, workflow run ID, run number and attempt. The publisher requires all four
 artifact IDs with attempt-scoped names before starting. It checks the Actions
 archive digest, then matches the qualification identity against the job and
 checks the actual OCI disk layer digest before uploading.
+
+The publisher waits for the routine build matrix, cold-cache bootstrap, and
+installer matrix to settle. The routine matrix must pass on every publishable
+run. A push expects the two other jobs to skip. A Linux-enabled manual run
+requires the cold-cache bootstrap to pass and, when `enable_installer_builds`
+is set, the installer matrix to pass. With that input off, the installer job
+must skip. A failure, cancellation, or skip in a selected job prevents
+publication.
 
 One job holds the repository-wide `ubuntu-24-oci-mutation` concurrency group
 for all four variants. It checks GitHub's live `main` ref before staging and
@@ -140,6 +148,9 @@ inventory blocker until explained. [GitHub package access settings](https://docs
    with the logged run, source SHA, point release, and disk and manifest
    digests. Check that a PR and a manual branch run perform no OCI upload or
    publication and that the scheduled jobs keep their existing behavior.
+   Verify that publication waits for all selected jobs on a Linux-enabled
+   manual run and stays skipped if bootstrap or an opted-in installer build
+   fails, is cancelled, or skips.
 3. In an approved opt-in run, verify the permanent and movable tag digests
    for each variant and pull a permanent tag with Sailwright. Verify the
    permanent tag still resolves to its original digest after a subsequent

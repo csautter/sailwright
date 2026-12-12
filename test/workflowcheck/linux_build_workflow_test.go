@@ -1,10 +1,13 @@
 package workflowcheck
 
 import (
+	"go/constant"
+	"go/token"
+	"go/types"
 	"maps"
 	"os"
-
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,6 +16,7 @@ import (
 
 const (
 	linuxBuildJob         = "test-packer-build"
+	linuxBootstrapJob     = "test-cold-cache-dependency-bootstrap"
 	linuxInstallerJob     = "test-installer-build"
 	linuxPublishJob       = "publish-ubuntu-oci-artifacts"
 	ubuntuOCIArtifactName = "ubuntu-oci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.ubuntu_type }}-${{ matrix.arch }}"
@@ -121,10 +125,6 @@ func TestLinuxBuildWorkflowPublishesUbuntuOCIArtifactsOnlyFromMain(t *testing.T)
 		t.Errorf("routine Linux builds must exclude both schedules, got %s", build.If)
 	}
 	publish := wf.job(t, linuxPublishJob)
-	wantPublish := "success() && needs.test-packer-build.result == 'success' && " + originalMain + " && " + event
-	if strings.TrimSpace(publish.If) != wantPublish || !slices.Equal(publish.Needs, []string{linuxBuildJob}) {
-		t.Errorf("publication must require the successful routine matrix and explicit original main events, got %s", publish.If)
-	}
 	if publish.Concurrency != (workflowConcurrency{Group: ubuntuMutationGroup, CancelInProgress: "false"}) ||
 		len(publish.Strategy.Matrix.Include) != 0 {
 		t.Error("all variants must be published under one non-cancelling package lock")
@@ -201,6 +201,105 @@ func TestLinuxBuildWorkflowPublishesUbuntuOCIArtifactsOnlyFromMain(t *testing.T)
 		steps[1].Env["GHCR_TOKEN"] != "${{ inputs.token }}" {
 		t.Fatal("publishing must follow a digest-checked download by artifact ID, with credentials supplied by the publisher job")
 	}
+}
+
+func TestLinuxBuildWorkflowPublicationWaitsForSelectedJobs(t *testing.T) {
+	t.Parallel()
+
+	wf := loadWorkflow(t, linuxBuildWorkflow)
+	publish := wf.job(t, linuxPublishJob)
+	jobs := []string{linuxBuildJob, linuxBootstrapJob, linuxInstallerJob}
+	if !slices.Equal(publish.Needs, jobs) {
+		t.Fatalf("publication must wait for %v, got %v", jobs, publish.Needs)
+	}
+	for _, tc := range []struct {
+		name, event, schedule string
+		repository, ref       string
+		linux, installer      bool
+		selected              []string
+		wantPublish           bool
+	}{
+		{name: "main push", event: "push", selected: jobs[:1], wantPublish: true},
+		{name: "linux dispatch", event: "workflow_dispatch", linux: true, selected: jobs[:2], wantPublish: true},
+		{name: "linux and installer dispatch", event: "workflow_dispatch", linux: true, installer: true, selected: jobs, wantPublish: true},
+		{name: "installer only", event: "workflow_dispatch", installer: true, selected: []string{linuxInstallerJob}},
+		{name: "no linux input", event: "workflow_dispatch"},
+		{name: "branch dispatch", event: "workflow_dispatch", linux: true, ref: "refs/heads/topic", selected: jobs[:2]},
+		{name: "fork push", event: "push", repository: "someone/sailwright", selected: jobs[:1]},
+		{name: "pull request", event: "pull_request", selected: jobs[:1]},
+		{name: "nightly", event: "schedule", schedule: "30 3 * * *", selected: []string{linuxBootstrapJob}},
+		{name: "weekly", event: "schedule", schedule: "15 4 * * 0", selected: []string{linuxInstallerJob}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, ref := tc.repository, tc.ref
+			if repo == "" {
+				repo = "csautter/sailwright"
+			}
+			if ref == "" {
+				ref = "refs/heads/main"
+			}
+			event := []string{
+				"github.event_name", strconv.Quote(tc.event),
+				"github.event.schedule", strconv.Quote(tc.schedule),
+				"github.repository", strconv.Quote(repo),
+				"github.ref", strconv.Quote(ref),
+				"inputs.enable_linux_qemu", strconv.FormatBool(tc.linux),
+				"inputs.enable_installer_builds", strconv.FormatBool(tc.installer),
+				"needs.detect-cold-cache-changes.outputs.relevant", `""`,
+			}
+			statuses := make(map[string]string)
+			for _, id := range jobs {
+				selected := evalLinuxJobCondition(t, wf.job(t, id).If, append(event, "cancelled()", "false"))
+				if selected != slices.Contains(tc.selected, id) {
+					t.Errorf("job %s selected = %v, want selected jobs %v", id, selected, tc.selected)
+				}
+				statuses[id] = "skipped"
+				if selected {
+					statuses[id] = "success"
+				}
+			}
+			canPublish := func(t *testing.T, cancelled bool) bool {
+				t.Helper()
+				values := append(slices.Clone(event), "cancelled()", strconv.FormatBool(cancelled))
+				for _, id := range jobs {
+					values = append(values, "needs."+id+".result", strconv.Quote(statuses[id]))
+				}
+				return evalLinuxJobCondition(t, publish.If, values)
+			}
+			if got := canPublish(t, false); got != tc.wantPublish {
+				t.Errorf("publication = %v, want %v with job results %v", got, tc.wantPublish, statuses)
+			}
+			if !tc.wantPublish {
+				return
+			}
+			if canPublish(t, true) {
+				t.Error("cancelled workflow can publish")
+			}
+			for _, id := range jobs {
+				expected := statuses[id]
+				for _, result := range []string{"success", "failure", "cancelled", "skipped", ""} {
+					statuses[id] = result
+					if canPublish(t, false) != (result == expected) {
+						t.Errorf("publication must require result %q for %s, got %q", expected, id, result)
+					}
+				}
+				statuses[id] = expected
+			}
+		})
+	}
+}
+
+func evalLinuxJobCondition(t *testing.T, condition string, values []string) bool {
+	t.Helper()
+	// With the contexts replaced by typed literals, these conditions use the
+	// boolean operators and equality shared by Go and Actions expressions.
+	condition = strings.ReplaceAll(condition, "'", `"`)
+	expr := strings.NewReplacer(values...).Replace(condition)
+	value, err := types.Eval(token.NewFileSet(), nil, token.NoPos, strings.Join(strings.Fields(expr), " "))
+	if err != nil || value.Value == nil || value.Value.Kind() != constant.Bool {
+		t.Fatalf("cannot evaluate job condition %q: %v", expr, err)
+	}
+	return constant.BoolVal(value.Value)
 }
 
 func TestUbuntuOCIRetentionIsReadOnlyAndSharesPublisherLock(t *testing.T) {

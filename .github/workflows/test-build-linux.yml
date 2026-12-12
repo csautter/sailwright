@@ -12,7 +12,7 @@ on:
         default: true
         type: boolean
       enable_installer_builds:
-        description: "Run the weekly installer-source builds on demand (live-server ISO, no OCI publish)"
+        description: "Run the weekly installer-source builds on demand (live-server ISO)"
         required: false
         default: false
         type: boolean
@@ -675,11 +675,20 @@ jobs:
           exit 1
 
   publish-ubuntu-oci-artifacts:
-    needs: [test-packer-build]
+    needs: [test-packer-build, test-cold-cache-dependency-bootstrap, test-installer-build]
+    # Allow intentional skips while requiring every selected build job to pass.
     if: >-
-      success() && needs.test-packer-build.result == 'success' &&
+      !cancelled() && needs.test-packer-build.result == 'success' &&
       github.repository == 'csautter/sailwright' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.enable_linux_qemu))
+      (
+        (github.event_name == 'push' &&
+         needs.test-cold-cache-dependency-bootstrap.result == 'skipped' &&
+         needs.test-installer-build.result == 'skipped') ||
+        (github.event_name == 'workflow_dispatch' && inputs.enable_linux_qemu &&
+         needs.test-cold-cache-dependency-bootstrap.result == 'success' &&
+         ((inputs.enable_installer_builds && needs.test-installer-build.result == 'success') ||
+          (!inputs.enable_installer_builds && needs.test-installer-build.result == 'skipped')))
+      )
     name: Publish qualified Ubuntu OCI artifacts
     runs-on: ubuntu-24.04
     timeout-minutes: 120
