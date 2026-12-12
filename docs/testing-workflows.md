@@ -3,6 +3,10 @@
 This guide collects the platform-specific testing workflows that used to live in the main `README.md`.
 Use the cross-platform matrix in the root [README](../README.md) for a quick support overview, then use the sections below for concrete commands.
 
+To test an Ansible playbook with the Sailwright CLI, follow
+[Local Provisioning](./local-provisioning.md) for the current machine or the
+[Unified VM Workflow](#unified-vm-workflow) for a disposable VM.
+
 ## Local provisioning integration
 
 On Linux or macOS with `ansible-playbook` on PATH, run:
@@ -504,22 +508,6 @@ asked exactly once, and the become tasks must then run as root. The tests change
 the host, so they only run when `SAILWRIGHT_ASKPASS_BIN` is set; see the module
 docstring for running them on a disposable machine.
 
-## System-Agnostic Docker Workflow
-
-### Ubuntu role tests on Linux, WSL, Windows, or macOS
-
-Use the provided Docker Compose setup to run the Ubuntu-focused Ansible playbook inside a container:
-
-```bash
-docker compose -f deployments/docker-compose/ansible/docker-compose.yml up
-```
-
-Clean up afterwards with:
-
-```bash
-docker compose -f deployments/docker-compose/ansible/docker-compose.yml down
-```
-
 ## Linux Host Workflows
 
 ### Ubuntu on Linux with QEMU/KVM and virt-manager
@@ -716,24 +704,6 @@ Related guides:
 
 - [Ubuntu Packer README](../build/packer/linux/ubuntu/README.md)
 - [Ubuntu Hyper-V deployment README](../deployments/vagrant/linux-ubuntu-hyperv/README.md)
-
-### Windows on Windows with Docker Desktop
-
-Use Docker Desktop with Windows containers enabled:
-
-```bash
-docker compose -f deployments/docker-compose/ansible-windows/docker-compose.yml up
-```
-
-Clean up afterwards with:
-
-```bash
-docker compose -f deployments/docker-compose/ansible-windows/docker-compose.yml down
-```
-
-More details:
-
-- [Docker Windows Ansible README](../deployments/docker-compose/ansible-windows/README.md)
 
 ### Windows on Windows with Hyper-V
 
