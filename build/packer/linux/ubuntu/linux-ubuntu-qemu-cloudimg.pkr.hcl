@@ -377,6 +377,12 @@ variable "perf_validate_strict" {
   description = "Fail the build if an enabled guest validity check fails."
 }
 
+variable "oci_guest_report" {
+  type        = string
+  default     = "/dev/null"
+  description = "CI-only local path for the identity report downloaded after strict guest validation."
+}
+
 variable "cidata_iso_path" {
   type        = string
   default     = ""
@@ -703,7 +709,7 @@ source "qemu" "ubuntu" {
 
   boot_wait = "5s"
   # finalize.sh already sealed the identity; this also drops the build-only askpass helper.
-  shutdown_command = "echo 'P@ssw0rd!' | sudo -S sh -ec 'rm -f /tmp/askpass.sh /tmp/sailwright-cloud-init-status /tmp/sailwright-check-root-size.sh /tmp/sailwright-parse-link-dns.py /var/lib/dbus/machine-id; truncate -s 0 /etc/machine-id; shutdown -P now'"
+  shutdown_command = "echo 'P@ssw0rd!' | sudo -S sh -ec 'rm -f /tmp/askpass.sh /tmp/sailwright-cloud-init-status /tmp/sailwright-check-root-size.sh /tmp/sailwright-parse-link-dns.py /tmp/sailwright-oci-guest.json /var/lib/dbus/machine-id; truncate -s 0 /etc/machine-id; shutdown -P now'"
   qemuargs         = local.qemu_args[var.arch]
 }
 
@@ -772,6 +778,23 @@ build {
       "SW_INSTALL_SOURCE=cloudimg",
       "SW_DISK_SIZE_BYTES=${local.disk_size_bytes}",
     ]
+  }
+
+  provisioner "shell" {
+    except = var.oci_guest_report != "/dev/null" ? [] : ["qemu.ubuntu"]
+    script = "${path.root}/cloud-init/qemu-cloudimg/oci-guest-report.sh"
+    environment_vars = concat(local.provisioner_locale_env, [
+      "SW_OCI_STRICT=${var.perf_validate && var.perf_validate_strict}",
+      "SW_OCI_TYPE=${var.ubuntu_type}",
+      "SW_OCI_ARCH=${var.arch}",
+    ])
+  }
+
+  provisioner "file" {
+    except      = var.oci_guest_report != "/dev/null" ? [] : ["qemu.ubuntu"]
+    direction   = "download"
+    source      = "/tmp/sailwright-oci-guest.json"
+    destination = var.oci_guest_report
   }
 
   provisioner "shell" {

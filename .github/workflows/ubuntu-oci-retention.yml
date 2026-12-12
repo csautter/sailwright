@@ -1,0 +1,63 @@
+name: Preview Ubuntu OCI retention
+
+on:
+  schedule:
+    - cron: "30 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  packages: read
+
+concurrency:
+  group: ubuntu-24-oci-mutation
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    if: github.repository == 'csautter/sailwright' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Compile Ubuntu OCI inventory tool
+        run: go build -o "$RUNNER_TEMP/ubuntuoci" ./internal/ci/ubuntuoci
+      - name: Find a successful prior inventory from this workflow
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          "$RUNNER_TEMP/ubuntuoci" retention-baseline
+      - name: Download the prior inventory
+        if: steps.baseline.outputs.artifact-id != ''
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.baseline.outputs.artifact-id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.baseline.outputs.run-id }}
+          path: ${{ runner.temp }}/ubuntu-oci-baseline
+          digest-mismatch: error
+      - name: Report retention decisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHCR_TOKEN: ${{ github.token }}
+          UBUNTU_OCI_PACKAGE_READ_TOKEN: ${{ secrets.UBUNTU_OCI_PACKAGE_READ_TOKEN }}
+          BASELINE_CREATED_AT: ${{ steps.baseline.outputs.created-at }}
+          BASELINE_PATH: ${{ runner.temp }}/ubuntu-oci-baseline/inventory.json
+          REPORT_PATH: ${{ runner.temp }}/inventory.json
+        run: |
+          "$RUNNER_TEMP/ubuntuoci" retention
+      - name: Save the complete inventory
+        uses: actions/upload-artifact@v7
+        with:
+          name: ubuntu-oci-retention-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/inventory.json
+          if-no-files-found: error
+          retention-days: 60

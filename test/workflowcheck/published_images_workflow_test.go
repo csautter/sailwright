@@ -20,33 +20,20 @@ const (
 func TestLinuxBuildWorkflowPublishesPrebuiltOfferReferences(t *testing.T) {
 	t.Parallel()
 
-	wf := loadWorkflow(t, linuxBuildWorkflow)
-	image := strings.ReplaceAll(wf.Env["OCI_UBUNTU_IMAGE"], repositoryOwnerExpression, publishedRepositoryOwner)
-	if image != alchemy_oci.PublishedUbuntuRepository {
-		t.Errorf("OCI_UBUNTU_IMAGE resolves to %q, but the CLI offers %q", image, alchemy_oci.PublishedUbuntuRepository)
-	}
-
-	wantReference := strings.Replace(
-		alchemy_oci.PublishedUbuntuReference("${{ matrix.ubuntu_type }}", "${{ matrix.arch }}"),
-		alchemy_oci.PublishedUbuntuRepository, "${OCI_UBUNTU_IMAGE}", 1,
-	)
-	publish := wf.job(t, linuxPublishJob)
-	if !slices.ContainsFunc(publish.Steps, func(s step) bool {
-		return strings.Contains(s.Run, "go run cmd/main.go push") && strings.Contains(s.Run, wantReference)
-	}) {
-		t.Errorf("publish job must push to %s", wantReference)
-	}
-
+	publish := loadWorkflow(t, linuxBuildWorkflow).job(t, linuxPublishJob)
 	published := map[string]bool{}
-	for _, entry := range publish.Strategy.Matrix.Include {
-		published[entry["ubuntu_type"]+"-"+entry["arch"]] = true
+	for _, step := range publish.Steps {
+		if step.Uses == ubuntuPublishAction {
+			published[step.With["type"]+"-"+step.With["arch"]] = true
+		}
 	}
 	for _, vm := range alchemy_build.AvailableVirtualMachineConfigs() {
 		offered := vm.OS == "ubuntu" &&
 			(vm.HostOs == alchemy_build.HostOsLinux && vm.VirtualizationEngine == alchemy_build.VirtualizationEngineQemu ||
 				vm.HostOs == alchemy_build.HostOsDarwin && vm.VirtualizationEngine == alchemy_build.VirtualizationEngineUtm)
 		if offered && !published[vm.UbuntuType+"-"+vm.Arch] {
-			t.Errorf("publish matrix must include %s-%s, which the CLI offers on %s hosts", vm.UbuntuType, vm.Arch, vm.HostOs)
+			t.Errorf("publish job must include %s, which the CLI offers on %s hosts",
+				alchemy_oci.PublishedUbuntuReference(vm.UbuntuType, vm.Arch), vm.HostOs)
 		}
 	}
 }

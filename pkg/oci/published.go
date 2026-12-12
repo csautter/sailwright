@@ -9,5 +9,9 @@ const PublishedUbuntuRepository = "ghcr.io/csautter/ubuntu-24"
 
 // PublishedUbuntuReference returns the published reference for an Ubuntu type and architecture.
 func PublishedUbuntuReference(ubuntuType, arch string) string {
-	return fmt.Sprintf("%s:%s-%s-linux-build", PublishedUbuntuRepository, ubuntuType, arch)
+	return PublishedUbuntuRepository + ":" + ubuntuMovableTag(ubuntuType, arch)
+}
+
+func ubuntuMovableTag(ubuntuType, arch string) string {
+	return fmt.Sprintf("%s-%s-linux-build", ubuntuType, arch)
 }

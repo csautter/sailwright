@@ -101,6 +101,12 @@ func linuxQemuUbuntuConfig(t *testing.T, arch string, ubuntuType string, vncPort
 		t.Fatalf("Invalid %s: %v", testInstallSourceEnvVar, err)
 	}
 	config.InstallSource = installSource
+	if os.Getenv("PKR_VAR_oci_guest_report") != "" {
+		if installSource != InstallSourceCloudImage {
+			t.Fatal("OCI guest reporting requires a cloud image build")
+		}
+		config.NoCache = true
+	}
 	return config
 }
 

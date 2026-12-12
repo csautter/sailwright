@@ -2,17 +2,22 @@ package workflowcheck
 
 import (
 	"maps"
-	"regexp"
+	"os"
+
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
 	linuxBuildJob         = "test-packer-build"
 	linuxInstallerJob     = "test-installer-build"
 	linuxPublishJob       = "publish-ubuntu-oci-artifacts"
-	ubuntuOCIArtifactName = "ubuntu-oci-${{ matrix.ubuntu_type }}-${{ matrix.arch }}"
+	ubuntuOCIArtifactName = "ubuntu-oci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.ubuntu_type }}-${{ matrix.arch }}"
+	ubuntuPublishAction   = "./.github/actions/publish-ubuntu-oci"
+	ubuntuMutationGroup   = "ubuntu-24-oci-mutation"
 )
 
 func TestLinuxBuildWorkflowMatrixFieldsMatchTestNames(t *testing.T) {
@@ -92,101 +97,132 @@ func TestLinuxBuildWorkflowGrantsPackagesWriteOnlyToPublishJob(t *testing.T) {
 	}
 }
 
-var passwordArgRE = regexp.MustCompile(`--password[ =]`)
-
 func TestLinuxBuildWorkflowPublishesUbuntuOCIArtifactsOnlyFromMain(t *testing.T) {
 	t.Parallel()
 
 	wf := loadWorkflow(t, linuxBuildWorkflow)
 	if !slices.Equal(wf.On.Push.Branches, []string{"main"}) {
-		t.Errorf("workflow must run push builds only for main, got branches %v", wf.On.Push.Branches)
+		t.Fatal("only main may trigger push builds")
 	}
-	for event, paths := range map[string][]string{"push": wf.On.Push.Paths, "pull_request": wf.On.PullRequest.Paths} {
-		if !slices.Contains(paths, "pkg/oci/**") {
-			t.Errorf("workflow %s trigger must include pkg/oci/** so OCI publishing changes run the pipeline", event)
+	for _, paths := range [][]string{wf.On.Push.Paths, wf.On.PullRequest.Paths} {
+		for _, path := range []string{"pkg/oci/**", "internal/ci/ubuntuoci/**", ".github/actions/publish-ubuntu-oci/**"} {
+			if !slices.Contains(paths, path) {
+				t.Errorf("missing Ubuntu OCI trigger path %q", path)
+			}
 		}
 	}
-
-	// Only the routine build (the CLI default install source) publishes OCI
-	// artifacts. The weekly installer build must never publish, so its images
-	// cannot replace those of the default path.
-	buildJobs := wf.buildJobs(t)
-	if _, ok := buildJobs[linuxBuildJob]; !ok {
-		t.Fatalf("expected build job %q", linuxBuildJob)
+	if input := wf.On.WorkflowDispatch.Inputs["publish_ubuntu_version"]; input["type"] != "boolean" || input["default"] != "false" {
+		t.Fatal("permanent tags must be an explicit manual opt-in")
 	}
-	if _, ok := buildJobs[linuxInstallerJob]; !ok {
-		t.Fatalf("expected installer build job %q", linuxInstallerJob)
+	const event = "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.enable_linux_qemu))"
+	const originalMain = "github.repository == 'csautter/sailwright' && github.ref == 'refs/heads/main'"
+	build := wf.job(t, linuxBuildJob)
+	if build.If != "github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.enable_linux_qemu)" {
+		t.Errorf("routine Linux builds must exclude both schedules, got %s", build.If)
 	}
 	publish := wf.job(t, linuxPublishJob)
-	for _, condition := range []string{"github.event_name != 'pull_request'", "github.ref == 'refs/heads/main'"} {
-		if !strings.Contains(publish.If, condition) {
-			t.Errorf("publish job must require %s", condition)
-		}
+	wantPublish := "success() && needs.test-packer-build.result == 'success' && " + originalMain + " && " + event
+	if strings.TrimSpace(publish.If) != wantPublish || !slices.Equal(publish.Needs, []string{linuxBuildJob}) {
+		t.Errorf("publication must require the successful routine matrix and explicit original main events, got %s", publish.If)
+	}
+	if publish.Concurrency != (workflowConcurrency{Group: ubuntuMutationGroup, CancelInProgress: "false"}) ||
+		len(publish.Strategy.Matrix.Include) != 0 {
+		t.Error("all variants must be published under one non-cancelling package lock")
 	}
 
-	publishedImages := map[string]bool{}
-	for _, jobID := range sortedKeys(buildJobs) {
-		j := buildJobs[jobID]
-		uploads := slices.IndexFunc(j.stepsUsing("actions/upload-artifact"), func(s step) bool {
-			return s.With["name"] == ubuntuOCIArtifactName
-		}) != -1
-		if jobID != linuxBuildJob {
-			if uploads {
-				t.Errorf("job %q must not upload the %s artifact; only %q publishes", jobID, ubuntuOCIArtifactName, linuxBuildJob)
-			}
-			if slices.Contains(publish.Needs, jobID) {
-				t.Errorf("publish job must not depend on build job %q", jobID)
-			}
-			continue
-		}
-
-		for _, entry := range j.Strategy.Matrix.Include {
-			if entry["vm_os"] == "ubuntu" {
-				publishedImages[entry["ubuntu_type"]+"-"+entry["arch"]] = true
-			}
-		}
-		upload := slices.IndexFunc(j.stepsUsing("actions/upload-artifact"), func(s step) bool {
-			return s.With["name"] == ubuntuOCIArtifactName &&
-				s.With["include-hidden-files"] == "true" &&
-				strings.Contains(s.If, "matrix.vm_os == 'ubuntu'") &&
-				strings.Contains(s.If, "github.ref == 'refs/heads/main'")
-		})
-		if upload == -1 {
-			t.Errorf("job %q must upload the Ubuntu QCOW2 as %s for main-branch Ubuntu builds, including hidden files", jobID, ubuntuOCIArtifactName)
-		}
-		if !slices.Contains(publish.Needs, jobID) {
-			t.Errorf("publish job must wait for build job %q", jobID)
+	buildStep := build.stepByID(t, linuxBuildJob, "packer_build")
+	for _, needle := range []string{"PKR_VAR_perf_validate=true", "PKR_VAR_perf_validate_strict=true", `rm -f -- "$PKR_VAR_oci_guest_report"`} {
+		if !strings.Contains(buildStep.Run, needle) {
+			t.Errorf("build step must contain %q", needle)
 		}
 	}
-
-	publishMatrix := map[string]bool{}
-	for _, entry := range publish.Strategy.Matrix.Include {
-		publishMatrix[entry["ubuntu_type"]+"-"+entry["arch"]] = true
+	qualify := build.stepByID(t, linuxBuildJob, "ubuntu_qualification")
+	const wantQualify = "steps.dependency_reconciliation.outcome == 'success' && steps.packer_build.outcome == 'success' && matrix.vm_os == 'ubuntu'"
+	if qualify.If != wantQualify || !strings.Contains(qualify.Run, "ubuntuoci qualify") {
+		t.Errorf("qualification must require successful Packer and dependency checks, got %s", qualify.If)
 	}
-	if !maps.Equal(publishMatrix, publishedImages) {
-		t.Errorf("publish matrix %v must match the Ubuntu builds %v", sortedKeys(publishMatrix), sortedKeys(publishedImages))
-	}
-
-	if slices.IndexFunc(publish.stepsUsing("actions/download-artifact"), func(s step) bool {
-		return s.With["name"] == ubuntuOCIArtifactName
-	}) == -1 {
-		t.Errorf("publish job must download the %s artifact", ubuntuOCIArtifactName)
-	}
-
-	for _, jobID := range sortedKeys(wf.Jobs) {
-		for _, s := range wf.Jobs[jobID].Steps {
-			if !strings.Contains(s.Run, "go run cmd/main.go push") {
+	for id, j := range wf.Jobs {
+		for _, s := range j.stepsUsing("actions/upload-artifact") {
+			if !strings.HasPrefix(s.With["name"], "ubuntu-oci-") {
 				continue
 			}
-			if jobID != linuxPublishJob {
-				t.Errorf("job %q must not push OCI artifacts; only %q may", jobID, linuxPublishJob)
-			}
-			if !strings.Contains(s.Run, "--os ubuntu") {
-				t.Errorf("job %q step %q must only push Ubuntu OCI artifacts", jobID, s.Name)
-			}
-			if !strings.Contains(s.Run, "--password-stdin") || passwordArgRE.MatchString(s.Run) {
-				t.Errorf("job %q step %q must pass the registry token via --password-stdin, not on the command line", jobID, s.Name)
+			wantUpload := "steps.ubuntu_qualification.outcome == 'success' && matrix.vm_os == 'ubuntu' && " + originalMain + " && " + event
+			if id != linuxBuildJob || s.With["name"] != ubuntuOCIArtifactName || strings.TrimSpace(s.If) != wantUpload ||
+				s.With["if-no-files-found"] != "error" || s.With["include-hidden-files"] != "true" ||
+				!strings.Contains(s.With["path"], ".qcow2\n") || !strings.Contains(s.With["path"], "/qualification.json") {
+				t.Errorf("the upload must contain the qualified disk and evidence from the exact run attempt, got %+v", s)
 			}
 		}
+		if id != linuxPublishJob && j.stepIndex(func(s step) bool { return s.Uses == ubuntuPublishAction }) != -1 {
+			t.Errorf("job %s can invoke the registry writer", id)
+		}
+	}
+	if build.stepIndex(func(s step) bool { return s.With["name"] == ubuntuOCIArtifactName }) <= build.stepIndex(func(s step) bool { return s.ID == qualify.ID }) {
+		t.Error("qualification must precede the upload")
+	}
+	lookup := publish.stepByID(t, linuxPublishJob, "artifacts")
+	for _, needle := range []string{"/actions/runs/$GITHUB_RUN_ID/artifacts", "--paginate", "ubuntu-oci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$variant", "expired == false", "sha256:"} {
+		if !strings.Contains(lookup.Run, needle) {
+			t.Errorf("publisher artifact preflight must check %q", needle)
+		}
+	}
+	variants := map[string]bool{}
+	for _, s := range publish.Steps {
+		if s.Uses != ubuntuPublishAction {
+			continue
+		}
+		variant := s.With["type"] + "-" + s.With["arch"]
+		if variants[variant] || s.With["artifact-id"] != "${{ steps.artifacts.outputs."+variant+" }}" ||
+			s.With["versioned"] != "${{ inputs.publish_ubuntu_version == true }}" {
+			t.Errorf("publisher must use the verified ID and opt-in for each variant, got %+v", s.With)
+		}
+		variants[variant] = true
+	}
+	expected := map[string]bool{"server-amd64": true, "server-arm64": true, "desktop-amd64": true, "desktop-arm64": true}
+	if !maps.Equal(variants, expected) {
+		t.Errorf("publisher must cover all four CLI variants, got %v", variants)
+	}
+	raw, err := os.ReadFile(repoPath(t, ".github/actions/publish-ubuntu-oci/action.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var action struct {
+		Runs struct {
+			Steps []step `yaml:"steps"`
+		} `yaml:"runs"`
+	}
+	if err := yaml.Unmarshal(raw, &action); err != nil {
+		t.Fatal(err)
+	}
+	steps := action.Runs.Steps
+	if len(steps) != 2 || !usesAction(steps[0], "actions/download-artifact") ||
+		steps[0].With["artifact-ids"] != "${{ inputs.artifact-id }}" || steps[0].With["run-id"] != "${{ github.run_id }}" ||
+		steps[0].With["digest-mismatch"] != "error" || !strings.Contains(steps[1].Run, `"$RUNNER_TEMP/ubuntuoci" publish`) ||
+		steps[1].Env["GHCR_TOKEN"] != "${{ inputs.token }}" {
+		t.Fatal("publishing must follow a digest-checked download by artifact ID, with credentials supplied by the publisher job")
+	}
+}
+
+func TestUbuntuOCIRetentionIsReadOnlyAndSharesPublisherLock(t *testing.T) {
+	t.Parallel()
+	wf := loadWorkflow(t, "ubuntu-oci-retention.yml")
+	if len(wf.On.Schedule) != 1 || wf.On.Schedule[0].Cron != "30 5 * * 1" ||
+		wf.Concurrency != (workflowConcurrency{Group: ubuntuMutationGroup, CancelInProgress: "false"}) {
+		t.Fatal("Ubuntu retention must run weekly under the package mutation lock")
+	}
+	wantPermissions := map[string]string{"actions": "read", "contents": "read", "packages": "read"}
+	if !maps.Equal(wf.Permissions, wantPermissions) {
+		t.Errorf("retention workflow permissions: %v, want %v", wf.Permissions, wantPermissions)
+	}
+	j := wf.job(t, "preview")
+	if len(wf.Jobs) != 1 || len(j.Permissions) != 0 ||
+		j.If != "github.repository == 'csautter/sailwright' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')" {
+		t.Error("only the original main workflow may run the read-only preview")
+	}
+	downloads := j.stepsUsing("actions/download-artifact")
+	if len(downloads) != 1 || downloads[0].With["digest-mismatch"] != "error" ||
+		downloads[0].With["run-id"] != "${{ steps.baseline.outputs.run-id }}" ||
+		downloads[0].With["artifact-ids"] != "${{ steps.baseline.outputs.artifact-id }}" {
+		t.Error("retention must verify the digest of the pinned prior inventory artifact")
 	}
 }

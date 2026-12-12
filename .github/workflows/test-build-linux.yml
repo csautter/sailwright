@@ -16,6 +16,11 @@ on:
         required: false
         default: false
         type: boolean
+      publish_ubuntu_version:
+        description: "Publish permanent Ubuntu OCI version tags for this qualified main run"
+        required: false
+        default: false
+        type: boolean
   schedule:
     # Nightly cold-cache bootstrap check.
     - cron: "30 3 * * *"
@@ -33,6 +38,7 @@ on:
       - "pkg/build/**"
       - "pkg/deploy/**"
       - "pkg/oci/**"
+      - "internal/ci/ubuntuoci/**"
       - "pkg/provision/**"
       - "scripts/linux/*"
       - "scripts/linux/**/*"
@@ -46,6 +52,7 @@ on:
       - ".github/actions/download-build-cache/**"
       - ".github/actions/upload-build-cache/**"
       - ".github/actions/free-disk-space/**"
+      - ".github/actions/publish-ubuntu-oci/**"
   pull_request:
     paths:
       - "cmd/main.go"
@@ -57,6 +64,7 @@ on:
       - "pkg/build/**"
       - "pkg/deploy/**"
       - "pkg/oci/**"
+      - "internal/ci/ubuntuoci/**"
       - "pkg/provision/**"
       - "scripts/linux/*"
       - "scripts/linux/**/*"
@@ -70,16 +78,16 @@ on:
       - ".github/actions/download-build-cache/**"
       - ".github/actions/upload-build-cache/**"
       - ".github/actions/free-disk-space/**"
+      - ".github/actions/publish-ubuntu-oci/**"
 
 concurrency:
   # Keep scheduled runs out of the main branch group so they never cancel a push build,
   # and give each cron its own group so a long weekly installer run finishes even if
   # the nightly run starts.
-  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.event.schedule) || github.event.pull_request.head.ref || github.ref_name }}
+  # Main pushes and dispatches supersede builds at the matrix-job level. The
+  # workflow itself must stay alive if its publisher already holds the package lock.
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.event.schedule) || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || (github.ref == 'refs/heads/main' && format('main-run-{0}', github.run_id)) || format('ref-{0}', github.ref) }}
   cancel-in-progress: true
-
-env:
-  OCI_UBUNTU_IMAGE: ghcr.io/${{ github.repository_owner }}/ubuntu-24
 
 jobs:
   # The cold-cache bootstrap exercises the Python/Playwright environment setup and the other
@@ -198,9 +206,12 @@ jobs:
   test-packer-build:
     # Scheduled runs never execute this matrix: the nightly cron only bootstraps
     # the cold cache and the weekly cron runs the installer job instead.
-    if: github.event.schedule != '15 4 * * 0' && (github.event_name == 'push' || github.event_name == 'pull_request' || inputs.enable_linux_qemu)
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.enable_linux_qemu)
     name: build ${{ matrix.go_test_name }} runner_os ${{ matrix.runs_on }}
     runs-on: ${{ matrix.runs_on }}
+    concurrency:
+      group: ${{ github.workflow }}-packer-${{ github.ref }}-${{ matrix.go_test_name }}
+      cancel-in-progress: true
     permissions:
       contents: read
       id-token: write
@@ -377,22 +388,46 @@ jobs:
         continue-on-error: true
         env:
           RUN_INTEGRATION_TESTS: "1"
+          VM_OS: ${{ matrix.vm_os }}
           DEV_ALCHEMY_PACKER_START_ONLY: ${{ matrix.packer_start_only }}
           DEV_ALCHEMY_PACKER_START_TIMEOUT: ${{ matrix.packer_start_timeout }}
           PACKER_LOG: 1
           PACKER_LOG_PATH: ${{ github.workspace }}/artifact/${{ matrix.go_test_name }}.packer.log
           PACKER_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           mkdir -p artifact
+          if [[ "$VM_OS" == ubuntu ]]; then
+            export PKR_VAR_perf_validate=true PKR_VAR_perf_validate_strict=true
+            export PKR_VAR_oci_guest_report="$RUNNER_TEMP/ubuntu-oci-guest.json"
+            rm -f -- "$PKR_VAR_oci_guest_report"
+          fi
           go mod vendor
           make test-build-specific TEST_NAME=${{ matrix.go_test_name }}
 
+      - name: Qualify the finished Ubuntu QCOW2
+        id: ubuntu_qualification
+        if: steps.dependency_reconciliation.outcome == 'success' && steps.packer_build.outcome == 'success' && matrix.vm_os == 'ubuntu'
+        env:
+          UBUNTU_TYPE: ${{ matrix.ubuntu_type }}
+          UBUNTU_ARCH: ${{ matrix.arch }}
+        run: |
+          PKR_VAR_oci_guest_report="$RUNNER_TEMP/ubuntu-oci-guest.json" \
+            go run ./internal/ci/ubuntuoci qualify "$UBUNTU_TYPE" "$UBUNTU_ARCH"
+
       - name: Upload Ubuntu OCI build artifact
-        if: steps.packer_build.outcome == 'success' && matrix.vm_os == 'ubuntu' && github.ref == 'refs/heads/main'
+        if: >-
+          steps.ubuntu_qualification.outcome == 'success' &&
+          matrix.vm_os == 'ubuntu' &&
+          github.repository == 'csautter/sailwright' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.enable_linux_qemu))
         uses: actions/upload-artifact@v7
         with:
-          name: ubuntu-oci-${{ matrix.ubuntu_type }}-${{ matrix.arch }}
-          path: .dev-alchemy/cache/ubuntu/qemu-ubuntu-${{ matrix.ubuntu_type }}-packer-${{ matrix.arch }}.qcow2
+          name: ubuntu-oci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.ubuntu_type }}-${{ matrix.arch }}
+          path: |
+            .dev-alchemy/cache/ubuntu/qemu-ubuntu-${{ matrix.ubuntu_type }}-packer-${{ matrix.arch }}.qcow2
+            .dev-alchemy/cache/ubuntu/qualification.json
+          compression-level: 0
           if-no-files-found: error
           include-hidden-files: true
           retention-days: 1
@@ -641,10 +676,18 @@ jobs:
 
   publish-ubuntu-oci-artifacts:
     needs: [test-packer-build]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    name: publish ubuntu ${{ matrix.ubuntu_type }} ${{ matrix.arch }} OCI artifact
+    if: >-
+      success() && needs.test-packer-build.result == 'success' &&
+      github.repository == 'csautter/sailwright' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.enable_linux_qemu))
+    name: Publish qualified Ubuntu OCI artifacts
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    concurrency:
+      group: ubuntu-24-oci-mutation
+      cancel-in-progress: false
     permissions:
+      actions: read
       contents: read
       packages: write
     env:
@@ -653,21 +696,11 @@ jobs:
       DEV_ALCHEMY_VAGRANT_DIR: ${{ github.workspace }}/.dev-alchemy/.vagrant
       DEV_ALCHEMY_PACKER_CACHE_DIR: ${{ github.workspace }}/.dev-alchemy/packer_cache
       PACKER_CACHE_DIR: ${{ github.workspace }}/.dev-alchemy/packer_cache
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - ubuntu_type: server
-            arch: amd64
-          - ubuntu_type: desktop
-            arch: amd64
-          - ubuntu_type: server
-            arch: arm64
-          - ubuntu_type: desktop
-            arch: arm64
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Free runner disk space
         uses: ./.github/actions/free-disk-space
@@ -681,24 +714,53 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Download Ubuntu OCI build artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: ubuntu-oci-${{ matrix.ubuntu_type }}-${{ matrix.arch }}
-          path: .dev-alchemy/cache/ubuntu
-
-      - name: Push Ubuntu OCI artifact to GHCR
+      - name: Require an artifact for every variant from this exact attempt
+        id: artifacts
         shell: bash
         env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          reference="${OCI_UBUNTU_IMAGE}:${{ matrix.ubuntu_type }}-${{ matrix.arch }}-linux-build"
-          echo "Pushing ${reference}"
-          printf '%s' "${GHCR_TOKEN}" | go run cmd/main.go push "${reference}" \
-            --os ubuntu \
-            --type "${{ matrix.ubuntu_type }}" \
-            --arch "${{ matrix.arch }}" \
-            --host-os linux \
-            --engine qemu \
-            --username "${GITHUB_ACTOR}" \
-            --password-stdin
+          set -euo pipefail
+          artifacts="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100")"
+          for variant in server-amd64 desktop-amd64 server-arm64 desktop-arm64; do
+            name="ubuntu-oci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$variant"
+            id="$(jq -er --arg name "$name" '
+              [.[].artifacts[] | select(.name == $name)] |
+              if length == 1 and .[0].expired == false and
+                (.[0].digest | test("^sha256:[0-9a-f]{64}$")) and
+                (.[0].id | type == "number") then .[0].id else error("missing or ambiguous artifact: " + $name) end
+            ' <<<"$artifacts")"
+            echo "$variant=$id" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Compile Ubuntu OCI publisher
+        run: go build -o "$RUNNER_TEMP/ubuntuoci" ./internal/ci/ubuntuoci
+
+      - uses: ./.github/actions/publish-ubuntu-oci
+        with:
+          artifact-id: ${{ steps.artifacts.outputs.server-amd64 }}
+          type: server
+          arch: amd64
+          token: ${{ github.token }}
+          versioned: ${{ inputs.publish_ubuntu_version == true }}
+      - uses: ./.github/actions/publish-ubuntu-oci
+        with:
+          artifact-id: ${{ steps.artifacts.outputs.desktop-amd64 }}
+          type: desktop
+          arch: amd64
+          token: ${{ github.token }}
+          versioned: ${{ inputs.publish_ubuntu_version == true }}
+      - uses: ./.github/actions/publish-ubuntu-oci
+        with:
+          artifact-id: ${{ steps.artifacts.outputs.server-arm64 }}
+          type: server
+          arch: arm64
+          token: ${{ github.token }}
+          versioned: ${{ inputs.publish_ubuntu_version == true }}
+      - uses: ./.github/actions/publish-ubuntu-oci
+        with:
+          artifact-id: ${{ steps.artifacts.outputs.desktop-arm64 }}
+          type: desktop
+          arch: arm64
+          token: ${{ github.token }}
+          versioned: ${{ inputs.publish_ubuntu_version == true }}

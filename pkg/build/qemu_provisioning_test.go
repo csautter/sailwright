@@ -227,10 +227,30 @@ func TestUbuntuQemuPerfFstrim(t *testing.T) {
 			if len(provisioners) < 2 {
 				t.Fatal("expected validation and a final provisioner")
 			}
-			validate, last := provisioners[len(provisioners)-2], provisioners[len(provisioners)-1]
-			script := qemuProvisionerExpression(t, template, validate, "script")
-			if !strings.HasSuffix(script, "/cloud-init/qemu-server/validate.sh\"") || !slices.Equal(last.Labels, []string{"shell"}) {
+			validation := slices.IndexFunc(provisioners, func(p *hclsyntax.Block) bool {
+				script := p.Body.Attributes["script"]
+				if script == nil {
+					return false
+				}
+				source := script.Expr.Range()
+				return strings.HasSuffix(template[source.Start.Byte:source.End.Byte], "/cloud-init/qemu-server/validate.sh\"")
+			})
+			last := provisioners[len(provisioners)-1]
+			if validation < 0 || validation == len(provisioners)-1 || !slices.Equal(last.Labels, []string{"shell"}) {
 				t.Fatal("expected a final shell provisioner after guest validation and before builder shutdown")
+			}
+			if source.name == "cloudimg" {
+				if validation+3 != len(provisioners)-1 {
+					t.Fatal("expected guest identity and download before the final provisioner")
+				}
+				guest, report := provisioners[validation+1], provisioners[validation+2]
+				guestScript := qemuProvisionerExpression(t, template, guest, "script")
+				if !strings.HasSuffix(guestScript, "/cloud-init/qemu-cloudimg/oci-guest-report.sh\"") ||
+					!slices.Equal(report.Labels, []string{"file"}) ||
+					qemuProvisionerExpression(t, template, report, "direction") != `"download"` ||
+					qemuProvisionerExpression(t, template, report, "destination") != "var.oci_guest_report" {
+					t.Fatal("OCI identity must come from the validated guest before final disk cleanup")
+				}
 			}
 			attr := func(name string) string { return qemuProvisionerExpression(t, template, last, name) }
 			if timeout := attr("timeout"); timeout != `"10m"` {
@@ -298,6 +318,62 @@ func TestUbuntuQemuPerfFstrim(t *testing.T) {
 						}
 					})
 				}
+			}
+		})
+	}
+}
+
+func TestUbuntuQemuOCIGuestIdentity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("guest identity uses POSIX shell commands")
+	}
+	t.Parallel()
+
+	script := readRepoFile(t, "build/packer/linux/ubuntu/cloud-init/qemu-cloudimg/oci-guest-report.sh")
+	script = strings.NewReplacer("/etc/os-release", "./os-release", "/tmp/sailwright-oci-guest.json", "./guest.json").Replace(script)
+	for _, tt := range []struct {
+		name, variant, release, arch, machine, packages, strict string
+		want                                                    string
+	}{
+		{name: "server", variant: "server", release: "24.04.5", arch: "amd64", machine: "x86_64", strict: "true",
+			packages: "base-files installed\ngdm3 config-files", want: `{"release":"24.04.5","type":"server","arch":"amd64"}`},
+		{name: "desktop", variant: "desktop", release: "24.04.6", arch: "arm64", machine: "aarch64", strict: "true",
+			packages: "ubuntu-desktop-minimal installed\ngdm3 installed", want: `{"release":"24.04.6","type":"desktop","arch":"arm64"}`},
+		{name: "missing point release", variant: "server", release: "24.04", arch: "amd64", machine: "x86_64", strict: "true"},
+		{name: "mismatched architecture", variant: "server", release: "24.04.5", arch: "amd64", machine: "aarch64", strict: "true"},
+		{name: "incomplete desktop", variant: "desktop", release: "24.04.5", arch: "amd64", machine: "x86_64", strict: "true",
+			packages: "ubuntu-desktop-minimal installed"},
+		{name: "non-strict build", variant: "server", release: "24.04.5", arch: "amd64", machine: "x86_64", strict: "false"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range map[string]string{
+				"os-release": fmt.Sprintf("ID=ubuntu\nVERSION_ID=24.04\nVERSION_CODENAME=noble\nVERSION=%q\n", tt.release+" LTS (Noble Numbat)"),
+				"dpkg":       "#!/bin/sh\nprintf '%s\\n' \"$TEST_DPKG_ARCH\"\n",
+				"uname":      "#!/bin/sh\nprintf '%s\\n' \"$TEST_KERNEL_ARCH\"\n",
+				"dpkg-query": "#!/bin/sh\nprintf '%s\\n' \"$TEST_PACKAGES\"\n",
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("sh", "-c", script)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(),
+				"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "SW_OCI_TYPE="+tt.variant,
+				"SW_OCI_ARCH="+tt.arch, "SW_OCI_STRICT="+tt.strict, "TEST_DPKG_ARCH="+tt.arch,
+				"TEST_KERNEL_ARCH="+tt.machine, "TEST_PACKAGES="+tt.packages,
+			)
+			out, runErr := cmd.CombinedOutput()
+			got, readErr := os.ReadFile(filepath.Join(dir, "guest.json"))
+			if tt.want == "" {
+				if runErr == nil || !os.IsNotExist(readErr) {
+					t.Fatalf("invalid guest yielded a report: %q, run error %v, read error %v", got, runErr, readErr)
+				}
+				return
+			}
+			if runErr != nil || readErr != nil || strings.TrimSpace(string(got)) != tt.want {
+				t.Fatalf("report = %q, want %q (shell %v %q, read %v)", got, tt.want, runErr, out, readErr)
 			}
 		})
 	}

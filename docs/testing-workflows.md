@@ -411,14 +411,14 @@ toward progress, and artifacts must still pass size and digest verification
 before entering the local cache. Resumption applies within the running pull;
 restarting the CLI starts a new download.
 
-The Linux GitHub Actions build workflow publishes completed Ubuntu artifacts to
-GitHub Container Registry on pushes to `main` and on manual `workflow_dispatch`
-runs started from `main`. Artifacts are stored under
-`ghcr.io/<owner>/ubuntu-24` with tags using the
-`<type>-<arch>-<hostos>-build` schema, for example:
+The Linux build workflow publishes qualified Ubuntu artifacts to
+`ghcr.io/csautter/ubuntu-24` on qualifying pushes and manual Linux QEMU runs
+from `main`. The four movable tags use `<type>-<arch>-linux-build`:
 
 ```bash
 ghcr.io/csautter/ubuntu-24:server-amd64-linux-build
+ghcr.io/csautter/ubuntu-24:server-arm64-linux-build
+ghcr.io/csautter/ubuntu-24:desktop-amd64-linux-build
 ghcr.io/csautter/ubuntu-24:desktop-arm64-linux-build
 ```
 
@@ -437,6 +437,10 @@ On macOS, `sailwright pull` asks before using a Linux-built artifact for UTM;
 pass `--yes` to accept it without prompting. Pick the arch that matches the
 host CPU. Windows hosts use Hyper-V and cannot use these artifacts, and Windows
 VM build artifacts are intentionally not published.
+
+Manual runs can opt in to a permanent tag that names the measured guest
+release and workflow run ID. See [Ubuntu OCI publication and retention](ubuntu-oci-builds.md)
+for an explicit version pull, qualification, and rollout checks.
 
 The `Test Pull of Published OCI Images` workflow
 (`.github/workflows/test-pull-published-images.yml`) runs weekly and on changes
