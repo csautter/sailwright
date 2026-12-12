@@ -324,4 +324,11 @@ func TestUbuntuOCIRetentionIsReadOnlyAndSharesPublisherLock(t *testing.T) {
 		downloads[0].With["artifact-ids"] != "${{ steps.baseline.outputs.artifact-id }}" {
 		t.Error("retention must verify the digest of the pinned prior inventory artifact")
 	}
+	// A failed or incomplete inventory must never become a later baseline:
+	// the report is uploaded only after every earlier step succeeded.
+	uploads := j.stepsUsing("actions/upload-artifact")
+	if len(uploads) != 1 || uploads[0].If != "" || uploads[0].With["if-no-files-found"] != "error" ||
+		uploads[0].With["path"] != "${{ runner.temp }}/inventory.json" {
+		t.Error("retention must upload its inventory only after a successful preview")
+	}
 }

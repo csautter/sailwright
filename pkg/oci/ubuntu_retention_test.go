@@ -212,6 +212,94 @@ func TestUbuntuRetentionPackagePagination(t *testing.T) {
 	}
 }
 
+// TestUbuntuRetentionInventoryRefusesRedirects reproduces a page 2 that
+// redirects to page 3 on the same origin and path. Only page 1 and page 3
+// would carry records, so accepting page 3's body as page 2 would silently
+// drop page 2's versions from an apparently complete inventory.
+func TestUbuntuRetentionInventoryRefusesRedirects(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		client    func(*httptest.Server) httpDoer
+		wantPages []int
+		wantError string
+	}{
+		// The client PreviewUbuntuRetention uses in production.
+		{name: "production client", client: func(*httptest.Server) httpDoer { return packageInventoryClient }, wantPages: []int{1, 2}, wantError: "refusing HTTP 307 redirect"},
+		// A client that follows redirects must still be rejected by the reader.
+		{name: "redirect-following client", client: func(s *httptest.Server) httpDoer { return s.Client() }, wantPages: []int{1, 2, 3}, wantError: "came from another URL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC()
+			requests := make(chan int, 10)
+			version := func(id int64) githubPackageVersion {
+				v := githubPackageVersion{
+					ID: id, Name: digest.FromString(fmt.Sprint(id)),
+					CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour),
+				}
+				v.Metadata.Type, v.Metadata.Container.Tags = "container", []string{}
+				return v
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				page := 1
+				if r.URL.Query().Has("page") {
+					page, _ = strconv.Atoi(r.URL.Query().Get("page"))
+				}
+				requests <- page
+				switch page {
+				case 1:
+					w.Header().Set("Link", `</versions?page=2&state=active&per_page=2>; rel="next"`)
+					json.NewEncoder(w).Encode([]githubPackageVersion{version(1), version(2)})
+				case 2:
+					http.Redirect(w, r, "/versions?page=3&state=active&per_page=2", http.StatusTemporaryRedirect)
+				case 3:
+					w.Header().Set("Link", `</versions?page=2&state=active&per_page=2>; rel="prev"`)
+					json.NewEncoder(w).Encode([]githubPackageVersion{version(5)})
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			got, tags, err := readPackageInventory(context.Background(), server.URL+"/versions?per_page=2&state=active", "fixture", tc.client(server), now)
+			var pages []int
+			for len(requests) > 0 {
+				pages = append(pages, <-requests)
+			}
+			if !slices.Equal(pages, tc.wantPages) {
+				t.Errorf("requested pages = %v, want %v", pages, tc.wantPages)
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) || got != nil || tags != nil {
+				t.Fatalf("want empty failed inventory with %q, got %v %v %v", tc.wantError, got, tags, err)
+			}
+		})
+	}
+}
+
+func TestUbuntuRetentionReferrerPaginationRefusesRedirects(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ref := digest.FromString(r.URL.RawQuery)
+		switch r.URL.RawQuery {
+		case "":
+			w.Header().Set("Link", `<?last=a>; rel="next"`)
+		case "last=a":
+			http.Redirect(w, r, r.URL.Path+"?last=b", http.StatusTemporaryRedirect)
+			return
+		}
+		w.Header().Set("Content-Type", ocispec.MediaTypeImageIndex)
+		fmt.Fprintf(w, `{"schemaVersion":2,"manifests":[{"digest":%q,"mediaType":%q,"size":1}]}`, ref, ocispec.MediaTypeImageManifest)
+	}))
+	defer server.Close()
+	repo, err := remote.NewRepository(strings.TrimPrefix(server.URL, "http://") + "/ubuntu-24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The registry client follows redirects (blob downloads rely on that), so
+	// the inventory reader itself must reject a redirected referrers page.
+	repo.PlainHTTP, repo.Client = true, server.Client()
+	if _, _, err := listInventoryReferrers(context.Background(), repo, digest.FromString("subject")); err == nil || !strings.Contains(err.Error(), "came from another URL") {
+		t.Fatalf("redirected referrers page was accepted: %v", err)
+	}
+}
+
 func TestUbuntuRetentionReferrerPaginationUsesOpaqueCursors(t *testing.T) {
 	const cursor = "ref,with:punctuation/and+spaces"
 	refs := []digest.Digest{digest.FromString("first"), digest.FromString("second")}

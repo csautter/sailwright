@@ -282,6 +282,17 @@ func readInventoryPages[T any](ctx context.Context, client httpDoer, start *url.
 		if err != nil {
 			return err
 		}
+		// Each page counts only as one direct response from the exact URL
+		// whose position the pagination checks validated. A client that
+		// followed a redirect would hand over another page's body.
+		if resp.Request == nil || resp.Request.URL == nil || resp.Request.URL.String() != u.String() {
+			resp.Body.Close()
+			return fmt.Errorf("GET %s: inventory response came from another URL", u.Path)
+		}
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			resp.Body.Close()
+			return fmt.Errorf("GET %s: refusing HTTP %d redirect for an inventory page", u.Path, resp.StatusCode)
+		}
 		if resp.StatusCode != http.StatusOK {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusNotFound && len(seen) == 1 {

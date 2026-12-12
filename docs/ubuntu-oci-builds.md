@@ -110,8 +110,10 @@ The preview operates only on `csautter/ubuntu-24`. It enumerates active
 versions from every page of the GitHub Packages API and matches their tags
 and digests with GHCR. It fetches the manifests by digest and follows index
 children, subjects, and referrers, including the OCI tag-schema fallback when
-the registry lacks the referrers endpoint. Incomplete, contradictory or
-unauthorized inventory fails the run. The report lists each package version
+the registry lacks the referrers endpoint. Each inventory page must come
+directly from the requested URL; a redirected page, or an incomplete,
+contradictory or unauthorized inventory, fails the run without saving a
+report that a later run could use as its baseline. The report lists each package version
 ID, digest, variant when known, and its keep or candidate reasons.
 
 The preview keeps every tagged version, ambiguous builds, and the two

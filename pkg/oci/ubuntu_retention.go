@@ -18,6 +18,13 @@ const UbuntuRetentionAge = 14 * 24 * time.Hour
 
 const packageVersionsURL = "https://api.github.com/users/csautter/packages/container/ubuntu-24/versions?per_page=100&state=active"
 
+// packageInventoryClient reads the numbered package version pages. It never
+// follows redirects, so readInventoryPages sees any 3xx and rejects it instead
+// of accepting another page's body under the requested page number.
+var packageInventoryClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 type UbuntuRetentionReport struct {
 	Repository string                    `json:"repository"`
 	ObservedAt time.Time                 `json:"observed_at"`
@@ -80,7 +87,7 @@ func PreviewUbuntuRetention(ctx context.Context, packageToken string, opts Regis
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	start := time.Now().UTC()
-	inventory, tags, err := readPackageInventory(ctx, packageVersionsURL, packageToken, http.DefaultClient, start)
+	inventory, tags, err := readPackageInventory(ctx, packageVersionsURL, packageToken, packageInventoryClient, start)
 	if err != nil {
 		return UbuntuRetentionReport{}, fmt.Errorf("package versions inventory unavailable or incomplete: %w", err)
 	}
