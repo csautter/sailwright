@@ -13,6 +13,7 @@ continue using those tags.
 | [Scheduled and installer paths](../.github/workflows/test-build-linux.yml) | Nightly `30 3 * * *`, Sunday `15 4 * * 0`, and opt-in manual installer runs | The nightly cron exercises cold-cache bootstrap. The Sunday cron and `enable_installer_builds` exercise the live-server ISO matrix with dependency checks. Both schedules skip the publishable Linux matrix. Installer jobs have repository read access and no OCI path, including when started alongside the ordinary matrix. |
 | [Published image checks](../.github/workflows/test-pull-published-images.yml) | Weekly, manual, and path-filtered PR and `main` push | Checks all four movable manifests anonymously, then downloads and checks the amd64 and arm64 Server disks through Sailwright. The arm64 pull uses the job's package-read token. A rerun pulls the tags as they resolve at rerun time. |
 | [Linux quickstart](../.github/workflows/test-quickstart-linux.yml) | Manual for the VM run. Path-filtered PRs and `main` pushes run lint. | With the default `skip_build`, the VM run pulls the selected type and arch from the movable tag with package read access. Disabling `skip_build` builds locally. A rerun with `skip_build` resolves the current tag. |
+| [Gateway guest access](../.github/workflows/test-gateway-guest-access.yml) | Weekly, manual, and path-filtered PRs and `main` pushes | The disposable Linux job runs `scripts/ci/gateway-guest-access-linux.sh`, which pulls the movable Server amd64 tag with `--no-docker-credentials` and exercises gateway SSH/SCP. A rerun pulls the tag as it resolves at rerun time. |
 | Sailwright CLI and [release kit](release-testing.md) | Interactive local builds and operator-approved release testing | Eligible Linux and macOS builds offer an anonymous pull from the movable tag. The release kit accepts an explicit `RT_PULL_REF`. Use a permanent tag or manifest digest when a rerun must use the same build. |
 | [Retention preview](../.github/workflows/ubuntu-oci-retention.yml) | Mondays at 05:30 UTC and manual dispatch from the original repository's `main` | Uses read-only access to the package, registry and prior Actions inventories. Every run inventories current tag and reference information. |
 
@@ -70,7 +71,7 @@ publisher logs the actual reference and manifest digest. Substitute your
 published run ID for the example below.
 
 ```bash
-sailwright pull ghcr.io/csautter/ubuntu-24:server-amd64-linux-build-ubuntu-24.04.5-r123456789 +  --os ubuntu --type server --arch amd64 --host-os linux --engine qemu
+sailwright pull ghcr.io/csautter/ubuntu-24:server-amd64-linux-build-ubuntu-24.04.5-r123456789 --os ubuntu --type server --arch amd64 --host-os linux --engine qemu
 ```
 
 Pushes and ordinary manual runs only update the movable tags. The `r` segment
