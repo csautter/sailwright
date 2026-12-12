@@ -56,7 +56,7 @@ XORRISO_VERSION="1.5.8.pl02"
 # renovate: datasource=custom.homebrew-formula depName=ansible packageName=ansible versioning=loose
 ANSIBLE_VERSION="14.5.0"
 # renovate: datasource=custom.homebrew-formula depName=python@3.15 packageName=python@3.15 versioning=loose
-PYTHON_3_15_VERSION="3.15.2"
+PYTHON_3_15_VERSION="3.15.3"
 
 RUNNER_VERSION="${RUNNER_VERSION:-$DEFAULT_RUNNER_VERSION}"
 # ───────────────────────────────────────────────────────────────────────────────
