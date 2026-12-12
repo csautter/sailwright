@@ -47,6 +47,7 @@ func retention(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// #nosec G703 -- REPORT_PATH is set by this repository's retention workflow on the runner, not by untrusted input.
 	if err := os.WriteFile(os.Getenv("REPORT_PATH"), data, 0600); err != nil {
 		return err
 	}
@@ -132,6 +133,7 @@ func retentionBaseline(ctx context.Context) error {
 		if *a.Expired || a.CreatedAt.After(cutoff) {
 			continue
 		}
+		// #nosec G703 -- GITHUB_OUTPUT is the Actions runner's output file, provided by the runner and workflow, not by untrusted input.
 		out, err := os.OpenFile(os.Getenv("GITHUB_OUTPUT"), os.O_WRONLY|os.O_APPEND, 0600)
 		if err != nil {
 			return err
@@ -145,6 +147,7 @@ func retentionBaseline(ctx context.Context) error {
 }
 
 func readGH(ctx context.Context, value any, args ...string) error {
+	// #nosec G204 -- the executable is the fixed "gh" CLI; callers build the arguments from repository constants, numeric run identities and date ranges.
 	cmd := exec.CommandContext(ctx, "gh", args...)
 	cmd.Stderr = os.Stderr
 	data, err := cmd.Output()

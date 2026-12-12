@@ -92,6 +92,7 @@ func QualifyUbuntuBuild(ctx context.Context, id UbuntuBuildIdentity, variant, ar
 	if err := checkStandaloneQCOW2(ctx, disk); err != nil {
 		return err
 	}
+	// #nosec G304 -- disk is the build-cache QCOW2 path that ArtifactFiles returns for the validated artifact of this build.
 	diskFile, err := os.Open(disk)
 	if err != nil {
 		return err
@@ -113,6 +114,7 @@ func QualifyUbuntuBuild(ctx context.Context, id UbuntuBuildIdentity, variant, ar
 }
 
 func checkStandaloneQCOW2(ctx context.Context, path string) error {
+	// #nosec G204 -- the executable is the fixed qemu-img CLI; path is the build-cache QCOW2 of the validated artifact.
 	info, err := exec.CommandContext(ctx, "qemu-img", "info", "--output=json", path).Output()
 	if err != nil {
 		return fmt.Errorf("inspect the finished QCOW2: %w", err)
@@ -120,6 +122,7 @@ func checkStandaloneQCOW2(ctx context.Context, path string) error {
 	if err := validateQCOW2Info(info); err != nil {
 		return err
 	}
+	// #nosec G204 -- the executable is the fixed qemu-img CLI; path is the build-cache QCOW2 of the validated artifact.
 	if out, err := exec.CommandContext(ctx, "qemu-img", "check", "-f", "qcow2", path).CombinedOutput(); err != nil {
 		return fmt.Errorf("qemu-img check failed: %w: %s", err, out)
 	}
@@ -153,6 +156,7 @@ func validateQCOW2Info(info []byte) error {
 }
 
 func readOCIJSON(path string, value any) error {
+	// #nosec G304 -- callers pass build-cache artifact paths and report or baseline paths chosen by the workflow and operator.
 	file, err := os.Open(path)
 	if err != nil {
 		return err

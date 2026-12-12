@@ -286,22 +286,22 @@ func readInventoryPages[T any](ctx context.Context, client httpDoer, start *url.
 		// whose position the pagination checks validated. A client that
 		// followed a redirect would hand over another page's body.
 		if resp.Request == nil || resp.Request.URL == nil || resp.Request.URL.String() != u.String() {
-			resp.Body.Close()
+			closeInventoryBody(resp)
 			return fmt.Errorf("GET %s: inventory response came from another URL", u.Path)
 		}
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			resp.Body.Close()
+			closeInventoryBody(resp)
 			return fmt.Errorf("GET %s: refusing HTTP %d redirect for an inventory page", u.Path, resp.StatusCode)
 		}
 		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
+			closeInventoryBody(resp)
 			if resp.StatusCode == http.StatusNotFound && len(seen) == 1 {
 				return fmt.Errorf("%s: %w", u.Path, errInitialInventoryNotFound)
 			}
 			return fmt.Errorf("GET %s: HTTP %d", u.Path, resp.StatusCode)
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
-		resp.Body.Close()
+		closeInventoryBody(resp)
 		if err != nil {
 			return err
 		}
@@ -330,6 +330,13 @@ func readInventoryPages[T any](ctx context.Context, client httpDoer, start *url.
 		u = next
 	}
 	return nil
+}
+
+// closeInventoryBody closes a page response body whose outcome is already
+// decided. The close error is discarded on purpose: it cannot change the
+// rejection or the success this page already returns.
+func closeInventoryBody(resp *http.Response) {
+	_ = resp.Body.Close()
 }
 
 func sameInventoryEndpoint(start, link *url.URL) bool {

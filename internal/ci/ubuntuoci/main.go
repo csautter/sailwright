@@ -18,6 +18,7 @@ type ubuntuPublisher func(ctx context.Context, id oci.UbuntuBuildIdentity, varia
 
 func main() {
 	output := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		// #nosec G204 -- run() calls this only with the fixed executables "git" and "gh" and literal argument lists, so no untrusted input reaches the command.
 		return exec.CommandContext(ctx, name, args...).Output()
 	}
 	if err := run(context.Background(), os.Args[1:], output, oci.PublishQualifiedUbuntu); err != nil {
