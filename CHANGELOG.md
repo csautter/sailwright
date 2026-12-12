@@ -5,6 +5,105 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.0](https://github.com/csautter/sailwright/compare/v0.32.0...v0.33.0) (2026-12-12)
+
+
+### Added
+
+* **bench:** accept cloud image desktop variants in the QEMU Ubuntu adapter ([f137274](https://github.com/csautter/sailwright/commit/f137274c73a37ed8f0d7a9f8e9ef357d899575b3))
+* **bench:** add a cross-session overview page with per-platform charts ([8b2a630](https://github.com/csautter/sailwright/commit/8b2a63031ccbfead0a753d5420b93a3f49a56889))
+* **bench:** add generic adapter-based benchmark harness core ([4807b79](https://github.com/csautter/sailwright/commit/4807b794358222e11a0caa5aa9ba8ede7090573f))
+* **bench:** add run --dry-run and summary and SVG graphs to plot ([55a28b0](https://github.com/csautter/sailwright/commit/55a28b0397cf67c99306a936feddc623da1a2b38))
+* **bench:** add the packer_qemu_ubuntu adapter and the baseline matrix ([3fc81c8](https://github.com/csautter/sailwright/commit/3fc81c87db101958cf6dc6f4b8bd778d885a756e))
+* **bench:** measure build disk usage ([bd25b2d](https://github.com/csautter/sailwright/commit/bd25b2d73fa2bcbd6b3f807196577268e3ccbb23))
+* **bench:** print the traceback of unexpected errors when debugging ([4f1d894](https://github.com/csautter/sailwright/commit/4f1d894e622bdb5666cb05b769ec566c7efb01c0))
+* **bench:** QEMU Linux build benchmark harness and baseline ([9218c2d](https://github.com/csautter/sailwright/commit/9218c2d693c7237317cd7d12ee7e91bb13af03d2))
+* **build:** add opt-in machine-readable Packer output to the Linux Ubuntu QEMU wrapper ([3f194b7](https://github.com/csautter/sailwright/commit/3f194b7a73bf7a98d6387ce92fde0008e2958adc))
+* **build:** add opt-in Ubuntu cloud image install source for QEMU server builds ([a379c93](https://github.com/csautter/sailwright/commit/a379c936b8ddacbca0cfdf37e2c7f6d64b59ed8f))
+* **build:** build Ubuntu desktop from the cloud image by default on Linux hosts ([304e53a](https://github.com/csautter/sailwright/commit/304e53ad5f765185cf62c34fba056fc6b168ed92))
+* **build:** build Ubuntu desktop from the cloud image on Linux hosts ([8971b41](https://github.com/csautter/sailwright/commit/8971b4171ea7b9c1fe263cb092f0c8b04247c5e1))
+* **build:** default Linux QEMU Ubuntu builds to the fastest validated settings ([317ee0d](https://github.com/csautter/sailwright/commit/317ee0d0bf1ca4579c3490ee0579ae791d63afcb))
+* **cmd:** apply the host-dependent build defaults and add --legacy-defaults ([56b651b](https://github.com/csautter/sailwright/commit/56b651bbf4afd8559c6a4f9691ce3aadd4e191ad))
+* **packer:** add cloud image upgrade modes ([67a0b6e](https://github.com/csautter/sailwright/commit/67a0b6e85ca6569d1476fd8a68d30c451f5aa5fa))
+* **packer:** add optional Ubuntu QEMU guest trim ([0d9e72a](https://github.com/csautter/sailwright/commit/0d9e72afabac1e3d64119fa85c887ec2be03dcf5))
+* **packer:** add VM performance switches to the Ubuntu QEMU template ([f6df2a7](https://github.com/csautter/sailwright/commit/f6df2a71d86cd2a413e5b6b95c7a0c6a9cca58a5))
+* **packer:** autoremove after batch upgrade and log failed apt timers ([58b0010](https://github.com/csautter/sailwright/commit/58b0010e02d92fc87e9a3bc3b683059d83528730))
+* **qemu:** add temporary apt proxy benchmarking ([139407e](https://github.com/csautter/sailwright/commit/139407e5002185d3b1459188330ef8f29c09aa08))
+* **qemu:** add Ubuntu provisioning performance switches ([b6c1c10](https://github.com/csautter/sailwright/commit/b6c1c10c160553924f4d8477fe214173e8548deb))
+
+
+### Fixed
+
+* **bench:** aggregate per-run phase residuals ([2cf83da](https://github.com/csautter/sailwright/commit/2cf83da910ee02cc46f483666a96e4492d05f727))
+* **bench:** align Packer preview, execution, and log validation ([99debf6](https://github.com/csautter/sailwright/commit/99debf645f6a2f51c8a5406cd7726951ba3b4bc3))
+* **bench:** check matplotlib before the overview writes anything ([ed200e4](https://github.com/csautter/sailwright/commit/ed200e4809c47cfbe4955f7af5acd6d27cc23a40))
+* **bench:** count results.jsonl records at LF boundaries only ([fe0620f](https://github.com/csautter/sailwright/commit/fe0620f012b9f94471becbe164090a0e29e5f400))
+* **bench:** fix the overview to the published layout and count untimed valid runs ([652d976](https://github.com/csautter/sailwright/commit/652d976894b3ad2a1feb2e166984e3c146e0a58c))
+* **bench:** heal parser crashes on reparse and harden sanitizer and CLI errors ([8034d24](https://github.com/csautter/sailwright/commit/8034d241912534da1003e49628bf178bbc20727e))
+* **bench:** keep local paths and argument values out of overview errors ([3533719](https://github.com/csautter/sailwright/commit/35337199e81dc7659e6037d8f055d7a4414675be))
+* **bench:** keep overview errors path-free and report the real JSONL line ([6543231](https://github.com/csautter/sailwright/commit/65432316d9c617e74cce931554ec03d445641877))
+* **bench:** keep subject and accelerator groups distinct in heatmaps ([77219f7](https://github.com/csautter/sailwright/commit/77219f7b8ecde846fd8c6d59ecdaad95a0ca9d07))
+* **bench:** keep the effective cloud image upgrade mode through sanitizing ([307f5ef](https://github.com/csautter/sailwright/commit/307f5ef2ae23530ba757f0bb476da3079ce135c1))
+* **bench:** keep undetected failed repetitions in the requested accelerator's overview row ([03d146e](https://github.com/csautter/sailwright/commit/03d146ebec064aafa3089cc6119123db09975c73))
+* **bench:** make the overview safe for custom output folders ([e65bc05](https://github.com/csautter/sailwright/commit/e65bc05dfc3f5aec5b5588cc8915b9d6e5ecd13b))
+* **bench:** never name an outside results folder and require a .md overview page ([dda5473](https://github.com/csautter/sailwright/commit/dda54734f743f77210b19e8f1b11d963702f2a30))
+* **bench:** pin applicable Ubuntu QEMU performance defaults ([d534ffc](https://github.com/csautter/sailwright/commit/d534ffc7c2ac5139c0c6b05106794a60d6a9c864))
+* **bench:** redact IPv4 addresses with a numeric or port suffix ([414ba24](https://github.com/csautter/sailwright/commit/414ba2454462bf12cc259f2b2e8ce74789d40960))
+* **bench:** redact user and host names next to angle brackets ([ea0af04](https://github.com/csautter/sailwright/commit/ea0af0418a23255ac6cf3fcbc452149abdd4bcdc))
+* **bench:** reject proxy runs where the guest bypassed apt-cacher-ng ([b31149b](https://github.com/csautter/sailwright/commit/b31149b36553e47403591c94bec6a3ce6e37ed07))
+* **bench:** reject runs after apt-cacher-ng exits ([cdff85c](https://github.com/csautter/sailwright/commit/cdff85c8d8503fb20a0f6561a4362594f9c8df89))
+* **bench:** require all guest checks for cloud image desktops ([5372926](https://github.com/csautter/sailwright/commit/5372926baae391f90a9091e3a1e937de64bc10b0))
+* **bench:** require an end marker after the final phase retry ([7414c13](https://github.com/csautter/sailwright/commit/7414c13bbc61d5f5fe5d2c027bca4a64e876cada))
+* **bench:** require cloud image guest checks ([c899372](https://github.com/csautter/sailwright/commit/c8993725dff06be72ba7e220218208fed7660c39))
+* **bench:** stop Packer descendants and reap the wrapper ([347e2b9](https://github.com/csautter/sailwright/commit/347e2b925cfdf5515a15449a4a2e15d8ead81fd7))
+* **bench:** validate amd64 export paths before launching Packer ([9dcb9cd](https://github.com/csautter/sailwright/commit/9dcb9cd1d682302b9811fa2253ed10c7f1df0acf))
+* **bench:** validate identifiers and harden runs, sanitizer and cleanup ([dfbfce5](https://github.com/csautter/sailwright/commit/dfbfce5b51843b9370c68ba82b67fcc031e9f0a9))
+* **build:** bound Ubuntu guest network diagnostics ([2bf7a64](https://github.com/csautter/sailwright/commit/2bf7a64420f1350e0c2d1c229b800319915851a2))
+* **build:** hand the live link to NetworkManager in order and prove its DNS ([a15d432](https://github.com/csautter/sailwright/commit/a15d4322f5566d6ee51a78ec9093aeb1b50babc2))
+* **build:** isolate Ubuntu cloud image publication ([92baf37](https://github.com/csautter/sailwright/commit/92baf37191521afdeb0c836c7a70609e3b13daeb))
+* **build:** keep the installer default for amd64 Ubuntu Desktop ([b7bd56f](https://github.com/csautter/sailwright/commit/b7bd56f7318e9f2a98ffb5afb2ca3f37562b7499))
+* **build:** keep the live network during the cloud image desktop handover ([d721361](https://github.com/csautter/sailwright/commit/d72136145d99454f880cd785287d8977cf3bbd50))
+* **build:** prevent cloud image reuse with invalid upgrade modes ([60928ac](https://github.com/csautter/sailwright/commit/60928acdc6d2382cf55413d47a7b25dab7d4ed98))
+* **build:** rebuild cloud images built with another upgrade mode ([a2301f1](https://github.com/csautter/sailwright/commit/a2301f1dc47aca8956401beeba091b84c644898a))
+* **build:** require Ubuntu NoCloud seed inputs ([00fc0d2](https://github.com/csautter/sailwright/commit/00fc0d208143cac02a7f37c7e5154b4c7578c91f))
+* **build:** retire networkd wait-online after desktop handover ([06ae5dc](https://github.com/csautter/sailwright/commit/06ae5dc2fd0f0c56e70ea2a0eb323fb931f1d25d))
+* **build:** verify Ubuntu cloud root growth and seedless SSH startup ([125c826](https://github.com/csautter/sailwright/commit/125c826483a7fcb6b0ef5bb3882f6664bc95915d))
+* **build:** verify Ubuntu desktop network handover and seal its state ([59da650](https://github.com/csautter/sailwright/commit/59da6502078812a1a4ef13ac623875c9097039ce))
+* **build:** verify Ubuntu desktop resolver addresses and profiles ([89b9f84](https://github.com/csautter/sailwright/commit/89b9f842e6ebe56128fade94556c1e48004a0e04))
+* **macos:** install xz before QEMU so an old pin cannot block upgrades ([7a0e551](https://github.com/csautter/sailwright/commit/7a0e5515bd2e53d8ce531ab9659eac3d3186f761))
+* **macos:** install xz before QEMU so an old pin cannot block upgrades ([e878e53](https://github.com/csautter/sailwright/commit/e878e5354ec89cf3e98428c1d68590eba89881f8))
+* **macos:** leave xz unpinned so Homebrew can install ffmpeg ([95226d7](https://github.com/csautter/sailwright/commit/95226d77486c615ce4ea1dc484a224147d58316b))
+* **macos:** leave xz unpinned so Homebrew can install ffmpeg ([5b38b8e](https://github.com/csautter/sailwright/commit/5b38b8ebd9086c37b77c0468231ad8ba25a061e7))
+* **packer:** clear failed apt timers after a masked cloud image upgrade ([8924e7c](https://github.com/csautter/sailwright/commit/8924e7cae1bf5a5522e0ab7b5a8d6e109d54842e))
+* **packer:** drop Hyper-V tools from Ubuntu QEMU builds, default upgrade to batch ([2701d3f](https://github.com/csautter/sailwright/commit/2701d3f5f3c306e89da6f93cdc75e98bd95daf6b))
+* **packer:** drop the dpkg repair from apt_base ([7b46dfd](https://github.com/csautter/sailwright/commit/7b46dfd09e667a134043c18aa70cde644efdd133))
+* **packer:** harden the apt phases of the QEMU Ubuntu builds ([d604bd5](https://github.com/csautter/sailwright/commit/d604bd5030b00f7bce26fde54690c4584f026870))
+* **packer:** keep the cached cloud image world-readable ([86e474f](https://github.com/csautter/sailwright/commit/86e474f3aeb135e56d656404722627f3c0bde127))
+* **packer:** reject incompatible QEMU disk switches and harden the argv contract ([d8c2116](https://github.com/csautter/sailwright/commit/d8c2116ef2d5e80281551dd67890b9faf92933c5))
+* **packer:** repair dpkg only for unfinished work and retry only on its lock error ([5009d17](https://github.com/csautter/sailwright/commit/5009d17152a5fe418fcd99dd1aea67b03a8a18e0))
+* **packer:** run QEMU guest provisioners with a fixed C.UTF-8 locale ([04cabd7](https://github.com/csautter/sailwright/commit/04cabd7b0b15e832db9d53cafd3c55b577e5c092))
+* **packer:** stop apt timers before masking them in the cloud image build ([9fcc062](https://github.com/csautter/sailwright/commit/9fcc062d7e9526c6c863cbc59053e3bb2597a9ce))
+* **packer:** wait for a held dpkg lock before repairing dpkg ([8920358](https://github.com/csautter/sailwright/commit/89203589338c4765042dcdc1cb05705568efd146))
+* **qemu:** suspend needrestart during Ubuntu provisioning ([d9cc00d](https://github.com/csautter/sailwright/commit/d9cc00ddce4b5bfeddc565d0b14e27dac9b57dfb))
+* **renovate:** qualify Ubuntu cloud image releases in pairs ([c6e1465](https://github.com/csautter/sailwright/commit/c6e14655e0a63e4fcdc15f89a6cf98a28aebb24a))
+* restore cloud image PR checks ([3a60e5b](https://github.com/csautter/sailwright/commit/3a60e5b06bafc7bd3df1696dd08103673021f89b))
+* **ubuntu:** harden QEMU guest checks and image preparation ([719fe1a](https://github.com/csautter/sailwright/commit/719fe1a900dd4c943644b0e8196a5c7a20894b40))
+
+
+### Changed
+
+* **bench:** expose the result group of a line for reuse ([4f8f962](https://github.com/csautter/sailwright/commit/4f8f9626ac87f230199ea3cb3c05eeeb135b4244))
+* **build:** default amd64 Ubuntu Desktop to the cloud image ([8556694](https://github.com/csautter/sailwright/commit/85566944fa6b3b850f5fe508c1ff3fc6a0d2f1cf))
+
+
+### CI
+
+* **linux:** build Ubuntu with the CLI default install source, weekly installer run, KVM on amd64 ([3bf5295](https://github.com/csautter/sailwright/commit/3bf5295f25ab4391d663ba6c3d24c53a91366605))
+* **linux:** cloud-image caches in the routine matrix, weekly installer job, KVM on amd64 ([71cc1dc](https://github.com/csautter/sailwright/commit/71cc1dc1e4729dd31b4c04668e0bf649bd931cc8))
+* **linux:** serialize resolved ubuntu cache files on one line ([6975e58](https://github.com/csautter/sailwright/commit/6975e5862d32db2a76c38b3520dba7ad23ac83fd))
+* **linux:** tolerate absent kvm devices ([f2edc92](https://github.com/csautter/sailwright/commit/f2edc921e5747eb84a9c2b24b49233cc689fe853))
+* run the offline golden QEMU argv tests with Packer in the unit test job ([6ad8201](https://github.com/csautter/sailwright/commit/6ad8201bfd13231feef79e1359dddacf9aed21d3))
+
 ## [0.32.0](https://github.com/csautter/sailwright/compare/v0.31.0...v0.32.0) (2026-12-05)
 
 
