@@ -233,7 +233,7 @@ func listInventoryReferrers(ctx context.Context, repo *remote.Repository, d dige
 	headers.Set("Accept", ocispec.MediaTypeImageIndex)
 	var refs []ocispec.Descriptor
 	seen := make(map[digest.Digest]bool)
-	err := readInventoryPages(ctx, repo.Client, u, headers, func(index ocispec.Index) error {
+	err := readInventoryPages(ctx, repo.Client, u, headers, nil, func(index ocispec.Index) error {
 		if index.SchemaVersion != 2 || (index.MediaType != "" && index.MediaType != ocispec.MediaTypeImageIndex) || index.Manifests == nil {
 			return errors.New("invalid registry referrers index")
 		}
@@ -257,15 +257,16 @@ type httpDoer interface {
 }
 
 var (
-	inventoryLink               = regexp.MustCompile(`^\s*<([^>]+)>;\s*rel="?([a-z]+)"?\s*$`)
+	inventoryLink               = regexp.MustCompile(`^\s*<([^>]+)>;\s*rel=(?:"([a-z]+)"|([a-z]+))\s*(,|$)`)
 	errInitialInventoryNotFound = errors.New("inventory endpoint returned 404 on first page")
 )
 
-func readInventoryPages[T any](ctx context.Context, client httpDoer, start *url.URL, headers http.Header, usePage func(T) error) error {
+func readInventoryPages[T any](ctx context.Context, client httpDoer, start *url.URL, headers http.Header,
+	nextPage func(*url.URL, map[string]*url.URL, T) (*url.URL, error), usePage func(T) error,
+) error {
 	seen := make(map[string]bool)
 	for u := start; u != nil; {
-		if u.Scheme != start.Scheme || u.Host != start.Host || u.Path != start.Path || u.User != nil ||
-			u.Fragment != "" || seen[u.String()] || len(seen) == 1000 {
+		if !sameInventoryEndpoint(start, u) || seen[u.String()] || len(seen) == 1000 {
 			return fmt.Errorf("invalid, repeated or excessive pagination link for %s", start.Path)
 		}
 		seen[u.String()] = true
@@ -301,34 +302,49 @@ func readInventoryPages[T any](ctx context.Context, client httpDoer, start *url.
 		if err := usePage(page); err != nil {
 			return err
 		}
-		next, err := inventoryNextPage(u, resp.Header.Values("Link"))
+		links, err := inventoryPageLinks(u, resp.Header.Values("Link"))
 		if err != nil {
 			return err
+		}
+		next := links["next"]
+		if nextPage != nil {
+			next, err = nextPage(u, links, page)
+			if err != nil {
+				return err
+			}
 		}
 		u = next
 	}
 	return nil
 }
 
-func inventoryNextPage(current *url.URL, links []string) (*url.URL, error) {
-	var next *url.URL
+func sameInventoryEndpoint(start, link *url.URL) bool {
+	return link.Scheme == start.Scheme && link.Host == start.Host && link.Path == start.Path &&
+		link.User == nil && link.Fragment == ""
+}
+
+func inventoryPageLinks(current *url.URL, links []string) (map[string]*url.URL, error) {
+	pages := make(map[string]*url.URL)
 	for _, line := range links {
-		for element := range strings.SplitSeq(line, ",") {
-			parts := inventoryLink.FindStringSubmatch(element)
+		for {
+			parts := inventoryLink.FindStringSubmatch(line)
 			if parts == nil {
 				return nil, fmt.Errorf("invalid pagination header on %s", current.Path)
 			}
-			if parts[2] == "next" {
-				if next != nil {
-					return nil, fmt.Errorf("multiple pagination links on %s", current.Path)
-				}
-				var err error
-				next, err = current.Parse(parts[1])
-				if err != nil {
-					return nil, err
-				}
+			rel := parts[2] + parts[3]
+			if pages[rel] != nil {
+				return nil, fmt.Errorf("multiple %s pagination links on %s", rel, current.Path)
 			}
+			page, err := current.Parse(parts[1])
+			if err != nil {
+				return nil, err
+			}
+			pages[rel] = page
+			if parts[4] == "" {
+				break
+			}
+			line = line[len(parts[0]):]
 		}
 	}
-	return next, nil
+	return pages, nil
 }

@@ -7,12 +7,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"oras.land/oras-go/v2/registry/remote"
 )
 
 func TestUbuntuRetentionPreview(t *testing.T) {
@@ -100,11 +103,15 @@ func TestUbuntuRetentionIncompleteInventory(t *testing.T) {
 				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer read-only-fixture" {
 					t.Errorf("unexpected package inventory request %s %s", r.Method, r.URL)
 				}
-				if r.URL.Query().Get("page") == "2" {
+				switch r.URL.Query().Get("page") {
+				case "2":
 					w.WriteHeader(tc.secondCode)
 					if tc.secondCode == 200 {
 						json.NewEncoder(w).Encode([]githubPackageVersion{tc.second})
 					}
+					return
+				case "3":
+					json.NewEncoder(w).Encode([]githubPackageVersion{})
 					return
 				}
 				next := "</versions?per_page=1&page=2>; rel=\"next\""
@@ -126,6 +133,112 @@ func TestUbuntuRetentionIncompleteInventory(t *testing.T) {
 				t.Fatalf("incorrect paginated inventory: %v, %v, %v", got, tags, err)
 			}
 		})
+	}
+}
+
+func TestUbuntuRetentionPackagePagination(t *testing.T) {
+	const (
+		next2 = `</versions?page=2&state=active&per_page=1>; rel="next"`
+		last1 = `</versions?page=1&per_page=1&state=active>; rel="last"`
+		last3 = `</versions?page=3&per_page=1&state=active>; rel="last"`
+	)
+	for _, tc := range []struct {
+		name        string
+		firstLink   string
+		secondLink  string
+		secondEmpty bool
+		pages       []int
+		wantCount   int
+		wantError   string
+	}{
+		{name: "last without next", firstLink: last3, pages: []int{1}, wantError: "disagree about the last page"},
+		{name: "skipped next", firstLink: `</versions?per_page=1&state=active&page=3>; rel="next"`, pages: []int{1}, wantError: "contradictory next"},
+		{name: "next past last", firstLink: next2 + ", " + last1, pages: []int{1}, wantError: "disagree about the last page"},
+		{name: "missing next before advertised last", firstLink: next2 + ", " + last3, pages: []int{1, 2}, wantError: "disagree about the last page"},
+		{name: "last changes", firstLink: next2 + ", " + last3, secondLink: `</versions?per_page=1&state=active&page=2>; rel="last"`, pages: []int{1, 2}, wantError: "contradictory last"},
+		{name: "wrong prev", firstLink: next2, secondLink: `</versions?per_page=1&state=active&page=2>; rel="prev"`, pages: []int{1, 2}, wantError: "contradictory prev"},
+		{name: "state changes", firstLink: `</versions?per_page=1&state=deleted&page=2>; rel="next"`, pages: []int{1}, wantError: "changed selection parameters"},
+		{name: "page size changes", firstLink: `</versions?per_page=2&state=active&page=2>; rel="next"`, pages: []int{1}, wantError: "changed selection parameters"},
+		{name: "duplicate page parameter", firstLink: `</versions?per_page=1&state=active&page=2&page=3>; rel="next"`, pages: []int{1}, wantError: "invalid next"},
+		{name: "full terminal page", secondEmpty: true, pages: []int{1, 2}, wantCount: 1},
+		{name: "full declared terminal page", firstLink: last1, secondEmpty: true, secondLink: last1, pages: []int{1, 2}, wantCount: 1},
+		{name: "nonempty probe after full page", pages: []int{1, 2}, wantError: "after a terminal page"},
+		{name: "empty advertised next page", firstLink: next2, secondEmpty: true, pages: []int{1, 2}, wantError: "unexpected package inventory size"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC()
+			requests := make(chan int, 10)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				query := r.URL.Query()
+				if query.Get("state") != "active" || query.Get("per_page") != "1" {
+					t.Errorf("unstable package inventory request: %s", r.URL)
+				}
+				page := 1
+				if query.Has("page") {
+					page, _ = strconv.Atoi(query.Get("page"))
+				}
+				requests <- page
+				if link := map[int]string{1: tc.firstLink, 2: tc.secondLink}[page]; link != "" {
+					w.Header().Set("Link", link)
+				}
+				reply := []githubPackageVersion{}
+				if page == 1 || (page == 2 && !tc.secondEmpty) {
+					v := githubPackageVersion{
+						ID: int64(page), Name: digest.FromString(fmt.Sprint(page)),
+						CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour),
+					}
+					v.Metadata.Type, v.Metadata.Container.Tags = "container", []string{}
+					reply = append(reply, v)
+				}
+				json.NewEncoder(w).Encode(reply)
+			}))
+			defer server.Close()
+			got, tags, err := readPackageInventory(context.Background(), server.URL+"/versions?per_page=1&state=active", "fixture", server.Client(), now)
+			var pages []int
+			for len(requests) > 0 {
+				pages = append(pages, <-requests)
+			}
+			if !slices.Equal(pages, tc.pages) {
+				t.Errorf("requested pages = %v, want %v", pages, tc.pages)
+			}
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || got != nil || tags != nil {
+					t.Fatalf("want empty failed inventory with %q, got %v %v %v", tc.wantError, got, tags, err)
+				}
+			} else if err != nil || len(got) != tc.wantCount {
+				t.Fatalf("inventory = %v, %v, want %d versions", got, err, tc.wantCount)
+			}
+		})
+	}
+}
+
+func TestUbuntuRetentionReferrerPaginationUsesOpaqueCursors(t *testing.T) {
+	const cursor = "ref,with:punctuation/and+spaces"
+	refs := []digest.Digest{digest.FromString("first"), digest.FromString("second")}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d := refs[0]
+		switch r.URL.RawQuery {
+		case "":
+			w.Header().Set("Link", "<?last="+cursor+`>; rel="next"`)
+		case "last=" + cursor:
+			d = refs[1]
+		default:
+			t.Errorf("unexpected referrers continuation: %s", r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", ocispec.MediaTypeImageIndex)
+		fmt.Fprintf(w, `{"schemaVersion":2,"manifests":[{"digest":%q,"mediaType":%q,"size":1}]}`, d, ocispec.MediaTypeImageManifest)
+	}))
+	defer server.Close()
+	repo, err := remote.NewRepository(strings.TrimPrefix(server.URL, "http://") + "/ubuntu-24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.PlainHTTP, repo.Client = true, server.Client()
+	got, supported, err := listInventoryReferrers(context.Background(), repo, digest.FromString("subject"))
+	if err != nil || !supported || len(got) != 2 || got[0].Digest != refs[0] || got[1].Digest != refs[1] {
+		t.Fatalf("referrers = %v, supported = %v, error = %v", got, supported, err)
 	}
 }
 
