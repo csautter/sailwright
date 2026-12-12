@@ -14,14 +14,19 @@ import (
 	"github.com/csautter/dev-alchemy/pkg/oci"
 )
 
+type ubuntuPublisher func(ctx context.Context, id oci.UbuntuBuildIdentity, variant, arch string, versioned bool, registry oci.RegistryOptions, checkMain func(context.Context) error) error
+
 func main() {
-	if err := run(context.Background(), os.Args[1:]); err != nil {
+	output := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		return exec.CommandContext(ctx, name, args...).Output()
+	}
+	if err := run(context.Background(), os.Args[1:], output, oci.PublishQualifiedUbuntu); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, args []string) error {
+func run(ctx context.Context, args []string, output func(context.Context, string, ...string) ([]byte, error), publish ubuntuPublisher) error {
 	if len(args) == 1 {
 		switch args[0] {
 		case "retention":
@@ -37,7 +42,7 @@ func run(ctx context.Context, args []string) error {
 		Revision: os.Getenv("GITHUB_SHA"), RunID: githubNumber("GITHUB_RUN_ID"),
 		RunNumber: githubNumber("GITHUB_RUN_NUMBER"), Attempt: githubNumber("GITHUB_RUN_ATTEMPT"),
 	}
-	head, err := exec.CommandContext(ctx, "git", "rev-parse", "HEAD").Output()
+	head, err := output(ctx, "git", "rev-parse", "HEAD")
 	if err != nil || strings.TrimSpace(string(head)) != id.Revision {
 		return fmt.Errorf("checked-out source does not match GITHUB_SHA %s", id.Revision)
 	}
@@ -60,8 +65,8 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("missing GH_TOKEN for live main verification")
 	}
 	versioned := event == "workflow_dispatch" && os.Getenv("PUBLISH_VERSION") == "true"
-	return oci.PublishQualifiedUbuntu(ctx, id, args[1], args[2], versioned, credentials, func(ctx context.Context) error {
-		sha, err := exec.CommandContext(ctx, "gh", "api", "repos/"+oci.UbuntuPublicationRepository+"/git/ref/heads/main", "--jq", ".object.sha").Output()
+	return publish(ctx, id, args[1], args[2], versioned, credentials, func(ctx context.Context) error {
+		sha, err := output(ctx, "gh", "api", "repos/"+oci.UbuntuPublicationRepository+"/git/ref/heads/main", "--jq", ".object.sha")
 		if err != nil {
 			return fmt.Errorf("cannot verify live main: %w", err)
 		}
