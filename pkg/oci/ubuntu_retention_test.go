@@ -258,10 +258,12 @@ func TestUbuntuRetentionLinksIndicesAndReferrers(t *testing.T) {
 		wantErr     bool
 	}{
 		{name: "native referrers", supported: true},
+		{name: "native and tag fallback agree", supported: true, fallback: true},
 		{name: "tag fallback", fallback: true},
 		{name: "fallback without explicit index"},
 		{name: "missing index child", dropChild: true, wantErr: true},
 		{name: "incomplete native inventory", supported: true, dropNative: true, wantErr: true},
+		{name: "fallback lists missing native referrer", supported: true, fallback: true, dropNative: true, wantErr: true},
 		{name: "referrer lists wrong subject", supported: true, wrongTarget: true, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -311,7 +313,13 @@ func TestUbuntuRetentionLinksIndicesAndReferrers(t *testing.T) {
 				t.Fatalf("linkManifests() error = %v, want error %v", err, tc.wantErr)
 			}
 			if tc.wantErr {
+				if tc.dropNative && !strings.Contains(err.Error(), "missing from registry referrers inventory") {
+					t.Errorf("want native completeness error, got %v", err)
+				}
 				return
+			}
+			if tc.fallback && !slices.Contains(inventory[tagIndex.Digest].related, child.Digest) {
+				t.Error("fallback index must retain its subject")
 			}
 			for _, edge := range [][2]digest.Digest{{idx.Digest, child.Digest}, {child.Digest, ref.Digest}, {ref.Digest, nested.Digest}, {nested.Digest, ref.Digest}} {
 				if !strings.Contains(fmt.Sprint(inventory[edge[0]].related), edge[1].String()) {

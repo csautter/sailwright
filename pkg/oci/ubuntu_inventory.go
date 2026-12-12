@@ -179,7 +179,6 @@ func (inventory ubuntuInventory) linkManifests(manifests map[digest.Digest]inven
 			return errors.New("inconsistent registry support for the referrers API")
 		}
 		nativeSupport = &supported
-		seen := make(map[digest.Digest]bool)
 		addReferrers := func(refs []ocispec.Descriptor) error {
 			for _, ref := range refs {
 				node := manifests[ref.Digest]
@@ -189,12 +188,23 @@ func (inventory ubuntuInventory) linkManifests(manifests map[digest.Digest]inven
 				if err := link(d, ref); err != nil {
 					return err
 				}
-				seen[ref.Digest] = true
 			}
 			return nil
 		}
 		if err := addReferrers(native); err != nil {
 			return err
+		}
+		if supported {
+			// A fallback index cannot corroborate the completeness of the native API.
+			nativeDigests := make(map[digest.Digest]bool, len(native))
+			for _, ref := range native {
+				nativeDigests[ref.Digest] = true
+			}
+			for _, ref := range subjectReferrers[d] {
+				if !nativeDigests[ref] {
+					return fmt.Errorf("referrer %s of %s missing from registry referrers inventory", ref, d)
+				}
+			}
 		}
 		if indexDigest := tags["sha256-"+d.Encoded()]; indexDigest != "" {
 			index := manifests[indexDigest]
@@ -206,13 +216,6 @@ func (inventory ubuntuInventory) linkManifests(manifests map[digest.Digest]inven
 			}
 			// A tagged referrers index also retains the subject, even if it is empty.
 			inventory[indexDigest].related = append(inventory[indexDigest].related, d)
-		}
-		if supported {
-			for _, ref := range subjectReferrers[d] {
-				if !seen[ref] {
-					return fmt.Errorf("referrer %s of %s missing from registry referrers inventory", ref, d)
-				}
-			}
 		}
 		// In tag fallback mode the corroborated complete version list still
 		// contributes every explicit subject edge, including unindexed ones.
