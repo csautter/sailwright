@@ -13,10 +13,17 @@ set -euo pipefail
 
 recipe_id="${ORCA_RECIPE_ID:-docker-devcontainer}"
 instance_id="${ORCA_VM_INSTANCE_ID:-$(date +%s)}"
-# docker-workspace.sh sets a fixed name and SSH port so its Orca SSH target
-# stays valid across container restarts; the recipe uses an ephemeral port.
+# docker-workspace.sh sets a fixed name. The SSH port is fixed for the
+# container's lifetime (ORCA_DOCKER_SSH_PORT, else the first free port of
+# ORCA_DOCKER_SSH_PORT_RANGE), so Orca's SSH target stays valid when the
+# container is restarted outside Orca, e.g. after a reboot.
 name="$(sanitize_name "${ORCA_DOCKER_CONTAINER_NAME:-orca-${REPO_NAME}-${recipe_id}-${instance_id}}")"
-publish="${LOOPBACK}:${ORCA_DOCKER_SSH_PORT:-}:22"
+requested_port="${ORCA_DOCKER_SSH_PORT:-}"
+if [ -n "$requested_port" ]; then
+    [[ "$requested_port" =~ ^[0-9]+$ ]] || die "invalid ORCA_DOCKER_SSH_PORT '${requested_port}'"
+else
+    ssh_port_range >/dev/null
+fi
 container_exists "$name" && die "container ${name} already exists"
 
 ensure_ssh_key
@@ -54,18 +61,43 @@ ensure_opencode_volume "$(opencode_volume)"
 # commands use remoteUser. IS_SANDBOX=1 lets Claude Code accept
 # --dangerously-skip-permissions (Orca's agent view passes it) when remoteUser
 # is root: the container is an isolated, per-workspace sandbox.
-docker run -d --init --user root \
-    --name "$name" --hostname "$name" \
-    --label "${LABEL_RECIPE}=${recipe_id}" \
-    --label "${LABEL_REPO}=${REPO_ROOT}" \
-    -p "$publish" \
-    -e "ORCA_SSH_PUBLIC_KEY=$(cat "${SSH_KEY}.pub")" \
-    -e "ORCA_SSH_USER=${CONTAINER_USER}" \
-    -e ORCA_DOCKER_WORKSPACE=1 \
-    -e IS_SANDBOX=1 \
-    ${DOCKER_RUN_ARGS[@]+"${DOCKER_RUN_ARGS[@]}"} \
-    "$image" >/dev/null
-created=true
+run_container() { # host port
+    docker run -d --init --user root \
+        --name "$name" --hostname "$name" \
+        --label "${LABEL_RECIPE}=${recipe_id}" \
+        --label "${LABEL_REPO}=${REPO_ROOT}" \
+        -p "${LOOPBACK}:$1:22" \
+        -e "ORCA_SSH_PUBLIC_KEY=$(cat "${SSH_KEY}.pub")" \
+        -e "ORCA_SSH_USER=${CONTAINER_USER}" \
+        -e ORCA_DOCKER_WORKSPACE=1 \
+        -e IS_SANDBOX=1 \
+        ${DOCKER_RUN_ARGS[@]+"${DOCKER_RUN_ARGS[@]}"} \
+        "$image" >/dev/null
+}
+# Serialises port choice and docker run of this checkout's creates; creates of
+# other checkouts that pick the same port are caught by the retry below.
+lock_acquire ssh-port
+run_err="$(host_mktemp orca-run)"
+if [ -n "$requested_port" ]; then
+    created=true
+    run_container "$requested_port"
+else
+    started=false
+    while IFS= read -r candidate; do
+        created=true
+        if run_container "$candidate" 2>"$run_err"; then
+            started=true
+            break
+        fi
+        port_conflict "$run_err" || { cat "$run_err" >&2; rm -f "$run_err"; exit 1; }
+        log "SSH port ${candidate} is taken, trying the next one"
+        docker rm -f "$name" >/dev/null 2>&1 || true
+        created=false
+    done < <(ssh_port_candidates 20)
+    $started || { rm -f "$run_err"; die "no free SSH port in $(ssh_port_range | tr ' ' '-') (set ORCA_DOCKER_SSH_PORT_RANGE)"; }
+fi
+rm -f "$run_err"
+lock_release ssh-port
 lock_release opencode-volume
 lock_release codex-volume
 lock_release claude-volume

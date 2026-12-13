@@ -671,6 +671,37 @@ sleep 1
 assert_true "lock: second holder times out" lib_fails 'lock_acquire t4 1'
 wait
 
+# --- fixed SSH ports -----------------------------------------------------------------
+assert_eq "ssh_port_range: default below the ephemeral range" "22200 22999" "$(lib 'ssh_port_range')"
+assert_eq "ssh_port_range: override" "40000 40010" "$(ORCA_DOCKER_SSH_PORT_RANGE=40000-40010 lib 'ssh_port_range')"
+assert_true "ssh_port_range: reversed range rejected" lib_fails 'ORCA_DOCKER_SSH_PORT_RANGE=3000-2000 ssh_port_range'
+assert_true "ssh_port_range: privileged port rejected" lib_fails 'ORCA_DOCKER_SSH_PORT_RANGE=22-2000 ssh_port_range'
+assert_true "ssh_port_range: garbage rejected" lib_fails 'ORCA_DOCKER_SSH_PORT_RANGE=abc ssh_port_range'
+assert_eq "ssh_port_candidates: skips ports of stopped and running containers and listening ports" \
+    "22201 22204" \
+    "$(ORCA_DOCKER_SSH_PORT_RANGE=22200-22299 lib '
+        docker() {
+            case "$1" in
+                ps) printf "c1\nc2\n" ;;
+                inspect) printf "22200 \n22202 22203 \n" ;;
+            esac
+        }
+        port_in_use() { [ "$1" = 22203 ] || [ "$1" = 22205 ] || [ "$1" = 22206 ]; }
+        ssh_port_candidates 2
+    ' | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "ssh_port_candidates: no containers" "22200" \
+    "$(lib 'docker() { :; }; port_in_use() { return 1; }; ssh_port_candidates 1')"
+assert_eq "ssh_port_candidates: full range yields nothing" "" \
+    "$(ORCA_DOCKER_SSH_PORT_RANGE=22200-22201 lib 'docker() { :; }; port_in_use() { return 0; }; ssh_port_candidates')"
+assert_eq "fixed_ssh_port: pinned port" "22207" "$(lib 'docker() { printf "22207\n"; }; fixed_ssh_port c1')"
+assert_eq "fixed_ssh_port: ephemeral port reported as none" "" "$(lib 'docker() { printf "\n"; }; fixed_ssh_port c1')"
+printf 'docker: Error response from daemon: Bind for 127.0.0.1:22200 failed: port is already allocated\n' >"${TMP}/run-err-port"
+printf 'docker: Error response from daemon: pull access denied\n' >"${TMP}/run-err-other"
+assert_true "port_conflict: port taken" lib "port_conflict '${TMP}/run-err-port'"
+assert_true "port_conflict: other docker errors are not retried" lib_fails "port_conflict '${TMP}/run-err-other'"
+assert_true "docker-create.sh: publishes a fixed port, never an ephemeral one" \
+    bash -c "grep -qF -- '-p \"\${LOOPBACK}:\$1:22\"' '${ORCA_VM_SRC}/docker-create.sh' && ! grep -qF -- '\${LOOPBACK}::22' '${ORCA_VM_SRC}/docker-create.sh'"
+
 # --- known_hosts -------------------------------------------------------------------
 mkdir -p "${TMP}/home/.ssh"
 k1="$(ssh-keygen -q -t ed25519 -N '' -f "${TMP}/k1" && awk '{print $1" "$2}' "${TMP}/k1.pub")"

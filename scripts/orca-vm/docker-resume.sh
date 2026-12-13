@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Orca environment recipe "docker-devcontainer": resume. Restarts the
-# container, refreshes authentication and prints a fresh recipe result
-# (the published SSH port can change on restart; the host key does not).
+# container, refreshes authentication and prints a fresh recipe result.
+# The SSH port is fixed at create (see ssh_port_candidates in docker-lib.sh);
+# only containers created before that publish an ephemeral port, which can
+# change on restart. The host key never changes.
 set -euo pipefail
 
 # shellcheck source=docker-lib.sh disable=SC1091

@@ -1356,6 +1356,65 @@ wait_for_port() {
     die "no published SSH port for ${name}"
 }
 
+# --- fixed SSH ports ---------------------------------------------------------------
+# Every container publishes sshd on a fixed loopback port, chosen once at create.
+# Docker reallocates an ephemeral port (`-p 127.0.0.1::22`) on every start, but
+# Orca keeps the SSH target it got from the recipe result, so a container
+# restarted outside Orca (reboot, Docker restart) would be unreachable. The
+# range lies below the OS's ephemeral range (Linux 32768+, macOS/Windows
+# 49152+), so outgoing connections never take a port while its container is
+# stopped. Override with ORCA_DOCKER_SSH_PORT_RANGE=<low>-<high>.
+
+# Prints the low and high end of the SSH port range, or dies.
+ssh_port_range() {
+    local range="${ORCA_DOCKER_SSH_PORT_RANGE:-22200-22999}" lo hi
+    lo="${range%%-*}" hi="${range#*-}"
+    if ! [[ "$lo" =~ ^[0-9]+$ && "$hi" =~ ^[0-9]+$ ]] || [ "$lo" -lt 1024 ] || [ "$hi" -gt 65535 ] || [ "$lo" -gt "$hi" ]; then
+        die "invalid ORCA_DOCKER_SSH_PORT_RANGE '${range}' (expected <low>-<high> within 1024-65535)"
+    fi
+    printf '%s %s\n' "$lo" "$hi"
+}
+
+# Prints the host ports bound by any container, running or stopped: a stopped
+# container keeps its port and gets it back on `docker start`.
+reserved_host_ports() {
+    local ids
+    ids="$(docker ps -aq 2>/dev/null)" || return 0
+    [ -n "$ids" ] || return 0
+    # shellcheck disable=SC2086 # one argument per container id
+    docker inspect -f '{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{.HostPort}} {{end}}{{end}}' $ids 2>/dev/null \
+        | tr ' ' '\n' | grep -E '^[0-9]+$' || true
+}
+
+# True when something accepts connections on the loopback port.
+port_in_use() { (exec 3<>"/dev/tcp/${LOOPBACK}/$1") 2>/dev/null; }
+
+# Prints up to <max> (default 20) candidate SSH ports, lowest first: in range,
+# not reserved by a container and not listening. docker run may still find
+# one taken (bound to another address, or a parallel create); callers retry.
+ssh_port_candidates() {
+    local max="${1:-20}" range lo hi reserved p found=0
+    range="$(ssh_port_range)" || return 1
+    read -r lo hi <<<"$range"
+    reserved=" $(reserved_host_ports | tr '\n' ' ') "
+    for ((p = lo; p <= hi && found < max; p++)); do
+        case "$reserved" in *" $p "*) continue ;; esac
+        port_in_use "$p" && continue
+        printf '%s\n' "$p"
+        found=$((found + 1))
+    done
+}
+
+# True when docker run failed only because the host port was taken.
+port_conflict() { grep -qiE 'port is already allocated|address already in use' "$1"; }
+
+# Prints the fixed host port the container's sshd is published on, or nothing
+# when it was created with an ephemeral one (before fixed ports).
+fixed_ssh_port() {
+    docker inspect -f '{{range (index .HostConfig.PortBindings "22/tcp")}}{{.HostPort}}{{end}}' "$1" 2>/dev/null \
+        | grep -E '^[0-9]+$' || true
+}
+
 # Prints the container's ed25519 host public key ("type base64"), read through
 # trusted local docker access.
 read_host_key() {
