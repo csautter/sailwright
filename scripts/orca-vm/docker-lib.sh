@@ -1365,11 +1365,18 @@ wait_for_port() {
 # 49152+), so outgoing connections never take a port while its container is
 # stopped. Override with ORCA_DOCKER_SSH_PORT_RANGE=<low>-<high>.
 
+# How many free-looking candidates a create tries before giving up.
+SSH_PORT_ATTEMPTS=20
+
+# True when $1 is a port to publish sshd on: plain decimal (no leading zero,
+# which bash arithmetic would read as octal) within 1024-65535.
+valid_ssh_port() { [[ "$1" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$1" -ge 1024 ] && [ "$1" -le 65535 ]; }
+
 # Prints the low and high end of the SSH port range, or dies.
 ssh_port_range() {
     local range="${ORCA_DOCKER_SSH_PORT_RANGE:-22200-22999}" lo hi
     lo="${range%%-*}" hi="${range#*-}"
-    if ! [[ "$lo" =~ ^[0-9]+$ && "$hi" =~ ^[0-9]+$ ]] || [ "$lo" -lt 1024 ] || [ "$hi" -gt 65535 ] || [ "$lo" -gt "$hi" ]; then
+    if ! valid_ssh_port "$lo" || ! valid_ssh_port "$hi" || [ "$lo" -gt "$hi" ]; then
         die "invalid ORCA_DOCKER_SSH_PORT_RANGE '${range}' (expected <low>-<high> within 1024-65535)"
     fi
     printf '%s %s\n' "$lo" "$hi"
@@ -1386,14 +1393,20 @@ reserved_host_ports() {
         | tr ' ' '\n' | grep -E '^[0-9]+$' || true
 }
 
+# True when a container, running or stopped, already binds host port $1.
+port_reserved() {
+    case " $(reserved_host_ports | tr '\n' ' ') " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
 # True when something accepts connections on the loopback port.
 port_in_use() { (exec 3<>"/dev/tcp/${LOOPBACK}/$1") 2>/dev/null; }
 
-# Prints up to <max> (default 20) candidate SSH ports, lowest first: in range,
+# Prints up to <max> (default SSH_PORT_ATTEMPTS) candidate SSH ports, lowest first: in range,
 # not reserved by a container and not listening. docker run may still find
 # one taken (bound to another address, or a parallel create); callers retry.
 ssh_port_candidates() {
-    local max="${1:-20}" range lo hi reserved p found=0
+    local max="${1:-$SSH_PORT_ATTEMPTS}" range lo hi reserved p found=0
     range="$(ssh_port_range)" || return 1
     read -r lo hi <<<"$range"
     reserved=" $(reserved_host_ports | tr '\n' ' ') "
@@ -1405,8 +1418,39 @@ ssh_port_candidates() {
     done
 }
 
-# True when docker run failed only because the host port was taken.
-port_conflict() { grep -qiE 'port is already allocated|address already in use' "$1"; }
+# True when the docker run/start error text $1 says the host port was taken.
+# Covers the Linux/macOS daemon and Docker Desktop, whose Windows backend
+# reports Winsock errors (a port in use, or one in a Hyper-V/WSL excluded
+# range, which nothing listens on, so port_in_use cannot see it).
+port_conflict() {
+    grep -qiE 'port is already allocated|address already in use|ports are not available|only one usage of each socket address|forbidden by its access permissions' <<<"$1"
+}
+
+# Starts container <name> by calling <run-fn> <port> on each SSH port
+# candidate until Docker binds one, and sets SSH_PORT to that port. A
+# candidate that turns out to be taken (bound to another address, or claimed
+# by a create of another checkout) is skipped after removing the container
+# Docker left behind; any other failure prints Docker's error and returns 1.
+# Dies when no candidate is left. Call it directly (not in $(...)): callers
+# may track the container in variables of their own shell.
+start_on_free_ssh_port() {
+    local run_fn="$1" name="$2" candidates candidate err
+    SSH_PORT=""
+    candidates="$(ssh_port_candidates "$SSH_PORT_ATTEMPTS")" || exit 1
+    for candidate in $candidates; do
+        if err="$("$run_fn" "$candidate" 2>&1 >/dev/null)"; then
+            SSH_PORT="$candidate"
+            return 0
+        fi
+        if ! port_conflict "$err"; then
+            printf '%s\n' "$err" >&2
+            return 1
+        fi
+        log "SSH port ${candidate} is taken, trying the next one"
+        docker rm -f "$name" >/dev/null 2>&1 || true
+    done
+    die "no free SSH port in $(ssh_port_range | tr ' ' '-') (set ORCA_DOCKER_SSH_PORT_RANGE)"
+}
 
 # Prints the fixed host port the container's sshd is published on, or nothing
 # when it was created with an ephemeral one (before fixed ports).

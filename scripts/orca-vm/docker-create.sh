@@ -20,7 +20,10 @@ instance_id="${ORCA_VM_INSTANCE_ID:-$(date +%s)}"
 name="$(sanitize_name "${ORCA_DOCKER_CONTAINER_NAME:-orca-${REPO_NAME}-${recipe_id}-${instance_id}}")"
 requested_port="${ORCA_DOCKER_SSH_PORT:-}"
 if [ -n "$requested_port" ]; then
-    [[ "$requested_port" =~ ^[0-9]+$ ]] || die "invalid ORCA_DOCKER_SSH_PORT '${requested_port}'"
+    valid_ssh_port "$requested_port" \
+        || die "invalid ORCA_DOCKER_SSH_PORT '${requested_port}' (expected a port within 1024-65535)"
+    ! port_reserved "$requested_port" \
+        || die "ORCA_DOCKER_SSH_PORT ${requested_port} is already bound by another container"
 else
     ssh_port_range >/dev/null
 fi
@@ -77,26 +80,14 @@ run_container() { # host port
 # Serialises port choice and docker run of this checkout's creates; creates of
 # other checkouts that pick the same port are caught by the retry below.
 lock_acquire ssh-port
-run_err="$(host_mktemp orca-run)"
+# From here on a failure removes the container (cleanup); a failed docker run
+# may have left one behind.
+created=true
 if [ -n "$requested_port" ]; then
-    created=true
     run_container "$requested_port"
 else
-    started=false
-    while IFS= read -r candidate; do
-        created=true
-        if run_container "$candidate" 2>"$run_err"; then
-            started=true
-            break
-        fi
-        port_conflict "$run_err" || { cat "$run_err" >&2; rm -f "$run_err"; exit 1; }
-        log "SSH port ${candidate} is taken, trying the next one"
-        docker rm -f "$name" >/dev/null 2>&1 || true
-        created=false
-    done < <(ssh_port_candidates 20)
-    $started || { rm -f "$run_err"; die "no free SSH port in $(ssh_port_range | tr ' ' '-') (set ORCA_DOCKER_SSH_PORT_RANGE)"; }
+    start_on_free_ssh_port run_container "$name"
 fi
-rm -f "$run_err"
 lock_release ssh-port
 lock_release opencode-volume
 lock_release codex-volume

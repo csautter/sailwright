@@ -677,6 +677,17 @@ assert_eq "ssh_port_range: override" "40000 40010" "$(ORCA_DOCKER_SSH_PORT_RANGE
 assert_true "ssh_port_range: reversed range rejected" lib_fails 'ORCA_DOCKER_SSH_PORT_RANGE=3000-2000 ssh_port_range'
 assert_true "ssh_port_range: privileged port rejected" lib_fails 'ORCA_DOCKER_SSH_PORT_RANGE=22-2000 ssh_port_range'
 assert_true "ssh_port_range: garbage rejected" lib_fails 'ORCA_DOCKER_SSH_PORT_RANGE=abc ssh_port_range'
+assert_true "ssh_port_range: leading zero (octal in bash arithmetic) rejected" lib_fails 'ORCA_DOCKER_SSH_PORT_RANGE=08000-08010 ssh_port_range'
+assert_true "ssh_port_range: overflowing number rejected" lib_fails 'ORCA_DOCKER_SSH_PORT_RANGE=99999999999999999999-99999999999999999999 ssh_port_range'
+assert_true "ssh_port_range: port above 65535 rejected" lib_fails 'ORCA_DOCKER_SSH_PORT_RANGE=60000-70000 ssh_port_range'
+assert_true "valid_ssh_port: plain port" lib 'valid_ssh_port 22200'
+assert_true "valid_ssh_port: 0 (ephemeral) rejected" lib_fails 'valid_ssh_port 0'
+assert_true "valid_ssh_port: privileged port rejected" lib_fails 'valid_ssh_port 22'
+assert_true "valid_ssh_port: leading zero rejected" lib_fails 'valid_ssh_port 022200'
+assert_true "port_reserved: port of a stopped container" \
+    lib 'docker() { case "$1" in ps) echo c1 ;; inspect) echo "22200 " ;; esac; }; port_reserved 22200'
+assert_true "port_reserved: free port" \
+    lib_fails 'docker() { case "$1" in ps) echo c1 ;; inspect) echo "22200 " ;; esac; }; port_reserved 2220'
 assert_eq "ssh_port_candidates: skips ports of stopped and running containers and listening ports" \
     "22201 22204" \
     "$(ORCA_DOCKER_SSH_PORT_RANGE=22200-22299 lib '
@@ -695,10 +706,40 @@ assert_eq "ssh_port_candidates: full range yields nothing" "" \
     "$(ORCA_DOCKER_SSH_PORT_RANGE=22200-22201 lib 'docker() { :; }; port_in_use() { return 0; }; ssh_port_candidates')"
 assert_eq "fixed_ssh_port: pinned port" "22207" "$(lib 'docker() { printf "22207\n"; }; fixed_ssh_port c1')"
 assert_eq "fixed_ssh_port: ephemeral port reported as none" "" "$(lib 'docker() { printf "\n"; }; fixed_ssh_port c1')"
-printf 'docker: Error response from daemon: Bind for 127.0.0.1:22200 failed: port is already allocated\n' >"${TMP}/run-err-port"
-printf 'docker: Error response from daemon: pull access denied\n' >"${TMP}/run-err-other"
-assert_true "port_conflict: port taken" lib "port_conflict '${TMP}/run-err-port'"
-assert_true "port_conflict: other docker errors are not retried" lib_fails "port_conflict '${TMP}/run-err-other'"
+assert_true "port_conflict: port taken (Linux/macOS daemon)" \
+    lib "port_conflict 'docker: Error response from daemon: Bind for 127.0.0.1:22200 failed: port is already allocated'"
+assert_true "port_conflict: port in use (Docker Desktop, Windows)" \
+    lib "port_conflict 'docker: Error response from daemon: Ports are not available: exposing port TCP 127.0.0.1:22200 -> 0.0.0.0:0: listen tcp 127.0.0.1:22200: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted.'"
+assert_true "port_conflict: Hyper-V/WSL excluded port (Docker Desktop, Windows)" \
+    lib "port_conflict 'docker: Error response from daemon: Ports are not available: exposing port TCP 127.0.0.1:22200 -> 0.0.0.0:0: listen tcp 127.0.0.1:22200: bind: An attempt was made to access a socket in a way forbidden by its access permissions.'"
+assert_true "port_conflict: other docker errors are not retried" \
+    lib_fails "port_conflict 'docker: Error response from daemon: pull access denied'"
+# start_on_free_ssh_port with a stub run function: it fails with the error in
+# ${TMP}/run-errors/<port> when that file exists and records every port tried.
+mkdir -p "${TMP}/run-errors"
+printf 'Bind for 127.0.0.1:22200 failed: port is already allocated\n' >"${TMP}/run-errors/22200"
+start_stub="
+    ssh_port_candidates() { printf '22200\n22201\n'; }
+    docker() { echo \"docker \$*\" >>'${TMP}/run-log'; }
+    run() { echo \"run \$1\" >>'${TMP}/run-log'; [ ! -f '${TMP}/run-errors/'\$1 ] || { cat '${TMP}/run-errors/'\$1 >&2; return 1; }; }
+"
+rm -f "${TMP}/run-log"
+assert_eq "start_on_free_ssh_port: conflict removes the container and takes the next port" "22201" \
+    "$(lib "${start_stub} start_on_free_ssh_port run c1 2>/dev/null; echo \"\$SSH_PORT\"")"
+assert_eq "start_on_free_ssh_port: tries ports in order, removing only after a conflict" \
+    "run 22200|docker rm -f c1|run 22201" "$(paste -sd'|' "${TMP}/run-log")"
+printf 'pull access denied\n' >"${TMP}/run-errors/22200"
+rm -f "${TMP}/run-log"
+assert_true "start_on_free_ssh_port: other docker errors fail without retry" \
+    lib_fails "${start_stub} start_on_free_ssh_port run c1"
+assert_eq "start_on_free_ssh_port: no retry after other errors" "run 22200" "$(paste -sd'|' "${TMP}/run-log")"
+assert_eq "start_on_free_ssh_port: Docker's error is shown" "pull access denied" \
+    "$(lib "${start_stub} start_on_free_ssh_port run c1" 2>&1 >/dev/null | grep -F 'pull access')"
+printf 'port is already allocated\n' | tee "${TMP}/run-errors/22200" >"${TMP}/run-errors/22201"
+assert_true "start_on_free_ssh_port: all candidates taken dies" \
+    lib_fails "${start_stub} start_on_free_ssh_port run c1"
+assert_true "start_on_free_ssh_port: empty range dies" \
+    lib_fails "ssh_port_candidates() { :; }; run() { :; }; start_on_free_ssh_port run c1"
 assert_true "docker-create.sh: publishes a fixed port, never an ephemeral one" \
     bash -c "grep -qF -- '-p \"\${LOOPBACK}:\$1:22\"' '${ORCA_VM_SRC}/docker-create.sh' && ! grep -qF -- '\${LOOPBACK}::22' '${ORCA_VM_SRC}/docker-create.sh'"
 
