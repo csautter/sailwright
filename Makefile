@@ -235,9 +235,10 @@ demo-build-video:
 	bash demo/process-build-video.sh $(DEMO_BUILD_ARGS)
 
 # Run Go security scanning via gosec.
-# If gosec reports type errors due to Go toolchain export data version mismatches
-# (e.g. devcontainer toolchain newer than go.mod), match the go.mod toolchain:
-#   GOTOOLCHAIN=go1.26.0 make gosec
+# A gosec built against an older x/tools cannot decode export data from a newer Go
+# toolchain (devcontainer Go newer than go.mod) and then analyzes nothing while
+# reporting "no issues". The text report exposes the export data error omitted
+# from SARIF, so the target can detect it and retry with GOTOOLCHAIN=$(GO_MOD_TOOLCHAIN).
 gosec:
 	@if [ ! -x "$(GOSEC)" ]; then \
 		echo "gosec not found at $(GOSEC). Rebuild the dev container or run: go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0"; \
@@ -245,13 +246,38 @@ gosec:
 	fi
 	@# -no-fail exits 0 even when gosec cannot type-check packages (e.g. a gosec built against an
 	@# x/tools too old for the Go toolchain), which would report "no issues" without analyzing anything.
-	@$(GOSEC) -no-fail -fmt sarif -out gosec-results.sarif -exclude-generated ./... 2>gosec-stderr.log; status=$$?; \
-	if [ $$status -ne 0 ] || grep -q 'type errors' gosec-stderr.log; then \
+	@# It also masks real findings, so those are detected from gosec-results.sarif after a clean analysis.
+	@run_gosec() { \
+		"$(GOSEC)" -no-fail -fmt sarif -out gosec-results.sarif -stdout -verbose text -exclude-generated ./... >gosec-stderr.log 2>&1; \
+	}; \
+	analysis_failed() { \
+		grep -Eq 'has type errors, skipping SSA analysis|^Golang errors in file:' gosec-stderr.log; \
+	}; \
+	fail_gosec() { \
 		grep -E 'type errors|[Ee]rror' gosec-stderr.log | head -5; \
+		grep -m 5 -B 2 '^  > ' gosec-stderr.log; \
 		rm -f gosec-stderr.log; \
 		echo "gosec did not analyze all packages; the results above are incomplete."; \
 		echo "Note: If the container Go version is newer than go.mod, run with the go.mod toolchain:"; \
 		echo "      GOTOOLCHAIN=$(GO_MOD_TOOLCHAIN) make gosec"; \
+		exit 1; \
+	}; \
+	if ! run_gosec || analysis_failed; then \
+		if grep -Eq '^  > .*export data version [0-9]+ is greater than maximum supported version [0-9]+' gosec-stderr.log && \
+			GOTOOLCHAIN=$(GO_MOD_TOOLCHAIN) go build ./... >/dev/null 2>&1; then \
+			echo "gosec could not analyze packages with the container Go toolchain (export data mismatch); retrying once with GOTOOLCHAIN=$(GO_MOD_TOOLCHAIN)"; \
+			if ! GOTOOLCHAIN=$(GO_MOD_TOOLCHAIN) run_gosec || analysis_failed; then \
+				fail_gosec; \
+			fi; \
+		else \
+			fail_gosec; \
+		fi; \
+	fi; \
+	if [ -s gosec-results.sarif ] && grep -q '"ruleId"' gosec-results.sarif; then \
+		echo "gosec found security issues:"; \
+		grep -o '"ruleId"[[:space:]]*:[[:space:]]*"[^"]*"' gosec-results.sarif | cut -d'"' -f4 | sort | uniq -c; \
+		echo "Details: gosec-results.sarif"; \
+		rm -f gosec-stderr.log; \
 		exit 1; \
 	fi; \
 	rm -f gosec-stderr.log
