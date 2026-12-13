@@ -5,9 +5,9 @@ ENV NODE_VERSION=24.22.3
 # renovate: datasource=npm depName=renovate versioning=npm
 ENV RENOVATE_VERSION="44.264.1"
 # renovate: datasource=npm depName=@openai/codex versioning=npm
-ENV CODEX_VERSION="0.174.0"
+ENV CODEX_VERSION="0.177.4"
 # renovate: datasource=npm depName=@anthropic-ai/claude-code versioning=npm
-ENV CLAUDE_CODE_VERSION="2.1.341"
+ENV CLAUDE_CODE_VERSION="2.1.346"
 # renovate: datasource=npm depName=azure-functions-core-tools versioning=npm
 ENV AZURE_FUNCTIONS_CORE_TOOLS_VERSION="4.17.0"
 # renovate: datasource=custom.powershell-linux-x64 depName=PowerShell/PowerShell versioning=semver
