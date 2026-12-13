@@ -83,27 +83,9 @@ func Push(ctx context.Context, vm alchemy_build.VirtualMachineConfig, reference 
 	}
 	defer fs.Close()
 
-	layers := make([]ocispec.Descriptor, 0, len(layout.files))
-	files := make([]ArtifactFile, 0, len(layout.files))
-	for _, artifact := range layout.files {
-		reportTransferStatus(opts.Progress, "Hashing local artifact %s", artifact.Path)
-		desc, err := fs.Add(ctx, artifact.Name, artifact.MediaType, artifact.Path)
-		if err != nil {
-			return TransferResult{}, fmt.Errorf("add artifact %s to OCI store: %w", artifact.Path, err)
-		}
-		artifact.Digest = desc.Digest.String()
-		artifact.Size = desc.Size
-		layers = append(layers, desc)
-		files = append(files, artifact)
-	}
-
-	reportTransferStatus(opts.Progress, "Packing OCI artifact manifest")
-	manifestDesc, err := oras.PackManifest(ctx, fs, oras.PackManifestVersion1_1, ArtifactType, oras.PackManifestOptions{
-		Layers:              layers,
-		ManifestAnnotations: manifestAnnotations(vm, reference),
-	})
+	manifestDesc, files, err := packArtifact(ctx, fs, layout.files, manifestAnnotations(vm, reference), opts.Progress)
 	if err != nil {
-		return TransferResult{}, fmt.Errorf("pack OCI artifact manifest: %w", err)
+		return TransferResult{}, err
 	}
 	if err := fs.Tag(ctx, manifestDesc, remoteRef.reference); err != nil {
 		return TransferResult{}, fmt.Errorf("tag local OCI artifact: %w", err)
@@ -116,12 +98,40 @@ func Push(ctx context.Context, vm alchemy_build.VirtualMachineConfig, reference 
 	}
 
 	reportTransferStatus(opts.Progress, "Uploading OCI artifact")
-	pushedDesc, err := copyArtifact(ctx, fs, remoteRef.reference, repo, remoteRef.reference, descriptorTotal(append(layers, manifestDesc)...), opts.Progress)
+	total := manifestDesc.Size
+	for _, file := range files {
+		total += file.Size
+	}
+	pushedDesc, err := copyArtifact(ctx, fs, remoteRef.reference, repo, remoteRef.reference, total, opts.Progress)
 	if err != nil {
 		return TransferResult{}, fmt.Errorf("push OCI artifact %s: %w", reference, err)
 	}
 
 	return transferResult(reference, pushedDesc, files), nil
+}
+
+func packArtifact(ctx context.Context, fs *file.Store, artifacts []ArtifactFile, annotations map[string]string, progress TransferProgress) (ocispec.Descriptor, []ArtifactFile, error) {
+	layers := make([]ocispec.Descriptor, 0, len(artifacts))
+	files := make([]ArtifactFile, 0, len(artifacts))
+	for _, artifact := range artifacts {
+		reportTransferStatus(progress, "Hashing local artifact %s", artifact.Path)
+		desc, err := fs.Add(ctx, artifact.Name, artifact.MediaType, artifact.Path)
+		if err != nil {
+			return ocispec.Descriptor{}, nil, fmt.Errorf("add artifact %s to OCI store: %w", artifact.Path, err)
+		}
+		artifact.Digest = desc.Digest.String()
+		artifact.Size = desc.Size
+		layers = append(layers, desc)
+		files = append(files, artifact)
+	}
+	reportTransferStatus(progress, "Packing OCI artifact manifest")
+	manifest, err := oras.PackManifest(ctx, fs, oras.PackManifestVersion1_1, ArtifactType, oras.PackManifestOptions{
+		Layers: layers, ManifestAnnotations: annotations,
+	})
+	if err != nil {
+		return ocispec.Descriptor{}, nil, fmt.Errorf("pack OCI artifact manifest: %w", err)
+	}
+	return manifest, files, nil
 }
 
 func Pull(ctx context.Context, vm alchemy_build.VirtualMachineConfig, reference string, opts PullOptions) (TransferResult, error) {

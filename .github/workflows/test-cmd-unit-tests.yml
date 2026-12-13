@@ -18,6 +18,8 @@ on:
       - ".github/workflows/test-build-linux.yml"
       - ".github/workflows/test-build-macos.yml"
       - ".github/workflows/test-pull-published-images.yml"
+      - ".github/workflows/ubuntu-oci-retention.yml"
+      - ".github/actions/publish-ubuntu-oci/**"
       - "build/packer/**"
       - "scripts/linux/**"
       - "scripts/macos/**"
@@ -55,6 +57,8 @@ on:
       - ".github/workflows/test-build-linux.yml"
       - ".github/workflows/test-build-macos.yml"
       - ".github/workflows/test-pull-published-images.yml"
+      - ".github/workflows/ubuntu-oci-retention.yml"
+      - ".github/actions/publish-ubuntu-oci/**"
       - "build/packer/**"
       - "scripts/linux/**"
       - "scripts/macos/**"
@@ -222,3 +226,9 @@ jobs:
           DEV_ALCHEMY_OCI_INTEGRATION_REF: localhost:5000/dev-alchemy/integration:${{ github.run_id }}
           DEV_ALCHEMY_OCI_INTEGRATION_PLAIN_HTTP: "true"
         run: go test -v ./pkg/oci -run TestOCIRegistryPushPullIntegration -count=1
+
+      - name: Pull a permanent Ubuntu version through the CLI against a fixture registry
+        run: |
+          go build -o "$RUNNER_TEMP/sailwright" ./cmd/main.go
+          SAILWRIGHT_TEST_CLI="$RUNNER_TEMP/sailwright" \
+            go test ./pkg/oci -run TestQualifiedUbuntuPublication -count=1

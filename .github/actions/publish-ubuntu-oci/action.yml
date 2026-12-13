@@ -1,0 +1,41 @@
+name: Publish a qualified Ubuntu OCI artifact
+description: Verify and publish a single variant while the caller holds the package lock
+inputs:
+  artifact-id:
+    description: ID of the qualified artifact from the current attempt
+    required: true
+  type:
+    description: Ubuntu server or desktop
+    required: true
+  arch:
+    description: Ubuntu amd64 or arm64
+    required: true
+  token:
+    description: GitHub job token with package write access
+    required: true
+  versioned:
+    description: Whether to add a permanent version tag
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v8
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        github-token: ${{ inputs.token }}
+        run-id: ${{ github.run_id }}
+        path: .dev-alchemy/cache/ubuntu
+        digest-mismatch: error
+    - name: Publish and verify the Ubuntu OCI tags
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GHCR_TOKEN: ${{ inputs.token }}
+        UBUNTU_TYPE: ${{ inputs.type }}
+        UBUNTU_ARCH: ${{ inputs.arch }}
+        PUBLISH_VERSION: ${{ inputs.versioned }}
+      run: |
+        set -euo pipefail
+        "$RUNNER_TEMP/ubuntuoci" publish "$UBUNTU_TYPE" "$UBUNTU_ARCH"
+        # Leave space for the next variant.
+        rm -- ".dev-alchemy/cache/ubuntu/qemu-ubuntu-${UBUNTU_TYPE}-packer-${UBUNTU_ARCH}.qcow2" .dev-alchemy/cache/ubuntu/qualification.json

@@ -72,9 +72,10 @@ digests. `push` refuses local artifacts whose state is `incomplete` or `missing`
 metadata and are never pushed as layers.
 
 GitHub Container Registry publication is intentionally limited to Ubuntu build
-artifacts produced by the Linux build workflow. Published references live under
-`ghcr.io/<owner>/ubuntu-24` and use tags shaped as
-`<type>-<arch>-linux-build`. Windows VM artifacts are not published to GHCR.
+artifacts qualified by the original repository's Linux build workflow.
+References under `ghcr.io/csautter/ubuntu-24` use the movable
+`<type>-<arch>-linux-build` tags and optional permanent build tags. See
+[Ubuntu OCI publication and retention](../ubuntu-oci-builds.md).
 
 `sailwright build` may offer, interactively and with a default of "no", to
 pull the published artifact matching the requested Ubuntu target on Linux and

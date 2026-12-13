@@ -16,19 +16,28 @@ import (
 
 // workflow models the subset of the GitHub Actions workflow schema these tests
 // inspect. Unknown keys are ignored.
+type workflowConcurrency struct {
+	Group            string `yaml:"group"`
+	CancelInProgress string `yaml:"cancel-in-progress"`
+}
+
 type workflow struct {
-	On          triggers          `yaml:"on"`
-	Permissions map[string]string `yaml:"permissions"`
-	Env         map[string]string `yaml:"env"`
-	Jobs        map[string]job    `yaml:"jobs"`
-	Concurrency struct {
-		CancelInProgress string `yaml:"cancel-in-progress"`
-	} `yaml:"concurrency"`
+	On          triggers            `yaml:"on"`
+	Permissions map[string]string   `yaml:"permissions"`
+	Env         map[string]string   `yaml:"env"`
+	Jobs        map[string]job      `yaml:"jobs"`
+	Concurrency workflowConcurrency `yaml:"concurrency"`
 }
 
 type triggers struct {
 	Push        eventFilter `yaml:"push"`
 	PullRequest eventFilter `yaml:"pull_request"`
+	Schedule    []struct {
+		Cron string `yaml:"cron"`
+	} `yaml:"schedule"`
+	WorkflowDispatch struct {
+		Inputs map[string]map[string]string `yaml:"inputs"`
+	} `yaml:"workflow_dispatch"`
 }
 
 type eventFilter struct {
@@ -37,12 +46,13 @@ type eventFilter struct {
 }
 
 type job struct {
-	Name        string            `yaml:"name"`
-	Needs       stringList        `yaml:"needs"`
-	If          string            `yaml:"if"`
-	RunsOn      stringList        `yaml:"runs-on"`
-	Permissions map[string]string `yaml:"permissions"`
-	Env         map[string]string `yaml:"env"`
+	Name        string              `yaml:"name"`
+	Needs       stringList          `yaml:"needs"`
+	If          string              `yaml:"if"`
+	RunsOn      stringList          `yaml:"runs-on"`
+	Permissions map[string]string   `yaml:"permissions"`
+	Env         map[string]string   `yaml:"env"`
+	Concurrency workflowConcurrency `yaml:"concurrency"`
 	Strategy    struct {
 		Matrix struct {
 			Include []matrixEntry `yaml:"include"`
