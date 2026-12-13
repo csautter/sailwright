@@ -19,10 +19,7 @@
   review finding. Assess new risks and missing unit or targeted integration
   coverage separately.
 
-- When running `make gosec` inside the devcontainer, if gosec fails with SSA type errors (`export data version 5 is greater than maximum supported version 4`) because the container Go toolchain is newer than `go.mod` (e.g. Go 1.27 vs Go 1.26), run with the toolchain version declared in `go.mod`; `make gosec` prints the exact hint on failure:
-  ```bash
-  GOTOOLCHAIN=<go.mod version> make gosec
-  ```
+- `make gosec` handles the devcontainer Go toolchain mismatch automatically: when the installed gosec cannot analyze packages because the container Go toolchain is newer than `go.mod` (SSA type errors, `export data version 5 is greater than maximum supported version 4`), it retries once with the toolchain version declared in `go.mod` (`GOTOOLCHAIN`). If the retry also fails, it shows the errors and the manual hint (`GOTOOLCHAIN=<go.mod version> make gosec`) and exits non-zero.
 
 ## Code Review: Intentional CI Coverage
 
