@@ -16,7 +16,10 @@ import (
 
 const UbuntuRetentionAge = 14 * 24 * time.Hour
 
-const packageVersionsURL = "https://api.github.com/users/csautter/packages/container/ubuntu-24/versions?per_page=100&state=active"
+// packageVersionsURL is a var rather than a const so that unit tests can point
+// PreviewUbuntuRetention's inventory read at a local fixture server. The
+// production value is fixed.
+var packageVersionsURL = "https://api.github.com/users/csautter/packages/container/ubuntu-24/versions?per_page=100&state=active"
 
 // packageInventoryClient reads the numbered package version pages. It never
 // follows redirects, so readInventoryPages sees any 3xx and rejects it instead
