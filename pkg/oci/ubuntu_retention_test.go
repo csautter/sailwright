@@ -3,6 +3,7 @@ package oci
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -274,57 +275,34 @@ func TestUbuntuRetentionInventoryRefusesRedirects(t *testing.T) {
 	}
 }
 
-// TestUbuntuRetentionPreviewUsesRefusingInventoryClient pins that
-// PreviewUbuntuRetention reads the package inventory through the production
-// redirect-refusing packageInventoryClient. A redirect-following client such
-// as http.DefaultClient would follow the page-2 redirect, fetch page 3, and
-// fail with "came from another URL" instead, so both assertions below would
-// fail.
 func TestUbuntuRetentionPreviewUsesRefusingInventoryClient(t *testing.T) {
-	now := time.Now().UTC()
-	requests := make(chan int, 10)
-	version := func(id int64) githubPackageVersion {
-		v := githubPackageVersion{
-			ID: id, Name: digest.FromString(fmt.Sprint(id)),
-			CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour),
-		}
-		v.Metadata.Type, v.Metadata.Container.Tags = "container", []string{}
-		return v
+	sentinel := errors.New("inventory reader stub")
+	var calls int
+	var gotEndpoint string
+	var gotClient httpDoer
+
+	// Keep this test serial because it replaces the package-level reader.
+	originalReader := readPreviewPackageInventory
+	t.Cleanup(func() { readPreviewPackageInventory = originalReader })
+	readPreviewPackageInventory = func(_ context.Context, endpoint, _ string, client httpDoer, _ time.Time) (ubuntuInventory, map[string]digest.Digest, error) {
+		calls++
+		gotEndpoint = endpoint
+		gotClient = client
+		return nil, nil, sentinel
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		page := 1
-		if r.URL.Query().Has("page") {
-			page, _ = strconv.Atoi(r.URL.Query().Get("page"))
-		}
-		requests <- page
-		switch page {
-		case 1:
-			w.Header().Set("Link", `</versions?page=2&state=active&per_page=2>; rel="next"`)
-			json.NewEncoder(w).Encode([]githubPackageVersion{version(1), version(2)})
-		case 2:
-			http.Redirect(w, r, "/versions?page=3&state=active&per_page=2", http.StatusTemporaryRedirect)
-		case 3:
-			w.Header().Set("Link", `</versions?page=2&state=active&per_page=2>; rel="prev"`)
-			json.NewEncoder(w).Encode([]githubPackageVersion{version(5)})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-	// No t.Parallel(): this test overrides the package-level endpoint URL.
-	originalURL := packageVersionsURL
-	packageVersionsURL = server.URL + "/versions?per_page=2&state=active"
-	t.Cleanup(func() { packageVersionsURL = originalURL })
+
 	_, err := PreviewUbuntuRetention(context.Background(), "fixture", RegistryOptions{DisableDockerCredentials: true}, "", time.Time{})
-	if err == nil || !strings.Contains(err.Error(), "refusing HTTP 307 redirect") {
-		t.Fatalf("want the production client to refuse the page-2 redirect, got %v", err)
+	if !errors.Is(err, sentinel) {
+		t.Errorf("preview error = %v, want wrapped %v", err, sentinel)
 	}
-	var pages []int
-	for len(requests) > 0 {
-		pages = append(pages, <-requests)
+	if calls != 1 {
+		t.Fatalf("inventory reader called %d times, want 1", calls)
 	}
-	if !slices.Equal(pages, []int{1, 2}) {
-		t.Errorf("requested pages = %v, want [1 2]: a redirect-following client would have fetched page 3", pages)
+	if gotEndpoint != packageVersionsURL {
+		t.Errorf("inventory endpoint = %q, want %q", gotEndpoint, packageVersionsURL)
+	}
+	if gotClient != httpDoer(packageInventoryClient) {
+		t.Errorf("inventory client = %T (%p), want packageInventoryClient (%p)", gotClient, gotClient, packageInventoryClient)
 	}
 }
 

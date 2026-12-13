@@ -16,10 +16,7 @@ import (
 
 const UbuntuRetentionAge = 14 * 24 * time.Hour
 
-// packageVersionsURL is a var rather than a const so that unit tests can point
-// PreviewUbuntuRetention's inventory read at a local fixture server. The
-// production value is fixed.
-var packageVersionsURL = "https://api.github.com/users/csautter/packages/container/ubuntu-24/versions?per_page=100&state=active"
+const packageVersionsURL = "https://api.github.com/users/csautter/packages/container/ubuntu-24/versions?per_page=100&state=active"
 
 // packageInventoryClient reads the numbered package version pages. It never
 // follows redirects, so readInventoryPages sees any 3xx and rejects it instead
@@ -65,6 +62,8 @@ type ubuntuInventoryVersion struct {
 
 type ubuntuInventory map[digest.Digest]*ubuntuInventoryVersion
 
+var readPreviewPackageInventory = readPackageInventory
+
 // PreviewUbuntuRetention only reads package and OCI data. The optional
 // baseline must come from an earlier successful inventory made by the same
 // workflow and be accompanied by its GitHub artifact creation time.
@@ -90,7 +89,7 @@ func PreviewUbuntuRetention(ctx context.Context, packageToken string, opts Regis
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	start := time.Now().UTC()
-	inventory, tags, err := readPackageInventory(ctx, packageVersionsURL, packageToken, packageInventoryClient, start)
+	inventory, tags, err := readPreviewPackageInventory(ctx, packageVersionsURL, packageToken, packageInventoryClient, start)
 	if err != nil {
 		return UbuntuRetentionReport{}, fmt.Errorf("package versions inventory unavailable or incomplete: %w", err)
 	}
