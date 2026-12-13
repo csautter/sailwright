@@ -22,7 +22,7 @@ variable "vm_size" {
 
 variable "github_actions_version" {
   type    = string
-  default = "2.338.2"
+  default = "2.339.0"
 }
 
 variable "image_resource_group" {
