@@ -34,10 +34,10 @@ ENV ACTIONLINT_SHA256_ARM64="325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f
 # renovate: datasource=github-releases depName=hashicorp/terraform versioning=hashicorp
 ENV TERRAFORM_VERSION="1.17.3"
 # renovate: datasource=custom.trivy-linux-amd64 depName=aquasecurity/trivy versioning=semver
-ENV TRIVY_VERSION="0.76.2"
-ENV TRIVY_SHA256_AMD64="bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
-# renovate: datasource=custom.trivy-linux-arm64 depName=aquasecurity/trivy version=0.76.2 versioning=semver
-ENV TRIVY_SHA256_ARM64="ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3"
+ENV TRIVY_VERSION="0.77.0"
+ENV TRIVY_SHA256_AMD64="c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+# renovate: datasource=custom.trivy-linux-arm64 depName=aquasecurity/trivy version=0.77.0 versioning=semver
+ENV TRIVY_SHA256_ARM64="fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595"
 # renovate: datasource=custom.gh-linux-amd64 depName=cli/cli versioning=semver
 ENV GH_VERSION="2.103.3"
 ENV GH_SHA256_AMD64="4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d"
