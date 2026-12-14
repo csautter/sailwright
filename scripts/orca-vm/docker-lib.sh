@@ -1459,6 +1459,28 @@ fixed_ssh_port() {
         | grep -E '^[0-9]+$' || true
 }
 
+# Docker restart policy of every Orca container. Orca keeps a workspace's
+# runtime as "running" across a reboot or Docker restart and only reconnects;
+# it calls the resume recipe for workspaces it suspended itself. A container
+# that stays stopped then leaves the workspace unreachable, and Orca can
+# neither start, stop nor delete it. unless-stopped brings back exactly the
+# containers that were running, and keeps the ones Orca suspended (docker stop)
+# stopped, which matches Orca's own state.
+RESTART_POLICY=unless-stopped
+
+# Sets RESTART_POLICY on container $1 when it has another one (containers
+# created before it have "no"). docker update needs no recreate.
+ensure_restart_policy() {
+    local name="$1" current
+    current="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$name" 2>/dev/null || true)"
+    [ "$current" != "$RESTART_POLICY" ] || return 0
+    if docker update --restart "$RESTART_POLICY" "$name" >/dev/null 2>&1; then
+        log "restart policy of ${name}: ${current:-none} -> ${RESTART_POLICY}"
+    else
+        log "WARNING: could not set restart policy ${RESTART_POLICY} on ${name}; after a reboot run docker-workspace.sh resume-all"
+    fi
+}
+
 # Prints the container's ed25519 host public key ("type base64"), read through
 # trusted local docker access.
 read_host_key() {

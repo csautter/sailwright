@@ -66,6 +66,7 @@ ensure_opencode_volume "$(opencode_volume)"
 # is root: the container is an isolated, per-workspace sandbox.
 run_container() { # host port
     docker run -d --init --user root \
+        --restart "$RESTART_POLICY" \
         --name "$name" --hostname "$name" \
         --label "${LABEL_RECIPE}=${recipe_id}" \
         --label "${LABEL_REPO}=${REPO_ROOT}" \

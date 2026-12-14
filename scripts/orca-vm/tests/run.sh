@@ -743,6 +743,24 @@ assert_true "start_on_free_ssh_port: empty range dies" \
 assert_true "docker-create.sh: publishes a fixed port, never an ephemeral one" \
     bash -c "grep -qF -- '-p \"\${LOOPBACK}:\$1:22\"' '${ORCA_VM_SRC}/docker-create.sh' && ! grep -qF -- '\${LOOPBACK}::22' '${ORCA_VM_SRC}/docker-create.sh'"
 
+# --- restart policy (containers come back after a reboot) -------------------------
+assert_true "docker-create.sh: starts containers with the restart policy" \
+    grep -qF -- '--restart "$RESTART_POLICY"' "${ORCA_VM_SRC}/docker-create.sh"
+assert_eq "restart policy: unless-stopped (keeps containers Orca suspended stopped)" "unless-stopped" \
+    "$(lib 'printf %s "$RESTART_POLICY"')"
+assert_true "docker-resume.sh: sets the restart policy on older containers" \
+    grep -qF 'ensure_restart_policy "$RESOURCE_ID"' "${ORCA_VM_SRC}/docker-resume.sh"
+restart_stub="docker() { case \"\$1\" in inspect) printf '%s\n' \"\$POLICY\" ;; update) echo \"docker \$*\" >>'${TMP}/update-log' ;; esac; }"
+rm -f "${TMP}/update-log"
+POLICY=no lib "${restart_stub}; ensure_restart_policy c1" 2>/dev/null
+assert_eq "ensure_restart_policy: updates a container without the policy" \
+    "docker update --restart unless-stopped c1" "$(cat "${TMP}/update-log" 2>/dev/null)"
+rm -f "${TMP}/update-log"
+POLICY=unless-stopped lib "${restart_stub}; ensure_restart_policy c1" 2>/dev/null
+assert_eq "ensure_restart_policy: leaves a container with the policy alone" "" "$(cat "${TMP}/update-log" 2>/dev/null)"
+assert_true "ensure_restart_policy: a failed docker update only warns" \
+    lib "docker() { case \"\$1\" in inspect) echo no ;; update) return 1 ;; esac; }; ensure_restart_policy c1"
+
 # --- known_hosts -------------------------------------------------------------------
 mkdir -p "${TMP}/home/.ssh"
 k1="$(ssh-keygen -q -t ed25519 -N '' -f "${TMP}/k1" && awk '{print $1" "$2}' "${TMP}/k1.pub")"

@@ -15,7 +15,8 @@
 #   docker-workspace.sh down [--force]      fetch branches, then remove the shared container
 #   docker-workspace.sh resume-all [<container>...]
 #                                           start this checkout's stopped Orca containers
-#                                           (default: all), e.g. after a reboot
+#                                           (default: all) and give every one of them the
+#                                           restart policy that brings them back after a reboot
 #   docker-workspace.sh claude-logout       delete this checkout's Orca Claude login, settings and history
 #   docker-workspace.sh codex-logout        delete this checkout's Orca Codex login, settings and history
 #   docker-workspace.sh doctor              check Docker, Orca and the RPC methods used here
@@ -528,6 +529,19 @@ cmd_doctor() {
     else
         log "ssh key: none yet (generated on the next create)"
     fi
+    local missing
+    missing="$(docker ps -a --filter "label=${LABEL_REPO}=${REPO_ROOT}" \
+        --format '{{.Names}}' 2>/dev/null | while read -r name; do
+            [ -n "$name" ] || continue
+            [ "$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$name" 2>/dev/null)" = "$RESTART_POLICY" ] \
+                || printf ' %s' "$name"
+        done)"
+    if [ -n "$missing" ]; then
+        log "restart policy: missing on${missing}; they stay stopped after a reboot and Orca cannot reach them. Fix: docker-workspace.sh resume-all"
+        ok=false
+    else
+        log "restart policy: ${RESTART_POLICY} on all Orca containers of this checkout"
+    fi
     case "$(orca_cloud_vm_setting)" in
         true) log "orca Cloud VM: on (recipe \"Docker (devcontainer image)\" is offered under Run on)" ;;
         false) log "orca Cloud VM: off. To use the recipe from the Orca app, turn on Settings > Experimental > Cloud VM (not needed for this script)" ;;
@@ -540,11 +554,17 @@ cmd_doctor() {
 # ones made here) through docker-resume.sh, which also refreshes credentials.
 # Their SSH port is fixed, so Orca reconnects without being told. This also
 # starts workspaces suspended in Orca; name containers to start only those.
+# Without names it first gives all of the checkout's containers, running ones
+# included, the restart policy (RESTART_POLICY), so Docker itself restarts them
+# after the next reboot and this command is not needed again.
 cmd_resume_all() {
     local names name port ok=true
     if [ $# -gt 0 ]; then
         names="$*"
     else
+        for name in $(docker ps -a --filter "label=${LABEL_REPO}=${REPO_ROOT}" --format '{{.Names}}'); do
+            ensure_restart_policy "$name"
+        done
         names="$(docker ps -a --filter "label=${LABEL_REPO}=${REPO_ROOT}" \
             --filter status=exited --filter status=created --format '{{.Names}}')"
     fi

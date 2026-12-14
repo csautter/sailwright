@@ -12,6 +12,7 @@ set -euo pipefail
 read_payload
 assert_owned "$RESOURCE_ID"
 ensure_ssh_key
+ensure_restart_policy "$RESOURCE_ID"
 docker start "$RESOURCE_ID" >/dev/null
 
 bring_up "$RESOURCE_ID"
