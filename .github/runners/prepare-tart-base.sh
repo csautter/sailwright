@@ -34,7 +34,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # renovate: datasource=github-releases depName=actions/runner versioning=loose
 DEFAULT_RUNNER_VERSION="2.339.0"
 # renovate: datasource=custom.homebrew-cask depName=azure-cli packageName=azure-cli versioning=loose
-AZURE_CLI_VERSION="2.88.0"
+AZURE_CLI_VERSION="2.94.1"
 # renovate: datasource=custom.homebrew-formula depName=gh packageName=gh versioning=loose
 GH_CLI_VERSION="2.106.1"
 # renovate: datasource=custom.hashicorp depName=packer packageName=packer versioning=semver
