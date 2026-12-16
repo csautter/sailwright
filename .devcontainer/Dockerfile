@@ -39,10 +39,10 @@ ENV TRIVY_SHA256_AMD64="c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855
 # renovate: datasource=custom.trivy-linux-arm64 depName=aquasecurity/trivy version=0.77.0 versioning=semver
 ENV TRIVY_SHA256_ARM64="fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595"
 # renovate: datasource=custom.gh-linux-amd64 depName=cli/cli versioning=semver
-ENV GH_VERSION="2.103.3"
-ENV GH_SHA256_AMD64="4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d"
-# renovate: datasource=custom.gh-linux-arm64 depName=cli/cli version=2.103.3 versioning=semver
-ENV GH_SHA256_ARM64="ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306ce63"
+ENV GH_VERSION="2.107.0"
+ENV GH_SHA256_AMD64="3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270"
+# renovate: datasource=custom.gh-linux-arm64 depName=cli/cli version=2.107.0 versioning=semver
+ENV GH_SHA256_ARM64="2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f"
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
