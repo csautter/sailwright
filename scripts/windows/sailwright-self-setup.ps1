@@ -18,7 +18,7 @@ $packerVersion = "1.15.3"
 # renovate: datasource=nuget depName=azure-cli versioning=nuget registryUrl=https://community.chocolatey.org/api/v2/
 $azureCliVersion = "2.86.0"
 # renovate: datasource=nuget depName=python313 versioning=nuget registryUrl=https://community.chocolatey.org/api/v2/
-$nativePythonVersion = "3.13.13"
+$nativePythonVersion = "3.13.17"
 # renovate: datasource=nuget depName=cygwin versioning=nuget registryUrl=https://community.chocolatey.org/api/v2/
 $cygwinVersion = "3.6.9"
 # renovate: datasource=nuget depName=cyg-get versioning=nuget registryUrl=https://community.chocolatey.org/api/v2/
