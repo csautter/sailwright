@@ -32,7 +32,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # ─── Renovate-managed version pins ────────────────────────────────────────────
 # renovate: datasource=github-releases depName=actions/runner versioning=loose
-DEFAULT_RUNNER_VERSION="2.339.0"
+DEFAULT_RUNNER_VERSION="2.339.1"
 # renovate: datasource=custom.homebrew-cask depName=azure-cli packageName=azure-cli versioning=loose
 AZURE_CLI_VERSION="2.94.1"
 # renovate: datasource=custom.homebrew-formula depName=gh packageName=gh versioning=loose
