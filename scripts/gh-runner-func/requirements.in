@@ -14,5 +14,5 @@ azure-mgmt-compute==39.1.0
 azure-mgmt-resource==26.0.0
 azure-mgmt-network==33.2.0
 requests==2.34.2
-playwright==1.66.0
+playwright==1.66.1
 playwright-stealth==2.0.3
