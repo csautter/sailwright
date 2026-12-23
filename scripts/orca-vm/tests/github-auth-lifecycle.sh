@@ -51,7 +51,7 @@ log() { :; }
 read_payload() { RESOURCE_ID=c1; PAYLOAD_PORT=''; PAYLOAD_IMAGE=fixture; }
 assert_owned() { :; }
 ensure_ssh_key() { :; }
-docker() { echo start >>"$CASE_DIR/events"; }
+docker() { [ "$1" != start ] || echo start >>"$CASE_DIR/events"; }
 bring_up() { echo up >>"$CASE_DIR/events"; BROUGHT_UP_PORT=2222; BROUGHT_UP_HOST_KEY=fixture; }
 emit_result() { printf '{"connection":{"target":{"port":2222}},"userData":{"hostKey":"fixture"}}\n'; }
 container_exists() { return 0; }

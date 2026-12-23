@@ -13,6 +13,10 @@
 #   docker-workspace.sh list
 #   docker-workspace.sh up                  start the shared container and its Orca server
 #   docker-workspace.sh down [--force]      fetch branches, then remove the shared container
+#   docker-workspace.sh resume-all [<container>...]
+#                                           start this checkout's stopped Orca containers
+#                                           (default: all) and give every one of them the
+#                                           restart policy that brings them back after a reboot
 #   docker-workspace.sh claude-logout       delete this checkout's Orca Claude login, settings and history
 #   docker-workspace.sh codex-logout        delete this checkout's Orca Codex login, settings and history
 #   docker-workspace.sh doctor              check Docker, Orca and the RPC methods used here
@@ -144,7 +148,7 @@ ensure_container() {
     CONTAINER_CREATED=false
     if ! container_exists "$name"; then
         log "creating container ${name}"
-        result="$(ORCA_DOCKER_CONTAINER_NAME="$name" ORCA_DOCKER_SSH_PORT="$(free_port)" \
+        result="$(ORCA_DOCKER_CONTAINER_NAME="$name" \
             ORCA_RECIPE_ID="docker-workspace-${mode}" "${ORCA_VM_DIR}/docker-create.sh")"
         CONTAINER_CREATED=true
     elif ! container_running "$name"; then
@@ -525,11 +529,60 @@ cmd_doctor() {
     else
         log "ssh key: none yet (generated on the next create)"
     fi
+    local missing
+    missing="$(docker ps -a --filter "label=${LABEL_REPO}=${REPO_ROOT}" \
+        --format '{{.Names}}' 2>/dev/null | while read -r name; do
+            [ -n "$name" ] || continue
+            [ "$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$name" 2>/dev/null)" = "$RESTART_POLICY" ] \
+                || printf ' %s' "$name"
+        done)"
+    if [ -n "$missing" ]; then
+        log "restart policy: missing on${missing}; they stay stopped after a reboot and Orca cannot reach them. Fix: docker-workspace.sh resume-all"
+        ok=false
+    else
+        log "restart policy: ${RESTART_POLICY} on all Orca containers of this checkout"
+    fi
     case "$(orca_cloud_vm_setting)" in
         true) log "orca Cloud VM: on (recipe \"Docker (devcontainer image)\" is offered under Run on)" ;;
         false) log "orca Cloud VM: off. To use the recipe from the Orca app, turn on Settings > Experimental > Cloud VM (not needed for this script)" ;;
         *) log "orca Cloud VM: unknown. The recipe needs Settings > Experimental > Cloud VM (not needed for this script)" ;;
     esac
+    $ok
+}
+
+# Starts stopped Orca containers of this checkout (Orca app workspaces and the
+# ones made here) through docker-resume.sh, which also refreshes credentials.
+# Their SSH port is fixed, so Orca reconnects without being told. This also
+# starts workspaces suspended in Orca; name containers to start only those.
+# Without names it first gives all of the checkout's containers, running ones
+# included, the restart policy (RESTART_POLICY), so Docker itself restarts them
+# after the next reboot and this command is not needed again.
+cmd_resume_all() {
+    local names name port ok=true
+    if [ $# -gt 0 ]; then
+        names="$*"
+    else
+        for name in $(docker ps -a --filter "label=${LABEL_REPO}=${REPO_ROOT}" --format '{{.Names}}'); do
+            ensure_restart_policy "$name"
+        done
+        names="$(docker ps -a --filter "label=${LABEL_REPO}=${REPO_ROOT}" \
+            --filter status=exited --filter status=created --format '{{.Names}}')"
+    fi
+    [ -n "$names" ] || { log "no stopped Orca containers for ${REPO_ROOT}"; return 0; }
+    for name in $names; do
+        assert_owned "$name"
+        container_lock "$name"
+        port="$(fixed_ssh_port "$name")"
+        log "resuming ${name}"
+        if jq -n --arg n "$name" '{recipeResult: {userData: {resourceId: $n}}}' \
+            | "${ORCA_VM_DIR}/docker-resume.sh" >/dev/null; then
+            [ -n "$port" ] || log "WARNING: ${name} has an ephemeral SSH port (created before fixed ports); it changed on start and Orca cannot reconnect: recreate that workspace"
+        else
+            log "resuming ${name} failed"
+            ok=false
+        fi
+        lock_release "container-${name}"
+    done
     $ok
 }
 
@@ -541,6 +594,7 @@ case "$cmd" in
     list) cmd_list ;;
     up) cmd_up ;;
     down) cmd_down "$@" ;;
+    resume-all) cmd_resume_all "$@" ;;
     claude-logout) cmd_claude_logout "$@" ;;
     codex-logout) cmd_codex_logout "$@" ;;
     doctor) cmd_doctor ;;

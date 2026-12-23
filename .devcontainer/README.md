@@ -223,6 +223,18 @@ checkout, remove the Orca containers using the volume, then run
   (`scripts/orca-vm/docker-fetch.sh` fetches them on demand), so unpushed
   work is not lost. With shared git credentials, workspaces can also push to
   `origin` themselves.
+- Each workspace container publishes SSH on a fixed loopback port, the first
+  free one in 22200–22999 (`ORCA_DOCKER_SSH_PORT_RANGE` to change, or
+  `ORCA_DOCKER_SSH_PORT` for one exact port; both within 1024–65535). Docker
+  restarts it on that same port, so Orca reconnects after a reboot or Docker
+  restart. Containers do not start by themselves: after a reboot, resume the
+  workspace in Orca, or start all stopped workspace containers of this checkout
+  with `scripts/orca-vm/docker-workspace.sh resume-all` (this also starts
+  workspaces suspended in Orca; pass container names to start only those).
+  Workspaces created through the Orca app before fixed ports get a new port on
+  every start, and Orca cannot reach them afterwards; recreate those workspaces
+  (`resume-all` warns about them). Containers made by `docker-workspace.sh`
+  already had a fixed port.
 - Git credentials: Orca workspaces get the same GitHub token as the
   devcontainer, through `github-auth.sh` in the devcontainer lifecycle (see
   [GitHub CLI and git credentials](#github-cli-and-git-credentials)). The
