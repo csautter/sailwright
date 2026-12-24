@@ -24,7 +24,7 @@ $cygwinVersion = "3.6.9"
 # renovate: datasource=nuget depName=cyg-get versioning=nuget registryUrl=https://community.chocolatey.org/api/v2/
 $cygGetVersion = "1.2.2"
 # renovate: datasource=nuget depName=virtualbox versioning=nuget registryUrl=https://community.chocolatey.org/api/v2/
-$virtualBoxVersion = "7.2.8"
+$virtualBoxVersion = "7.2.24"
 # renovate: datasource=nuget depName=vagrant versioning=nuget registryUrl=https://community.chocolatey.org/api/v2/
 $vagrantVersion = "2.4.9"
 # renovate: datasource=pypi depName=ansible versioning=pep440
